@@ -52,6 +52,8 @@ public actor RelayService {
   private var contactSyncTask: Task<Void, Never>?
   private var isRunning = false
   private var isPaused = false
+  private var activeLiveWorkCount = 0
+  private var lastLiveActivityAt: Date? = nil
 
   // Same-sender burst batching buffers keyed by chatID
   private struct PendingBatch {
@@ -103,7 +105,7 @@ public actor RelayService {
     isPaused = false
     emit(.info, "Starting iMessage relay watcher")
 
-    watchTask = Task { [weak self] in
+    watchTask = Task(priority: .userInitiated) { [weak self] in
       await self?.runWatchLoop()
     }
 
@@ -130,7 +132,7 @@ public actor RelayService {
     guard isRunning, !isPaused else { return }
     contactsDirectory.reload()
     watchTask?.cancel()
-    watchTask = Task { [weak self] in
+    watchTask = Task(priority: .userInitiated) { [weak self] in
       await self?.runWatchLoop()
     }
     emit(.info, "System woke from sleep — refreshed watcher & Contacts for catch-up")
@@ -173,6 +175,12 @@ public actor RelayService {
   }
 
   private func handleIncomingMessage(_ message: Message) async {
+    activeLiveWorkCount += 1
+    lastLiveActivityAt = Date()
+    defer {
+      activeLiveWorkCount = max(0, activeLiveWorkCount - 1)
+      lastLiveActivityAt = Date()
+    }
     do {
       if !message.guid.isEmpty, try relayStore.isMessageRelayed(guid: message.guid) {
         try? relayStore.setLastProcessedRowID(message.rowID)
@@ -241,7 +249,25 @@ public actor RelayService {
   private func flushBatch(for chatID: Int64) async {
     guard let batch = pendingBatches.removeValue(forKey: chatID) else { return }
     batch.flushTask?.cancel()
+    activeLiveWorkCount += 1
+    lastLiveActivityAt = Date()
+    defer {
+      activeLiveWorkCount = max(0, activeLiveWorkCount - 1)
+      lastLiveActivityAt = Date()
+    }
     await relayBatch(chat: batch.chat, messages: batch.messages)
+  }
+
+  /// Pauses backfill work whenever live messages are actively arriving or relaying,
+  /// so real-time texts always take strict priority over historical backfill.
+  private func waitForLivePriority() async {
+    while !Task.isCancelled {
+      let recentLive = lastLiveActivityAt.map { Date().timeIntervalSince($0) < 2.5 } ?? false
+      if activeLiveWorkCount == 0 && !recentLive {
+        return
+      }
+      try? await Task.sleep(nanoseconds: 250_000_000)
+    }
   }
 
   public func flushAllBatches() async {
@@ -257,7 +283,12 @@ public actor RelayService {
 
   @discardableResult
   private func relayBatch(chat: ChatInfo, messages: [Message]) async -> Bool {
-    guard !messages.isEmpty else { return false }
+    // Double-check deduplication right before import (guards against live/backfill overlap)
+    let unrelayed = messages.filter { msg in
+      msg.guid.isEmpty || ((try? relayStore.isMessageRelayed(guid: msg.guid)) != true)
+    }
+    guard !unrelayed.isEmpty else { return false }
+    let messages = unrelayed
     let chatLabel = chat.name.isEmpty ? chat.identifier : chat.name
     do {
       let participantHandles = (try? messageStore.participants(chatID: chat.id)) ?? []
@@ -392,7 +423,10 @@ public actor RelayService {
     )
     try? relayStore.saveActiveBackfillJob(jobState)
 
-    let chats = try messageStore.listChats(limit: chatLimit)
+    let store = self.messageStore
+    let chats = try await Task.detached(priority: .utility) {
+      try store.listChats(limit: chatLimit)
+    }.value
     var scanned = 0
     var relayed = 0
     var skipped = 0
@@ -404,11 +438,19 @@ public actor RelayService {
         try? relayStore.markActiveBackfillCleanlyInterrupted()
         break
       }
+      await waitForLivePriority()
       guard chat.lastMessageAt >= since else { continue }
-      guard let info = try messageStore.chatInfo(chatID: chat.id) else { continue }
-      let participants = (try? messageStore.participants(chatID: chat.id)) ?? []
-      let rawMessages = try messageStore.messages(
-        chatID: chat.id, limit: messagesPerChatLimit, filter: filterObj)
+      let chatID = chat.id
+      let fetched = try await Task.detached(priority: .utility) {
+        let info = try store.chatInfo(chatID: chatID)
+        let participants = (try? store.participants(chatID: chatID)) ?? []
+        let rawMessages = try store.messages(
+          chatID: chatID, limit: messagesPerChatLimit, filter: filterObj)
+        return (info, participants, rawMessages)
+      }.value
+      guard let info = fetched.0 else { continue }
+      let participants = fetched.1
+      let rawMessages = fetched.2
       // Process chronologically oldest -> newest so Gmail threading & rollovers stay ordered
       let chronological = rawMessages.reversed()
 
@@ -442,6 +484,7 @@ public actor RelayService {
           pendingGroup.append(msg)
         } else {
           if !pendingGroup.isEmpty {
+            await waitForLivePriority()
             if await relayBatch(chat: info, messages: pendingGroup) {
               relayed += 1
             }
@@ -453,6 +496,7 @@ public actor RelayService {
         }
       }
       if !Task.isCancelled && !pendingGroup.isEmpty {
+        await waitForLivePriority()
         if await relayBatch(chat: info, messages: pendingGroup) {
           relayed += 1
         }

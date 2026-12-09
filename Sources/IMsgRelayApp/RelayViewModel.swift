@@ -313,7 +313,7 @@ final class RelayViewModel: ObservableObject {
     backfillProgress = nil
     lastError = nil
     let since = sinceOverride ?? backfillSinceDate
-    backfillTask = Task { [weak self] in
+    backfillTask = Task(priority: .utility) { [weak self] in
       guard let self else { return }
       defer {
         self.isBackfilling = false
