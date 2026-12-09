@@ -78,7 +78,7 @@ fi
 
 if [[ -n "$SIGN_ID" ]]; then
   echo "==> Signing app bundle with identity: $SIGN_ID"
-  codesign --force --deep --options runtime --entitlements "$ROOT_DIR/scripts/IMsgRelayApp.entitlements" --timestamp=none --sign "$SIGN_ID" "$APP_BUNDLE"
+  codesign --force --deep --options runtime --entitlements "$ROOT_DIR/scripts/IMsgRelayApp.entitlements" --timestamp --sign "$SIGN_ID" "$APP_BUNDLE"
 else
   echo "==> No Apple Developer signing identity found in keychain; using ad-hoc signature (-)."
   echo "    (Tip: pass CODESIGN_IDENTITY='Apple Development: ...' to sign with your Apple Developer cert.)"

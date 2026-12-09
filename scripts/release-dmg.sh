@@ -30,6 +30,11 @@ hdiutil create \
   "$DMG_PATH"
 
 if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+  SIGN_ID="${CODESIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | grep -E 'Developer ID Application' | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)}"
+  if [[ -n "$SIGN_ID" ]]; then
+    echo "==> Signing DMG with identity: $SIGN_ID"
+    codesign --force --timestamp --sign "$SIGN_ID" "$DMG_PATH"
+  fi
   echo "==> Submitting to Apple notarytool (profile: $NOTARY_PROFILE)..."
   xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
   xcrun stapler staple "$DMG_PATH"
