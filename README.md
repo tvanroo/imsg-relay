@@ -54,7 +54,9 @@ flowchart LR
 
 ## Quick Start (macOS Apple Silicon, macOS 14+)
 
-### 1. Build & Install
+### 1. Download or Build & Install
+- **Download prebuilt `.dmg`:** Grab `iMsg-Relay-*-arm64.dmg` from [GitHub Releases](https://github.com/tvanroo/imsg-relay/releases/latest), open it, and drag **iMsg Relay.app** to **Applications**.
+- **Or build from source** *(requires Xcode / Swift 6.1+)*:
 ```bash
 git clone https://github.com/tvanroo/imsg-relay.git
 cd imsg-relay
@@ -62,7 +64,7 @@ cd imsg-relay
 cp -R "build/iMsg Relay.app" "/Applications/iMsg Relay.app"
 open "/Applications/iMsg Relay.app"
 ```
-*(Requires Xcode / Swift 6.1+. If you have an Apple Developer certificate in your keychain, `build-app.sh` signs with it automatically so macOS permissions persist across rebuilds. For distribution, run `./scripts/release-dmg.sh`.)*
+*(If you have an Apple Developer certificate in your keychain, `build-app.sh` signs with it automatically so macOS permissions persist across rebuilds. For distribution, run `./scripts/release-dmg.sh`.)*
 
 ### 2. Configure Google Cloud OAuth (~2 minutes)
 Follow [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md) to create a **Desktop app** OAuth Client ID with **Gmail API** and **Google People API** enabled:
