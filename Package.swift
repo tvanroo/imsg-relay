@@ -7,7 +7,9 @@ let package = Package(
   products: [
     .library(name: "IMsgCore", targets: ["IMsgCore"]),
     .library(name: "IMsgRPC", targets: ["IMsgRPC"]),
+    .library(name: "IMsgRelayCore", targets: ["IMsgRelayCore"]),
     .executable(name: "imsg", targets: ["imsg"]),
+    .executable(name: "IMsgRelayApp", targets: ["IMsgRelayApp"]),
   ],
   dependencies: [
     .package(url: "https://github.com/steipete/Commander.git", from: "0.3.0"),
@@ -41,11 +43,34 @@ let package = Package(
           .linkedFramework("UniformTypeIdentifiers", .when(platforms: [.macOS])),
         ]
       ),
+      .target(
+        name: "IMsgRelayCore",
+        dependencies: [
+          "IMsgCore",
+          .product(name: "SQLite", package: "SQLite.swift"),
+          .product(name: "PhoneNumberKit", package: "PhoneNumberKit"),
+        ],
+        linkerSettings: [
+          .linkedFramework("Security", .when(platforms: [.macOS])),
+          .linkedFramework("Contacts", .when(platforms: [.macOS])),
+          .linkedFramework("ImageIO", .when(platforms: [.macOS])),
+          .linkedFramework("UniformTypeIdentifiers", .when(platforms: [.macOS])),
+          .linkedFramework("Network", .when(platforms: [.macOS])),
+        ]
+      ),
+      .executableTarget(
+        name: "IMsgRelayApp",
+        dependencies: [
+          "IMsgRelayCore",
+          "IMsgCore",
+        ]
+      ),
       .executableTarget(
         name: "imsg",
         dependencies: [
           "IMsgCore",
           "IMsgRPC",
+          "IMsgRelayCore",
           .product(name: "Commander", package: "Commander"),
         ],
         exclude: [
@@ -78,6 +103,13 @@ let package = Package(
             "IMsgCore"
           ],
           resources: [.copy("Fixtures")]
+        ),
+        .testTarget(
+          name: "IMsgRelayCoreTests",
+          dependencies: [
+            "IMsgRelayCore",
+            "IMsgCore",
+          ]
         ),
         .testTarget(
           name: "imsgTests",

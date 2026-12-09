@@ -1,0 +1,292 @@
+import Foundation
+
+#if os(macOS)
+  @preconcurrency import Contacts
+#endif
+
+public struct ResolvedContactCard: Sendable, Equatable {
+  public let fullName: String?
+  public let givenName: String?
+  public let familyName: String?
+  public let emails: [String]
+  public let phones: [String]
+  public let rawHandle: String
+  public let normalizedHandle: String
+
+  public init(
+    fullName: String?,
+    givenName: String? = nil,
+    familyName: String? = nil,
+    emails: [String] = [],
+    phones: [String] = [],
+    rawHandle: String,
+    normalizedHandle: String
+  ) {
+    self.fullName = fullName
+    self.givenName = givenName
+    self.familyName = familyName
+    self.emails = emails
+    self.phones = phones
+    self.rawHandle = rawHandle
+    self.normalizedHandle = normalizedHandle
+  }
+
+  public var primaryEmail: String? {
+    emails.first
+  }
+
+  public var displayLabel: String {
+    if let fullName, !fullName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      return fullName
+    }
+    return rawHandle
+  }
+
+  /// Best RFC 2822 email address for natural Gmail display & agent searchability.
+  /// If the contact has a real email in Apple Contacts, uses it so Gmail links their
+  /// contact card and agents searching `from:name@domain.com` find both emails and texts.
+  public var rfcEmailAddress: String {
+    if let email = primaryEmail, !email.isEmpty {
+      return email
+    }
+    if normalizedHandle.contains("@") {
+      return normalizedHandle
+    }
+    let safeLocal = normalizedHandle
+      .replacingOccurrences(of: "+", with: "")
+      .filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_") }
+    let localPart = safeLocal.isEmpty ? "unknown" : safeLocal
+    return "\(localPart)@imessage.local"
+  }
+
+  /// Display name formatted for RFC 2822 headers.
+  public var rfcDisplayName: String {
+    if let fullName, !fullName.isEmpty {
+      if primaryEmail != nil || normalizedHandle.contains("@") {
+        return fullName
+      }
+      return "\(fullName) (\(normalizedHandle))"
+    }
+    return rawHandle
+  }
+}
+
+public protocol ContactDirectoryProviding: Sendable {
+  func resolve(handle: String) -> ResolvedContactCard
+  func reload()
+}
+
+public final class AppleContactsDirectory: ContactDirectoryProviding, @unchecked Sendable {
+  private let lock = NSLock()
+  private let normalizer: RelayPhoneNormalizer
+  private let defaultRegion: String
+  private var byHandle: [String: ResolvedContactCard] = [:]
+  private var loaded = false
+
+  public init(
+    defaultRegion: String = "US",
+    normalizer: RelayPhoneNormalizer = RelayPhoneNormalizer()
+  ) {
+    self.defaultRegion = defaultRegion
+    self.normalizer = normalizer
+  }
+
+  public var indexedHandleCount: Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return byHandle.count
+  }
+
+  public static var isAuthorized: Bool {
+    #if os(macOS)
+      return CNContactStore.authorizationStatus(for: .contacts) == .authorized
+    #else
+      return false
+    #endif
+  }
+
+  public func reload() {
+    #if os(macOS)
+      let status = CNContactStore.authorizationStatus(for: .contacts)
+      guard status == .authorized else {
+        // Do not mark `loaded = true` when unauthorized so granting permission takes effect immediately.
+        return
+      }
+      let store = CNContactStore()
+      let keys: [CNKeyDescriptor] = [
+        CNContactGivenNameKey as CNKeyDescriptor,
+        CNContactFamilyNameKey as CNKeyDescriptor,
+        CNContactOrganizationNameKey as CNKeyDescriptor,
+        CNContactNicknameKey as CNKeyDescriptor,
+        CNContactPhoneNumbersKey as CNKeyDescriptor,
+        CNContactEmailAddressesKey as CNKeyDescriptor,
+      ]
+      let request = CNContactFetchRequest(keysToFetch: keys)
+      var index: [String: ResolvedContactCard] = [:]
+      do {
+        try store.enumerateContacts(with: request) { contact, _ in
+          let fullName = Self.formatName(contact)
+          let emails = contact.emailAddresses
+            .map { String($0.value).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+          let phones = contact.phoneNumbers
+            .map { self.normalizer.normalizePhone($0.value.stringValue, defaultRegion: self.defaultRegion) }
+            .filter { !$0.isEmpty }
+          let uniqueEmails = Self.dedupePreservingOrder(emails)
+          let uniquePhones = Self.dedupePreservingOrder(phones)
+
+          for phone in uniquePhones {
+            index[phone] = ResolvedContactCard(
+              fullName: fullName,
+              givenName: contact.givenName.isEmpty ? nil : contact.givenName,
+              familyName: contact.familyName.isEmpty ? nil : contact.familyName,
+              emails: uniqueEmails,
+              phones: uniquePhones,
+              rawHandle: phone,
+              normalizedHandle: phone
+            )
+          }
+          for email in uniqueEmails {
+            index[email] = ResolvedContactCard(
+              fullName: fullName,
+              givenName: contact.givenName.isEmpty ? nil : contact.givenName,
+              familyName: contact.familyName.isEmpty ? nil : contact.familyName,
+              emails: uniqueEmails,
+              phones: uniquePhones,
+              rawHandle: email,
+              normalizedHandle: email
+            )
+          }
+        }
+      } catch {
+        // Leave previous index intact on transient Contacts error
+      }
+      lock.lock()
+      byHandle = index
+      loaded = true
+      lock.unlock()
+    #endif
+  }
+
+  public func resolve(handle: String) -> ResolvedContactCard {
+    let normalized = normalizer.normalizeHandle(handle, defaultRegion: defaultRegion)
+    lock.lock()
+    let needsLoad = !loaded
+    let cached = byHandle[normalized]
+    lock.unlock()
+
+    if needsLoad {
+      reload()
+      lock.lock()
+      let refreshed = byHandle[normalized]
+      lock.unlock()
+      if let refreshed {
+        return ResolvedContactCard(
+          fullName: refreshed.fullName,
+          givenName: refreshed.givenName,
+          familyName: refreshed.familyName,
+          emails: refreshed.emails,
+          phones: refreshed.phones,
+          rawHandle: handle,
+          normalizedHandle: normalized
+        )
+      }
+    } else if let cached {
+      return ResolvedContactCard(
+        fullName: cached.fullName,
+        givenName: cached.givenName,
+        familyName: cached.familyName,
+        emails: cached.emails,
+        phones: cached.phones,
+        rawHandle: handle,
+        normalizedHandle: normalized
+      )
+    }
+
+    let isEmail = normalized.contains("@")
+    return ResolvedContactCard(
+      fullName: nil,
+      emails: isEmail ? [normalized] : [],
+      phones: isEmail ? [] : (normalized.isEmpty ? [] : [normalized]),
+      rawHandle: handle,
+      normalizedHandle: normalized
+    )
+  }
+
+  #if os(macOS)
+    public static func requestAccessIfNeeded() async -> Bool {
+      let status = CNContactStore.authorizationStatus(for: .contacts)
+      switch status {
+      case .authorized:
+        return true
+      case .notDetermined:
+        let store = CNContactStore()
+        return (try? await store.requestAccess(for: .contacts)) ?? false
+      default:
+        return false
+      }
+    }
+
+    private static func formatName(_ contact: CNContact) -> String? {
+      let parts = [contact.givenName, contact.familyName]
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty }
+      if !parts.isEmpty {
+        return parts.joined(separator: " ")
+      }
+      let org = contact.organizationName.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !org.isEmpty { return org }
+      let nick = contact.nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+      return nick.isEmpty ? nil : nick
+    }
+  #endif
+
+  private static func dedupePreservingOrder(_ items: [String]) -> [String] {
+    var seen = Set<String>()
+    var out: [String] = []
+    for item in items where seen.insert(item).inserted {
+      out.append(item)
+    }
+    return out
+  }
+}
+
+public final class InMemoryContactsDirectory: ContactDirectoryProviding, @unchecked Sendable {
+  private let cards: [String: ResolvedContactCard]
+  private let normalizer = RelayPhoneNormalizer()
+
+  public init(cards: [ResolvedContactCard]) {
+    var map: [String: ResolvedContactCard] = [:]
+    for card in cards {
+      map[card.normalizedHandle] = card
+      for phone in card.phones { map[phone] = card }
+      for email in card.emails { map[email.lowercased()] = card }
+    }
+    self.cards = map
+  }
+
+  public func reload() {}
+
+  public func resolve(handle: String) -> ResolvedContactCard {
+    let normalized = normalizer.normalizeHandle(handle)
+    if let found = cards[normalized] {
+      return ResolvedContactCard(
+        fullName: found.fullName,
+        givenName: found.givenName,
+        familyName: found.familyName,
+        emails: found.emails,
+        phones: found.phones,
+        rawHandle: handle,
+        normalizedHandle: normalized
+      )
+    }
+    let isEmail = normalized.contains("@")
+    return ResolvedContactCard(
+      fullName: nil,
+      emails: isEmail ? [normalized] : [],
+      phones: isEmail ? [] : (normalized.isEmpty ? [] : [normalized]),
+      rawHandle: handle,
+      normalizedHandle: normalized
+    )
+  }
+}
