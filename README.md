@@ -109,9 +109,20 @@ AI agents with Gmail access can query relayed iMessages and SMS using standard G
 
 ## Agent Skill & Harness Integration
 
-This repository ships a portable Agent Skill at [`skills/imsg-relay/SKILL.md`](skills/imsg-relay/SKILL.md) and a machine-readable overview at [`llms.txt`](llms.txt) compatible with **Claude Code**, **OpenAI Codex**, **Google Antigravity**, **Cursor**, **Gemini CLI**, and **OpenClaw**.
+This repository ships a portable Agent Skill at [`skills/imsg-relay/SKILL.md`](skills/imsg-relay/SKILL.md), Claude Code plugin manifests (`.claude-plugin/`), and a machine-readable overview at [`llms.txt`](llms.txt) compatible with **Claude Code**, **OpenAI Codex**, **Google Antigravity**, **Cursor**, **Gemini CLI**, and **OpenClaw**.
 
-Install the skill into your local harness by copying `skills/imsg-relay/` into your skills directory (e.g. `~/.agents/skills/imsg-relay/` or `~/.claude/skills/imsg-relay/`).
+- **Universal (`skills.sh` — Codex, Claude Code, Cursor, Antigravity, Gemini CLI):**
+  ```bash
+  npx skills add tvanroo/imsg-relay
+  ```
+- **Claude Code Marketplace:**
+  ```text
+  /plugin marketplace add tvanroo/imsg-relay
+  /plugin install imsg-relay@imsg-relay
+  ```
+- **Manual install:** Copy `skills/imsg-relay/` into your harness's skills directory (e.g. `~/.agents/skills/imsg-relay/` or `~/.claude/skills/imsg-relay/`).
+
+Product page: [vanroojen.com/products/imsg-relay.html](https://www.vanroojen.com/products/imsg-relay.html)
 
 ---
 

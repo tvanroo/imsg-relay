@@ -1,0 +1,22 @@
+{
+  "name": "imsg-relay",
+  "version": "1.0.0",
+  "description": "Query a user's iMessage and SMS text history via Gmail (archived by iMsg Relay), or help macOS users install, configure, and troubleshoot iMsg Relay for unified AI agent access to email and texts.",
+  "author": {
+    "name": "vanRoojen LLC",
+    "url": "https://www.vanroojen.com/products/imsg-relay.html"
+  },
+  "homepage": "https://www.vanroojen.com/products/imsg-relay.html",
+  "repository": "https://github.com/tvanroo/imsg-relay",
+  "license": "MIT",
+  "keywords": [
+    "imessage",
+    "sms",
+    "gmail",
+    "macos",
+    "ai-agent",
+    "contacts",
+    "openclaw"
+  ],
+  "skills": "./skills"
+}

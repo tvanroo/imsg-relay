@@ -1,0 +1,23 @@
+{
+  "name": "imsg-relay",
+  "owner": {
+    "name": "vanRoojen LLC",
+    "url": "https://www.vanroojen.com/products/imsg-relay.html"
+  },
+  "metadata": {
+    "description": "iMsg Relay plugin & Agent Skill — unified Gmail + iMessage/SMS access for AI agents on macOS.",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "imsg-relay",
+      "source": "./",
+      "description": "Query relayed iMessage/SMS threads via Gmail or install and configure iMsg Relay on macOS.",
+      "version": "1.0.0",
+      "homepage": "https://www.vanroojen.com/products/imsg-relay.html",
+      "repository": "https://github.com/tvanroo/imsg-relay",
+      "license": "MIT",
+      "keywords": ["imessage", "sms", "gmail", "macos", "ai-agent"]
+    }
+  ]
+}
