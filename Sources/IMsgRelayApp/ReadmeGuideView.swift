@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ReadmeGuideView: View {
   @ObservedObject var vm: RelayViewModel
+  @State private var copiedPrompt = false
 
   var body: some View {
     ScrollView {
@@ -114,8 +115,16 @@ struct ReadmeGuideView: View {
 
   private var quickLinksBar: some View {
     HStack(spacing: 10) {
+      Button(copiedPrompt ? "Copied Cloud AI Prompt!" : "Copy Cloud AI Prompt") {
+        vm.copyCloudAgentPrompt()
+        copiedPrompt = true
+        Task {
+          try? await Task.sleep(nanoseconds: 2_500_000_000)
+          copiedPrompt = false
+        }
+      }
+      .buttonStyle(.borderedProminent)
       Button("Open GitHub Repo") { vm.openGitHubRepo() }
-        .buttonStyle(.borderedProminent)
       Button("Reveal Config JSON") { vm.openConfigFile() }
       Button("Open State Folder") { vm.openStateFolder() }
       Button("Open Logs Folder") { vm.openLogsFolder() }

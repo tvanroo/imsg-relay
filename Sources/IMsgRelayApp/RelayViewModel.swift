@@ -402,6 +402,19 @@ final class RelayViewModel: ObservableObject {
     #endif
   }
 
+  var cloudAgentBootstrapPrompt: String {
+    let label = config.rootLabel.isEmpty ? "iMessage" : config.rootLabel
+    return "My iMessage and SMS text messages are archived read-only in my Gmail under the `\(label)` label (plus `\(label)/Group` for group chats and `\(label)/SMS` for SMS). Whenever I ask about my texts, messages, or conversations with someone, search my Gmail using `label:\(label)` or `from:email OR to:email` (phone-only contacts use `<digits>@imessage.local`, and long threads roll over into `Part 2`, `Part 3`, etc. with a quoted recap). Never attempt to reply to `@imessage.local` addresses — they are read-only archives."
+  }
+
+  func copyCloudAgentPrompt() {
+    #if os(macOS)
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(cloudAgentBootstrapPrompt, forType: .string)
+      appendEvent(.info, "Copied Cloud AI prompt to clipboard")
+    #endif
+  }
+
   func requestContactsPermission() {
     Task {
       #if os(macOS)

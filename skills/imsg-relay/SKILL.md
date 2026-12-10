@@ -60,3 +60,26 @@ If the user is on **macOS 14+ (Apple Silicon)** and wants AI agents with Gmail a
 "/Applications/iMsg Relay.app/Contents/MacOS/imsg" relay smoke-test
 "/Applications/iMsg Relay.app/Contents/MacOS/imsg" relay contacts-sync --dry-run
 ```
+
+---
+
+## 3. Bootstrapping Local Harnesses & Cloud Assistants (ChatGPT, Claude.ai, Gemini)
+
+When helping a user finish setting up `iMsg Relay` (or when they report that another assistant doesn't see their texts), run this two-step bootstrap:
+
+### Step A: Sync Across All Local Coding Harnesses
+Check which local harness directories exist on the user's Mac and ensure `imsg-relay` is symlinked into every active one:
+```bash
+for d in "$HOME/.claude/skills" "$HOME/.codex/skills" "$HOME/.gemini/config/skills" "$HOME/.cursor/skills"; do
+  if [ -d "$d" ] && [ ! -e "$d/imsg-relay" ] && [ -d "$HOME/.agents/skills/imsg-relay" ]; then
+    ln -sfn "$HOME/.agents/skills/imsg-relay" "$d/imsg-relay"
+  fi
+done
+```
+
+### Step B: Bootstrap Cloud Assistants (ChatGPT / ChatGPT Dot, Claude.ai, Gemini Web)
+Cloud assistants do not read local `SKILL.md` files from macOS.
+1. First check whether your current session has a cloud memory, Notion, or assistant-instructions tool exposed; if so, offer to save the instruction directly.
+2. Otherwise, prompt the user to paste this exact snippet once into **ChatGPT → Settings → Personalization → Custom Instructions** (or send it in a ChatGPT / Claude.ai / Gemini chat prefixed with *"Remember this:"*) — or click **Copy Cloud AI Prompt** in `iMsg Relay → Menu Bar → README & Guide…`:
+
+> My iMessage and SMS text messages are archived read-only in my Gmail under the `iMessage` label (plus `iMessage/Group` for group chats and `iMessage/SMS` for SMS). Whenever I ask about my texts, messages, or conversations with someone, search my Gmail using `label:iMessage` or `from:email OR to:email` (phone-only contacts use `<digits>@imessage.local`, and long threads roll over into `Part 2`, `Part 3`, etc. with a quoted recap). Never attempt to reply to `@imessage.local` addresses — they are read-only archives.

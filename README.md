@@ -122,7 +122,9 @@ This repository ships a portable Agent Skill at [`skills/imsg-relay/SKILL.md`](s
   /plugin marketplace add tvanroo/imsg-relay
   /plugin install imsg-relay@imsg-relay
   ```
-- **Manual install:** Copy `skills/imsg-relay/` into your harness's skills directory (e.g. `~/.agents/skills/imsg-relay/` or `~/.claude/skills/imsg-relay/`).
+- **Manual install:** Copy `skills/imsg-relay/` into your harness's skills directory (e.g. `~/.agents/skills/imsg-relay/`, `~/.codex/skills/imsg-relay/`, `~/.claude/skills/imsg-relay/`, or `~/.gemini/config/skills/imsg-relay/`).
+- **Cloud Assistants (ChatGPT / ChatGPT Dot, Claude.ai, Gemini web):** Cloud assistants don't read local `SKILL.md` files. Click **Copy Cloud AI Prompt** inside `iMsg Relay → Menu Bar → README & Guide…` (or paste into Custom Instructions / Memory):
+  > My iMessage and SMS text messages are archived read-only in my Gmail under the `iMessage` label (plus `iMessage/Group` for group chats and `iMessage/SMS` for SMS). Whenever I ask about my texts, messages, or conversations with someone, search my Gmail using `label:iMessage` or `from:email OR to:email` (phone-only contacts use `<digits>@imessage.local`, and long threads roll over into `Part 2`, `Part 3`, etc. with a quoted recap). Never attempt to reply to `@imessage.local` addresses — they are read-only archives.
 
 Product page: [vanroojen.com/products/imsg-relay.html](https://www.vanroojen.com/products/imsg-relay.html)
 
