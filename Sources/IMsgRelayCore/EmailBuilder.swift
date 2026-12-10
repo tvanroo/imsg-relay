@@ -454,9 +454,16 @@ public struct EmailBuilder: Sendable {
       parts.append("> Replying to \(replySender): \"\(replyText)\"")
     }
     if msg.isReaction {
-      let verb = (msg.isReactionAdd == false) ? "Removed reaction" : "Reacted"
-      let type = msg.reactionType.map { String(describing: $0) } ?? "tapback"
-      parts.append("[\(verb): \(type)] \(msg.text)")
+      let emoji = msg.reactionType?.emoji ?? "👍"
+      let name = msg.reactionType?.name ?? "tapback"
+      let trimmed = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+      if msg.isReactionAdd == false {
+        parts.append("[Removed \(emoji) \(name)] \(trimmed)")
+      } else if !trimmed.isEmpty {
+        parts.append("\(emoji) [Tapback: \(name)] \(trimmed)")
+      } else {
+        parts.append("\(emoji) [Tapback: \(name)]")
+      }
     } else if let mutation = msg.mutationEvent {
       switch mutation {
       case .edited:

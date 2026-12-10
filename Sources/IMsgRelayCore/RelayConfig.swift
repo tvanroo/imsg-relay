@@ -92,7 +92,7 @@ public struct RelayConfig: Codable, Sendable, Equatable {
     includedChatIdentifiers: [String] = [],
     excludedKeywords: [String] = [],
     excludeOTPAndShortCodes: Bool = true,
-    relayTapbacks: Bool = false,
+    relayTapbacks: Bool = true,
     relayEditsAndUnsends: Bool = true,
     relayImages: Bool = true,
     convertHeicToJpeg: Bool = true,

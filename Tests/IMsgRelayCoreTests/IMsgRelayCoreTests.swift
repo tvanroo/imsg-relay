@@ -541,4 +541,39 @@ struct IMsgRelayCoreTests {
     #expect(cleanups[0].0 == "people/sam-1")
     #expect(cleanups[0].1 == ["15550100300@imessage.local"])
   }
+
+  @Test("Tapback reactions are enabled by default and formatted with emoji for AI context")
+  func tapbackDefaultAndFormatting() {
+    let config = RelayConfig(userEmail: "alex@example.com")
+    #expect(config.relayTapbacks == true)
+
+    let filter = RelayMessageFilter()
+    let tapback = Message(
+      rowID: 500, chatID: 10, sender: "+15550100200",
+      text: "Liked \"Does 4pm work?\"",
+      date: Date(), isFromMe: false, service: "iMessage", handleID: 1, attachmentsCount: 0,
+      guid: "tb-1",
+      reaction: Message.ReactionMetadata(
+        isReaction: true, reactionType: .like, isReactionAdd: true, reactedToGUID: "orig-1"
+      )
+    )
+    let decision = filter.evaluate(
+      message: tapback, chatIdentifier: "+15550100200", participants: ["+15550100200"], config: config)
+    #expect(decision == .allow)
+
+    let builder = EmailBuilder()
+    let jordan = ResolvedContactCard(
+      fullName: "Jordan Lee", emails: ["jordan@example.org"], phones: ["+15550100200"],
+      rawHandle: "+15550100200", normalizedHandle: "+15550100200"
+    )
+    let chat = ChatInfo(
+      id: 10, identifier: "+15550100200", guid: "iMessage;-;+15550100200",
+      name: "Jordan Lee", service: "iMessage"
+    )
+    let built = builder.build(
+      messages: [tapback], chat: chat, participants: [jordan], senderCard: jordan,
+      attachmentsByMessageID: [:], existingThread: nil, rolloverRecap: [], config: config
+    )
+    #expect(built.recapEntries.first?.bodyPreview.contains("👍 [Tapback: like]") == true)
+  }
 }

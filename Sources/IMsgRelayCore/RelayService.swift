@@ -86,8 +86,16 @@ public actor RelayService {
   }
 
   public func updateConfig(_ newConfig: RelayConfig) {
+    let reactionsChanged = self.config.relayTapbacks != newConfig.relayTapbacks
     self.config = newConfig
-    emit(.info, "Configuration updated (dryRun=\(newConfig.dryRun), batch=\(newConfig.sameSenderBatchWindowSeconds)s)")
+    emit(.info, "Configuration updated (dryRun=\(newConfig.dryRun), batch=\(newConfig.sameSenderBatchWindowSeconds)s, tapbacks=\(newConfig.relayTapbacks))")
+    if reactionsChanged && isRunning {
+      watchTask?.cancel()
+      watchTask = Task(priority: .userInitiated) { [weak self] in
+        await self?.runWatchLoop()
+      }
+      emit(.info, "Restarted watcher to apply tapback setting (\(newConfig.relayTapbacks))")
+    }
   }
 
   public func setPaused(_ paused: Bool) {
