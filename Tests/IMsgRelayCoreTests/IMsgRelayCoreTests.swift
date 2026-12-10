@@ -193,6 +193,7 @@ struct IMsgRelayCoreTests {
     var connections: [GooglePersonRecord]
     var appendedCalls: [(String, [String], [String])] = []
     var createdCalls: [(String, [String], [String], String?)] = []
+    var removedAliasCalls: [(String, [String])] = []
 
     init(connections: [GooglePersonRecord]) {
       self.connections = connections
@@ -219,6 +220,22 @@ struct IMsgRelayCoreTests {
         displayName: person.displayName,
         emails: person.emails + newEmails,
         phones: person.phones + newPhones
+      )
+    }
+
+    func removeSyntheticAliases(
+      person: GooglePersonRecord,
+      aliasesToRemove: [String],
+      clientID: String
+    ) async throws -> GooglePersonRecord {
+      removedAliasCalls.append((person.resourceName, aliasesToRemove))
+      let removeSet = Set(aliasesToRemove.map { $0.lowercased() })
+      return GooglePersonRecord(
+        resourceName: person.resourceName,
+        etag: "etag-cleaned",
+        displayName: person.displayName,
+        emails: person.emails.filter { !removeSet.contains($0.lowercased()) },
+        phones: person.phones
       )
     }
 
@@ -517,5 +534,11 @@ struct IMsgRelayCoreTests {
     #expect(mockApple.appended[0].2 == ["sam@example.com"])
     #expect(mockApple.created.count == 1)
     #expect(mockApple.created[0].0 == "Morgan Lee")
+
+    // Phase 3 cleanup: Sam now has a real email AND an @imessage.local alias -> alias removed!
+    let cleanups = await mockPeople.removedAliasCalls
+    #expect(cleanups.count == 1)
+    #expect(cleanups[0].0 == "people/sam-1")
+    #expect(cleanups[0].1 == ["15550100300@imessage.local"])
   }
 }

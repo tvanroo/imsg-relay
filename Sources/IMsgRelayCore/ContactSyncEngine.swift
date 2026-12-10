@@ -17,6 +17,7 @@ public enum ContactSyncAction: Sendable, Equatable, Identifiable {
     addedEmails: [String]
   )
   case createInApple(displayName: String, phones: [String], emails: [String])
+  case cleanupAliases(resourceName: String, existingName: String, removedAliases: [String])
   case skip(handle: String, reason: String)
 
   public var id: String {
@@ -29,6 +30,8 @@ public enum ContactSyncAction: Sendable, Equatable, Identifiable {
       return "apple-append:\(cid):\(phones.joined(separator: ",")):\(emails.joined(separator: ","))"
     case .createInApple(let name, let phones, let emails):
       return "apple-create:\(name):\(phones.joined(separator: ",")):\(emails.joined(separator: ","))"
+    case .cleanupAliases(let res, _, let removed):
+      return "cleanup:\(res):\(removed.joined(separator: ","))"
     case .skip(let handle, let reason):
       return "skip:\(handle):\(reason)"
     }
@@ -53,6 +56,8 @@ public enum ContactSyncAction: Sendable, Equatable, Identifiable {
       if !phones.isEmpty { parts.append(phones.joined(separator: ", ")) }
       if !emails.isEmpty { parts.append(emails.joined(separator: ", ")) }
       return "Google → Apple: Create \"\(name)\" (\(parts.joined(separator: "; ")))"
+    case .cleanupAliases(_, let name, let removed):
+      return "Google Cleanup: Remove placeholder \(removed.joined(separator: ", ")) from \"\(name)\" (real email now exists)"
     case .skip(let handle, let reason):
       return "Skip \(handle) (\(reason))"
     }
@@ -402,6 +407,42 @@ public struct ContactSyncEngine: Sendable {
 
       if !dryRun {
         contactsDirectory.reload()
+      }
+    }
+
+    // Phase 3: Remediation cleanup — strip legacy `@imessage.local` aliases from any Google Contact
+    // that now has a real email address, so synthetic addresses only persist while no real email exists.
+    var cleanedGoogleResources = Set<String>()
+    let currentGoogleContacts = Array(
+      Dictionary(
+        (googleContacts + Array(googleByPhone.values) + Array(googleByEmail.values)).map {
+          ($0.resourceName, $0)
+        },
+        uniquingKeysWith: { _, latest in latest }
+      ).values
+    )
+    for person in currentGoogleContacts {
+      guard cleanedGoogleResources.insert(person.resourceName).inserted else { continue }
+      let syntheticAliases = person.emails.filter {
+        $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasSuffix("@imessage.local")
+      }
+      let realEmails = person.emails.filter {
+        !$0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasSuffix("@imessage.local")
+      }
+      guard !syntheticAliases.isEmpty && !realEmails.isEmpty else { continue }
+
+      actions.append(
+        .cleanupAliases(
+          resourceName: person.resourceName,
+          existingName: person.displayName ?? person.resourceName,
+          removedAliases: syntheticAliases
+        ))
+      if !dryRun {
+        _ = try await peopleClient.removeSyntheticAliases(
+          person: person,
+          aliasesToRemove: syntheticAliases,
+          clientID: config.oauthClientID
+        )
       }
     }
 

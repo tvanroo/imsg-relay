@@ -32,7 +32,7 @@ public struct ResolvedContactCard: Sendable, Equatable {
   }
 
   public var primaryEmail: String? {
-    emails.first
+    emails.first { !$0.lowercased().hasSuffix("@imessage.local") } ?? emails.first
   }
 
   public var displayLabel: String {
@@ -82,6 +82,8 @@ public final class AppleContactsDirectory: ContactDirectoryProviding, @unchecked
   private let defaultRegion: String
   private var byHandle: [String: ResolvedContactCard] = [:]
   private var loaded = false
+  private var lastLoadedAt: Date? = nil
+  private let refreshTTL: TimeInterval = 300 // auto-refresh every 5 minutes so newly added emails take effect automatically
 
   public init(
     defaultRegion: String = "US",
@@ -164,6 +166,7 @@ public final class AppleContactsDirectory: ContactDirectoryProviding, @unchecked
       lock.lock()
       byHandle = index
       loaded = true
+      lastLoadedAt = Date()
       lock.unlock()
     #endif
   }
@@ -171,7 +174,8 @@ public final class AppleContactsDirectory: ContactDirectoryProviding, @unchecked
   public func resolve(handle: String) -> ResolvedContactCard {
     let normalized = normalizer.normalizeHandle(handle, defaultRegion: defaultRegion)
     lock.lock()
-    let needsLoad = !loaded
+    let isStale = lastLoadedAt.map { Date().timeIntervalSince($0) > refreshTTL } ?? true
+    let needsLoad = !loaded || isStale
     let cached = byHandle[normalized]
     lock.unlock()
 

@@ -31,6 +31,11 @@ public protocol PeopleAPIClient: Sendable {
     newEmails: [String],
     clientID: String
   ) async throws -> GooglePersonRecord
+  func removeSyntheticAliases(
+    person: GooglePersonRecord,
+    aliasesToRemove: [String],
+    clientID: String
+  ) async throws -> GooglePersonRecord
   func createContact(
     givenName: String?,
     familyName: String?,
@@ -153,6 +158,41 @@ public actor LivePeopleClient: PeopleAPIClient {
       URLQueryItem(name: "updatePersonFields", value: fields.joined(separator: ","))
     ]
 
+    var request = URLRequest(url: components.url!)
+    request.httpMethod = "PATCH"
+    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+    let data = try await send(request: request)
+    let updated = try JSONDecoder().decode(PersonDTO.self, from: data)
+    return updated.toRecord()
+  }
+
+  public func removeSyntheticAliases(
+    person: GooglePersonRecord,
+    aliasesToRemove: [String],
+    clientID: String
+  ) async throws -> GooglePersonRecord {
+    let removeSet = Set(
+      aliasesToRemove
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        .filter { $0.hasSuffix("@imessage.local") }
+    )
+    guard !removeSet.isEmpty else { return person }
+    let remainingEmails = person.emails.filter {
+      !removeSet.contains($0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+    let token = try await oauth.validAccessToken(clientID: clientID)
+    var components = URLComponents(
+      string: "https://people.googleapis.com/v1/\(person.resourceName):updateContact")!
+    components.queryItems = [
+      URLQueryItem(name: "updatePersonFields", value: "emailAddresses")
+    ]
+    let payload: [String: Any] = [
+      "etag": person.etag,
+      "emailAddresses": remainingEmails.map { ["value": $0] },
+    ]
     var request = URLRequest(url: components.url!)
     request.httpMethod = "PATCH"
     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
