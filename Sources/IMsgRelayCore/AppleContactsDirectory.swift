@@ -251,6 +251,165 @@ public final class AppleContactsDirectory: ContactDirectoryProviding, @unchecked
   }
 }
 
+public struct AppleContactRecord: Sendable, Equatable {
+  public let identifier: String
+  public let fullName: String?
+  public let givenName: String?
+  public let familyName: String?
+  public let phones: [String]
+  public let emails: [String]
+
+  public init(
+    identifier: String,
+    fullName: String?,
+    givenName: String? = nil,
+    familyName: String? = nil,
+    phones: [String] = [],
+    emails: [String] = []
+  ) {
+    self.identifier = identifier
+    self.fullName = fullName
+    self.givenName = givenName
+    self.familyName = familyName
+    self.phones = phones
+    self.emails = emails
+  }
+}
+
+public protocol AppleContactsWriting: Sendable {
+  func listContacts(defaultRegion: String) throws -> [AppleContactRecord]
+  func appendValues(
+    contactIdentifier: String,
+    newPhones: [String],
+    newEmails: [String]
+  ) throws
+  func createContact(
+    givenName: String?,
+    familyName: String?,
+    fullName: String,
+    phones: [String],
+    emails: [String]
+  ) throws
+}
+
+public struct LiveAppleContactsWriter: AppleContactsWriting {
+  private let normalizer: RelayPhoneNormalizer
+
+  public init(normalizer: RelayPhoneNormalizer = RelayPhoneNormalizer()) {
+    self.normalizer = normalizer
+  }
+
+  public func listContacts(defaultRegion: String) throws -> [AppleContactRecord] {
+    #if os(macOS)
+      guard CNContactStore.authorizationStatus(for: .contacts) == .authorized else {
+        return []
+      }
+      let store = CNContactStore()
+      let keys: [CNKeyDescriptor] = [
+        CNContactIdentifierKey as CNKeyDescriptor,
+        CNContactGivenNameKey as CNKeyDescriptor,
+        CNContactFamilyNameKey as CNKeyDescriptor,
+        CNContactOrganizationNameKey as CNKeyDescriptor,
+        CNContactNicknameKey as CNKeyDescriptor,
+        CNContactPhoneNumbersKey as CNKeyDescriptor,
+        CNContactEmailAddressesKey as CNKeyDescriptor,
+      ]
+      let request = CNContactFetchRequest(keysToFetch: keys)
+      var results: [AppleContactRecord] = []
+      try store.enumerateContacts(with: request) { contact, _ in
+        let parts = [contact.givenName, contact.familyName]
+          .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+          .filter { !$0.isEmpty }
+        let fullName: String? = {
+          if !parts.isEmpty { return parts.joined(separator: " ") }
+          let org = contact.organizationName.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !org.isEmpty { return org }
+          let nick = contact.nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+          return nick.isEmpty ? nil : nick
+        }()
+        let phones = contact.phoneNumbers
+          .map { normalizer.normalizePhone($0.value.stringValue, defaultRegion: defaultRegion) }
+          .filter { !$0.isEmpty }
+        let emails = contact.emailAddresses
+          .map { String($0.value).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+          .filter { !$0.isEmpty }
+        results.append(
+          AppleContactRecord(
+            identifier: contact.identifier,
+            fullName: fullName,
+            givenName: contact.givenName.isEmpty ? nil : contact.givenName,
+            familyName: contact.familyName.isEmpty ? nil : contact.familyName,
+            phones: phones,
+            emails: emails
+          ))
+      }
+      return results
+    #else
+      return []
+    #endif
+  }
+
+  public func appendValues(
+    contactIdentifier: String,
+    newPhones: [String],
+    newEmails: [String]
+  ) throws {
+    #if os(macOS)
+      guard !newPhones.isEmpty || !newEmails.isEmpty else { return }
+      let store = CNContactStore()
+      let keys: [CNKeyDescriptor] = [
+        CNContactPhoneNumbersKey as CNKeyDescriptor,
+        CNContactEmailAddressesKey as CNKeyDescriptor,
+      ]
+      let contact = try store.unifiedContact(withIdentifier: contactIdentifier, keysToFetch: keys)
+      guard let mutable = contact.mutableCopy() as? CNMutableContact else { return }
+      for phone in newPhones {
+        mutable.phoneNumbers.append(
+          CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: phone)))
+      }
+      for email in newEmails {
+        mutable.emailAddresses.append(
+          CNLabeledValue(label: CNLabelWork, value: email as NSString))
+      }
+      let saveRequest = CNSaveRequest()
+      saveRequest.update(mutable)
+      try store.execute(saveRequest)
+    #endif
+  }
+
+  public func createContact(
+    givenName: String?,
+    familyName: String?,
+    fullName: String,
+    phones: [String],
+    emails: [String]
+  ) throws {
+    #if os(macOS)
+      let store = CNContactStore()
+      let contact = CNMutableContact()
+      if let givenName, !givenName.isEmpty {
+        contact.givenName = givenName
+        contact.familyName = familyName ?? ""
+      } else {
+        let split = fullName.split(separator: " ", maxSplits: 1)
+        contact.givenName = split.first.map(String.init) ?? fullName
+        if split.count > 1 {
+          contact.familyName = String(split[1])
+        }
+      }
+      contact.phoneNumbers = phones.map {
+        CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: $0))
+      }
+      contact.emailAddresses = emails.map {
+        CNLabeledValue(label: CNLabelWork, value: $0 as NSString)
+      }
+      let saveRequest = CNSaveRequest()
+      saveRequest.add(contact, toContainerWithIdentifier: nil)
+      try store.execute(saveRequest)
+    #endif
+  }
+}
+
 public final class InMemoryContactsDirectory: ContactDirectoryProviding, @unchecked Sendable {
   private let cards: [String: ResolvedContactCard]
   private let normalizer = RelayPhoneNormalizer()

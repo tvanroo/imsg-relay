@@ -438,4 +438,84 @@ struct IMsgRelayCoreTests {
     try store.clearActiveBackfillJob()
     #expect(try store.activeBackfillJob() == nil)
   }
+
+  private final class MockAppleWriter: AppleContactsWriting, @unchecked Sendable {
+    var records: [AppleContactRecord]
+    var appended: [(String, [String], [String])] = []
+    var created: [(String, [String], [String])] = []
+
+    init(records: [AppleContactRecord]) {
+      self.records = records
+    }
+
+    func listContacts(defaultRegion: String) throws -> [AppleContactRecord] {
+      records
+    }
+
+    func appendValues(contactIdentifier: String, newPhones: [String], newEmails: [String]) throws {
+      appended.append((contactIdentifier, newPhones, newEmails))
+    }
+
+    func createContact(
+      givenName: String?, familyName: String?, fullName: String, phones: [String], emails: [String]
+    ) throws {
+      created.append((fullName, phones, emails))
+    }
+  }
+
+  @Test("Two-way sync enriches Apple Contacts from Google Contacts and strips @imessage.local")
+  func twoWaySyncEnrichesAppleContactsSafely() async throws {
+    let existingAppleSam = AppleContactRecord(
+      identifier: "apple-sam-1",
+      fullName: "Sam Taylor",
+      phones: ["+15550100300"],
+      emails: []
+    )
+    let googleSam = GooglePersonRecord(
+      resourceName: "people/sam-1",
+      etag: "etag-sam",
+      displayName: "Sam Taylor",
+      emails: ["sam@example.com", "15550100300@imessage.local"],
+      phones: ["+15550100300"]
+    )
+    let googleMorgan = GooglePersonRecord(
+      resourceName: "people/morgan-1",
+      etag: "etag-morgan",
+      displayName: "Morgan Lee",
+      emails: ["morgan@example.com"],
+      phones: ["+15550100400"]
+    )
+
+    let mockPeople = MockPeopleClient(connections: [googleSam, googleMorgan])
+    let mockApple = MockAppleWriter(records: [existingAppleSam])
+    let directory = InMemoryContactsDirectory(cards: [])
+    let store = try RelayStore(path: ":memory:")
+    let engine = ContactSyncEngine(
+      peopleClient: mockPeople,
+      contactsDirectory: directory,
+      appleWriter: mockApple,
+      store: store
+    )
+    let config = RelayConfig(
+      oauthClientID: "test-client",
+      enableTwoWayContactSync: true
+    )
+
+    // Dry run: plans 1 Apple append + 1 Apple create without mutating Apple Contacts
+    let dry = try await engine.runSync(handles: [], config: config, dryRun: true)
+    #expect(dry.appendedCount == 1)
+    #expect(dry.createdCount == 1)
+    #expect(mockApple.appended.isEmpty)
+    #expect(mockApple.created.isEmpty)
+
+    // Live run: appends sam@example.com (NOT @imessage.local) to Sam and creates Morgan
+    let live = try await engine.runSync(handles: [], config: config, dryRun: false)
+    #expect(live.appendedCount == 1)
+    #expect(live.createdCount == 1)
+    #expect(mockApple.appended.count == 1)
+    #expect(mockApple.appended[0].0 == "apple-sam-1")
+    #expect(mockApple.appended[0].2 == ["sam@example.com"])
+    #expect(mockApple.created.count == 1)
+    #expect(mockApple.created[0].0 == "Morgan Lee")
+  }
 }

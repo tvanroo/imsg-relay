@@ -60,6 +60,7 @@ public struct RelayConfig: Codable, Sendable, Equatable {
 
   // MARK: - Contacts Sync
   public var enableContactEnrichmentSync: Bool
+  public var enableTwoWayContactSync: Bool
   public var updateExistingContactsOnly: Bool
   public var bridgePhoneOnlyContactsWithAlias: Bool
   public var contactGroupLabel: String
@@ -98,6 +99,7 @@ public struct RelayConfig: Codable, Sendable, Equatable {
     relayOtherAttachments: Bool = true,
     maxAttachmentSizeMB: Int = 15,
     enableContactEnrichmentSync: Bool = true,
+    enableTwoWayContactSync: Bool = false,
     updateExistingContactsOnly: Bool = false,
     bridgePhoneOnlyContactsWithAlias: Bool = true,
     contactGroupLabel: String = "iMessage Relay",
@@ -133,6 +135,7 @@ public struct RelayConfig: Codable, Sendable, Equatable {
     self.relayOtherAttachments = relayOtherAttachments
     self.maxAttachmentSizeMB = min(max(1, maxAttachmentSizeMB), 24)
     self.enableContactEnrichmentSync = enableContactEnrichmentSync
+    self.enableTwoWayContactSync = enableTwoWayContactSync
     self.updateExistingContactsOnly = updateExistingContactsOnly
     self.bridgePhoneOnlyContactsWithAlias = bridgePhoneOnlyContactsWithAlias
     self.contactGroupLabel = contactGroupLabel
@@ -176,6 +179,7 @@ public struct RelayConfig: Codable, Sendable, Equatable {
     self.relayOtherAttachments = try c.decodeIfPresent(Bool.self, forKey: .relayOtherAttachments) ?? defaults.relayOtherAttachments
     self.maxAttachmentSizeMB = try c.decodeIfPresent(Int.self, forKey: .maxAttachmentSizeMB) ?? defaults.maxAttachmentSizeMB
     self.enableContactEnrichmentSync = try c.decodeIfPresent(Bool.self, forKey: .enableContactEnrichmentSync) ?? defaults.enableContactEnrichmentSync
+    self.enableTwoWayContactSync = try c.decodeIfPresent(Bool.self, forKey: .enableTwoWayContactSync) ?? defaults.enableTwoWayContactSync
     self.updateExistingContactsOnly = try c.decodeIfPresent(Bool.self, forKey: .updateExistingContactsOnly) ?? defaults.updateExistingContactsOnly
     self.bridgePhoneOnlyContactsWithAlias = try c.decodeIfPresent(Bool.self, forKey: .bridgePhoneOnlyContactsWithAlias) ?? defaults.bridgePhoneOnlyContactsWithAlias
     self.contactGroupLabel = try c.decodeIfPresent(String.self, forKey: .contactGroupLabel) ?? defaults.contactGroupLabel

@@ -433,14 +433,17 @@ private struct ContactsSyncTabView: View {
 
   var body: some View {
     Form {
-      Section("Light 1-Way Contact Enrichment (Apple Contacts -> Google Contacts)") {
-        Toggle("Enable periodic 1-way enrichment sync", isOn: $vm.config.enableContactEnrichmentSync)
+      Section("Contact Enrichment Sync (Apple / iCloud Contacts ↔ Google Contacts)") {
+        Toggle("Enable periodic contact enrichment sync", isOn: $vm.config.enableContactEnrichmentSync)
           .onChange(of: vm.config.enableContactEnrichmentSync) { _, _ in vm.saveConfig() }
 
-        Toggle("Update existing Google Contacts only (never create new contacts)", isOn: $vm.config.updateExistingContactsOnly)
+        Toggle("Two-way sync (also enrich Apple / iCloud Contacts from Google Contacts)", isOn: $vm.config.enableTwoWayContactSync)
+          .onChange(of: vm.config.enableTwoWayContactSync) { _, _ in vm.saveConfig() }
+
+        Toggle("Update existing contacts only (never create new contacts)", isOn: $vm.config.updateExistingContactsOnly)
           .onChange(of: vm.config.updateExistingContactsOnly) { _, _ in vm.saveConfig() }
 
-        Toggle("Bridge phone-only contacts with <phone>@imessage.local alias", isOn: $vm.config.bridgePhoneOnlyContactsWithAlias)
+        Toggle("Bridge phone-only Google Contacts with <phone>@imessage.local alias", isOn: $vm.config.bridgePhoneOnlyContactsWithAlias)
           .onChange(of: vm.config.bridgePhoneOnlyContactsWithAlias) { _, _ in vm.saveConfig() }
 
         TextField("Google Contact Group for newly created contacts", text: $vm.config.contactGroupLabel)
