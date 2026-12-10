@@ -248,14 +248,31 @@ public actor RelayService {
 
   private func flushBatch(for chatID: Int64) async {
     guard let batch = pendingBatches.removeValue(forKey: chatID) else { return }
-    batch.flushTask?.cancel()
+    // NOTE: Do NOT call `batch.flushTask?.cancel()` here — `flushBatch` is invoked BY
+    // `batch.flushTask` itself after its timer expires, so cancelling it would cancel the
+    // current Task and cause URLSession to throw `URLError(.cancelled)`.
     activeLiveWorkCount += 1
     lastLiveActivityAt = Date()
     defer {
       activeLiveWorkCount = max(0, activeLiveWorkCount - 1)
       lastLiveActivityAt = Date()
     }
-    await relayBatch(chat: batch.chat, messages: batch.messages)
+    let ok = await relayBatch(chat: batch.chat, messages: batch.messages)
+    if !ok && isRunning {
+      // Transient failure (e.g. offline/network blip): retry once after 15s on a fresh task
+      let retryChat = batch.chat
+      let retryMessages = batch.messages
+      Task(priority: .utility) { [weak self] in
+        try? await Task.sleep(nanoseconds: 15_000_000_000)
+        guard !Task.isCancelled else { return }
+        await self?.retryFailedLiveBatch(chat: retryChat, messages: retryMessages)
+      }
+    }
+  }
+
+  private func retryFailedLiveBatch(chat: ChatInfo, messages: [Message]) async {
+    guard isRunning else { return }
+    _ = await relayBatch(chat: chat, messages: messages)
   }
 
   /// Pauses backfill work whenever live messages are actively arriving or relaying,

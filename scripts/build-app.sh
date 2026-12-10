@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 APP_NAME="iMsg Relay"
-VERSION="${VERSION:-1.0.1}"
+VERSION="${VERSION:-1.0.3}"
 BUNDLE_ID="${BUNDLE_ID:-com.imsg-relay.app}"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/${APP_NAME}.app"
