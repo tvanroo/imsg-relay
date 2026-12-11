@@ -114,21 +114,106 @@ struct ReadmeGuideView: View {
   }
 
   private var quickLinksBar: some View {
-    HStack(spacing: 10) {
-      Button(copiedPrompt ? "Copied Cloud AI Prompt!" : "Copy Cloud AI Prompt") {
-        vm.copyCloudAgentPrompt()
-        copiedPrompt = true
-        Task {
-          try? await Task.sleep(nanoseconds: 2_500_000_000)
-          copiedPrompt = false
+    VStack(alignment: .leading, spacing: 12) {
+      // Cloud AI Assistant Bootstrap Card
+      VStack(alignment: .leading, spacing: 8) {
+        HStack {
+          Label("Connect Cloud AI Assistants (ChatGPT, Claude.ai, Gemini)", systemImage: "sparkles")
+            .font(.headline)
+          Spacer()
+          Button {
+            vm.copyCloudAgentPrompt()
+            copiedPrompt = true
+            Task {
+              try? await Task.sleep(nanoseconds: 2_500_000_000)
+              copiedPrompt = false
+            }
+          } label: {
+            Label(
+              copiedPrompt ? "Copied!" : "Copy Prompt",
+              systemImage: copiedPrompt ? "checkmark" : "doc.on.doc"
+            )
+          }
+          .buttonStyle(.borderedProminent)
+          .fixedSize()
         }
+        Text("Cloud assistants don't read local Mac skill files. Paste this prompt once into Custom Instructions or Memory so they know to search your Gmail archive for texts:")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+        Text(vm.cloudAgentBootstrapPrompt)
+          .font(.system(.caption, design: .monospaced))
+          .textSelection(.enabled)
+          .padding(8)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
       }
-      .buttonStyle(.borderedProminent)
-      Button("Open GitHub Repo") { vm.openGitHubRepo() }
-      Button("Reveal Config JSON") { vm.openConfigFile() }
-      Button("Open State Folder") { vm.openStateFolder() }
-      Button("Open Logs Folder") { vm.openLogsFolder() }
+      .padding(12)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+
+      // 2x2 Quick Actions Grid (never truncates labels; each action explains what it opens)
+      LazyVGrid(
+        columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+        spacing: 10
+      ) {
+        actionCard(
+          title: "GitHub Repository",
+          subtitle: "Source code, releases & OAuth docs",
+          systemImage: "chevron.left.forwardslash.chevron.right"
+        ) { vm.openGitHubRepo() }
+
+        actionCard(
+          title: "Reveal Config File",
+          subtitle: "Show config.json in Finder",
+          systemImage: "gearshape.2"
+        ) { vm.openConfigFile() }
+
+        actionCard(
+          title: "Open State Folder",
+          subtitle: "SQLite dedup & thread map (state.sqlite)",
+          systemImage: "cylinder.split.1x2"
+        ) { vm.openStateFolder() }
+
+        actionCard(
+          title: "Open Logs Folder",
+          subtitle: "LaunchAgent stdout/stderr logs",
+          systemImage: "doc.text.magnifyingglass"
+        ) { vm.openLogsFolder() }
+      }
     }
+  }
+
+  private func actionCard(
+    title: String,
+    subtitle: String,
+    systemImage: String,
+    action: @escaping () -> Void
+  ) -> some View {
+    Button(action: action) {
+      HStack(spacing: 10) {
+        Image(systemName: systemImage)
+          .font(.title3)
+          .foregroundStyle(Color.accentColor)
+          .frame(width: 24)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(title)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+          Text(subtitle)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(2)
+        }
+        Spacer(minLength: 0)
+      }
+      .padding(10)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+    }
+    .buttonStyle(.plain)
+    .help("\(title) — \(subtitle)")
   }
 
   private func guideSection(title: String, body: String) -> some View {
