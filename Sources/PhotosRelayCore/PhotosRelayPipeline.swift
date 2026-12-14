@@ -102,6 +102,7 @@ public actor PhotosRelayPipeline: ManagedPipeline {
   private let onEvent: (@Sendable (PipelineEvent) -> Void)?
   private let onProgress: (@Sendable (PhotosProgressUpdate) -> Void)?
   private let rateLimiter = RelayRateLimiter()
+  private let cloudGovernor: PhotosCloudDownloadGovernor
 
   private var config: PhotosPipelineConfig
   private var throttleConfig: RelayThrottleConfig
@@ -111,6 +112,7 @@ public actor PhotosRelayPipeline: ManagedPipeline {
   private var lastError: String?
   private var isRunning = false
   private var isPaused = false
+  private var wasCloudDiskThrottled = false
   private var activeLiveCount = 0
   private var retryDelaySeconds: TimeInterval = 0.2
   private var activeOperation: String?
@@ -133,6 +135,7 @@ public actor PhotosRelayPipeline: ManagedPipeline {
     offNASMarkerRootURL: URL? = nil,
     faultInjector: FaultInjector? = nil,
     retryDelaySeconds: TimeInterval = 0.2,
+    cloudGovernor: PhotosCloudDownloadGovernor = PhotosCloudDownloadGovernor(),
     onEvent: (@Sendable (PipelineEvent) -> Void)? = nil,
     onProgress: (@Sendable (PhotosProgressUpdate) -> Void)? = nil
   ) {
@@ -148,6 +151,7 @@ public actor PhotosRelayPipeline: ManagedPipeline {
     self.offNASMarkerRootURL = offNASMarkerRootURL
     self.faultInjector = faultInjector
     self.retryDelaySeconds = retryDelaySeconds
+    self.cloudGovernor = cloudGovernor
     self.onEvent = onEvent
     self.onProgress = onProgress
   }
@@ -369,7 +373,8 @@ public actor PhotosRelayPipeline: ManagedPipeline {
     let previousState = state
     state = .syncing
     activeOperation = "Running Pilot\(targetAlbum.map { " on '\($0)'" } ?? "")..."
-    emitProgress(phase: activeOperation ?? "Running Pilot...", processedInRun: 0, bytesTransferredInRun: 0)
+    emitProgress(
+      phase: activeOperation ?? "Running Pilot...", processedInRun: 0, bytesTransferredInRun: 0)
     do {
       let report = try await syncBatch(albumName: targetAlbum, maxAssetsToExport: nil)
       activeOperation = nil
@@ -424,7 +429,8 @@ public actor PhotosRelayPipeline: ManagedPipeline {
         state = .paused
         activeOperation = "Auto-resume paused (crash-loop guard)"
         lastError = "Backfill auto-resume paused after repeated unclean interruptions."
-        emitProgress(phase: activeOperation ?? "Paused", processedInRun: 0, bytesTransferredInRun: 0)
+        emitProgress(
+          phase: activeOperation ?? "Paused", processedInRun: 0, bytesTransferredInRun: 0)
         throw StagingError.writeFailed(lastError ?? "Backfill crash-loop guard triggered")
       }
       var nextCP = existingCP
@@ -449,7 +455,8 @@ public actor PhotosRelayPipeline: ManagedPipeline {
 
     state = .syncing
     activeOperation = "Checking Photos access & destination health..."
-    emitProgress(phase: activeOperation ?? "Starting backfill...", processedInRun: 0, bytesTransferredInRun: 0)
+    emitProgress(
+      phase: activeOperation ?? "Starting backfill...", processedInRun: 0, bytesTransferredInRun: 0)
 
     let auth = await ensurePhotosAuthorized()
     guard auth.canReadAssets else {
@@ -474,7 +481,8 @@ public actor PhotosRelayPipeline: ManagedPipeline {
     try await recoverPendingIntents()
 
     activeOperation = "Scanning Apple Photos library..."
-    emitProgress(phase: "Scanning Apple Photos library...", processedInRun: 0, bytesTransferredInRun: 0)
+    emitProgress(
+      phase: "Scanning Apple Photos library...", processedInRun: 0, bytesTransferredInRun: 0)
 
     // O(N) baseline capture once up front instead of re-fetching on every batch
     let allAssets = try await library.fetchAssets(albumName: albumName)
@@ -520,6 +528,10 @@ public actor PhotosRelayPipeline: ManagedPipeline {
 
       try inventoryStore.upsertDiscoveredAsset(asset, exclusionReason: nil)
       candidates.append(asset)
+    }
+
+    if config.allowNetworkDownloadForCloudOriginals {
+      candidates = PhotosCloudDownloadGovernor.prioritizeCandidates(candidates)
     }
 
     let limit = max(1, batchSize ?? config.batchSize)
@@ -780,9 +792,13 @@ public actor PhotosRelayPipeline: ManagedPipeline {
 
     try await recoverPendingIntents()
 
-    let assets = try await library.fetchAssets(albumName: albumName)
-    let seenIDs = Set(assets.map(\.localIdentifier))
+    let rawAssets = try await library.fetchAssets(albumName: albumName)
+    let seenIDs = Set(rawAssets.map(\.localIdentifier))
     let retainedCount = try inventoryStore.markMissingAssetsRetained(seenAssetIDs: seenIDs)
+    let assets =
+      config.allowNetworkDownloadForCloudOriginals
+      ? PhotosCloudDownloadGovernor.prioritizeCandidates(rawAssets)
+      : rawAssets
 
     var created = 0
     var skipped = 0
@@ -852,6 +868,29 @@ public actor PhotosRelayPipeline: ManagedPipeline {
   {
     let intentID = UUID().uuidString.lowercased()
     do {
+      if config.allowNetworkDownloadForCloudOriginals && asset.hasCloudOnlyResources {
+        let decision = await cloudGovernor.evaluateCloudAsset(
+          asset,
+          configuredMinFreeBytes: stagingManager.minFreeBytes
+        )
+        if case .deferDiskHeadroom(let reason) = decision {
+          let cloudNames = asset.resources
+            .filter { !$0.isLocallyAvailable }
+            .map(\.archivedFilename)
+          try inventoryStore.recordPending(
+            assetID: asset.localIdentifier,
+            reason: .cloudDeferredDiskHeadroom,
+            missingComponents: cloudNames
+          )
+          if !wasCloudDiskThrottled {
+            wasCloudDiskThrottled = true
+            emit(.info, reason)
+          }
+          return (PilotRunReport(scannedAssets: 1, pendingAssets: 1), 0)
+        }
+        wasCloudDiskThrottled = false
+      }
+
       let stageDir = try await stagingManager.prepareDirectory(intentID: intentID)
       defer { stagingManager.cleanupDirectory(intentID: intentID) }
 
@@ -899,6 +938,19 @@ public actor PhotosRelayPipeline: ManagedPipeline {
       }
       if !missingComponents.isEmpty {
         throw PhotosExtractionError.cloudOriginalMissing(missingComponents: missingComponents)
+      }
+
+      if config.allowNetworkDownloadForCloudOriginals && asset.hasCloudOnlyResources {
+        let cloudFileNames = Set(
+          asset.resources.filter { !$0.isLocallyAvailable }.map(\.archivedFilename))
+        let cloudBytes =
+          mediaComponents
+          .filter { cloudFileNames.contains($0.filename) }
+          .reduce(0) { $0 + $1.byteSize }
+        await cloudGovernor.recordCloudDownload(
+          bytes: cloudBytes > 0 ? cloudBytes : stagedBytes,
+          configuredMinFreeBytes: stagingManager.minFreeBytes
+        )
       }
 
       let fingerprint = try SidecarWriter.computeRevisionFingerprint(

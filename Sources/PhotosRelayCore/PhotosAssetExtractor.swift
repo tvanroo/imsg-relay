@@ -312,13 +312,23 @@ public protocol PhotosLibraryProviding: Sendable {
         usedNames[base] = count + 1
         let archivedName = count == 0 ? base : "\(prefix)_\(count + 1).\(fallbackExt)"
 
+        let isLocal: Bool =
+          res.responds(to: NSSelectorFromString("isLocallyAvailable"))
+          ? ((res.value(forKey: "isLocallyAvailable") as? Bool) ?? true)
+          : true
+        let byteSize: Int64? =
+          res.responds(to: NSSelectorFromString("fileSize"))
+          ? (res.value(forKey: "fileSize") as? NSNumber)?.int64Value
+          : nil
+
         return PhotosResourceDescriptor(
           resourceID: resourceKey(res),
           kind: kind,
           archivedFilename: archivedName,
           originalFilename: res.originalFilename,
           uti: res.uniformTypeIdentifier,
-          isLocallyAvailable: true
+          isLocallyAvailable: isLocal,
+          estimatedByteSize: byteSize
         )
       }
     }

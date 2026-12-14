@@ -41,6 +41,7 @@ public enum PhotosAssetStatus: String, Codable, Sendable, Equatable, CaseIterabl
 public enum PendingReason: String, Codable, Sendable, Equatable {
   case notYetExported = "not_yet_exported"
   case cloudOriginalMissing = "cloud_original_missing"
+  case cloudDeferredDiskHeadroom = "cloud_deferred_disk_headroom"
   case destinationOffline = "destination_offline"
   case diskFull = "disk_full"
   case transientError = "transient_error"
@@ -66,6 +67,7 @@ public struct PhotosResourceDescriptor: Codable, Sendable, Equatable {
   public let originalFilename: String
   public let uti: String
   public let isLocallyAvailable: Bool
+  public let estimatedByteSize: Int64?
 
   public init(
     resourceID: String = UUID().uuidString.lowercased(),
@@ -73,7 +75,8 @@ public struct PhotosResourceDescriptor: Codable, Sendable, Equatable {
     archivedFilename: String,
     originalFilename: String,
     uti: String,
-    isLocallyAvailable: Bool = true
+    isLocallyAvailable: Bool = true,
+    estimatedByteSize: Int64? = nil
   ) {
     self.resourceID = resourceID
     self.kind = kind
@@ -81,6 +84,7 @@ public struct PhotosResourceDescriptor: Codable, Sendable, Equatable {
     self.originalFilename = originalFilename
     self.uti = uti
     self.isLocallyAvailable = isLocallyAvailable
+    self.estimatedByteSize = estimatedByteSize
   }
 }
 
@@ -153,6 +157,20 @@ public struct PhotosAssetDescriptor: Codable, Sendable, Equatable {
     self.faceRegions = faceRegions
     self.metadataEnrichmentStatus = metadataEnrichmentStatus
     self.resources = resources
+  }
+
+  public var isFullyLocallyAvailable: Bool {
+    !resources.isEmpty && resources.allSatisfy(\.isLocallyAvailable)
+  }
+
+  public var hasCloudOnlyResources: Bool {
+    resources.contains { !$0.isLocallyAvailable }
+  }
+
+  public var estimatedCloudDownloadBytes: Int64 {
+    resources
+      .filter { !$0.isLocallyAvailable }
+      .reduce(0) { $0 + max(0, $1.estimatedByteSize ?? 0) }
   }
 
   public static func makeShortID(localIdentifier: String) -> String {
