@@ -50,20 +50,26 @@ cd imsg-relay
 cp -R "build/Mac Relay.app" "/Applications/Mac Relay.app"
 open "/Applications/Mac Relay.app"
 ```
-*(For distribution, `VERSION=2.0.0 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh` builds a Developer ID–signed, Apple-notarized, stapled `.dmg`.)*
+*(For distribution, `VERSION=2.0.1 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh` builds a Developer ID–signed, Apple-notarized, stapled `.dmg`.)*
 
 ### 2. Configure Google Cloud OAuth (~2 minutes, for Messages → Gmail)
 Follow [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md) to create a **Desktop app** OAuth Client ID with **Gmail API** and **Google People API** enabled:
 - **Google Workspace:** Audience = **Internal** (refresh tokens persist indefinitely).
 - **Personal `@gmail.com`:** Audience = **External**, Publishing Status = **Production** (avoids 7-day Testing expiry).
 
-### 3. Complete the One-Time Permissions Checklist (`com.mac-relay.app`)
-Click **Mac Relay** in your menu bar → **Open Mac Relay… → Overview**:
-1. **Full Disk Access:** Add `/Applications/Mac Relay.app` (required for `chat.db`, `Photos.sqlite`, `NoteStore.sqlite`).
-2. **Apple Contacts:** Grant access for contact resolution & snapshots.
-3. **Apple Photos:** Grant access for bit-exact Photos archival & live observer sync.
+### 3. Complete the Proactive Permissions Checklist (`com.mac-relay.app`)
+Click **Mac Relay** in your menu bar → **Open Mac Relay… → Overview → Request & Verify All Permissions**:
+1. **Apple Photos & Apple Contacts:** Whenever macOS status is `.notDetermined`, Mac Relay automatically activates and raises the native macOS permission dialog so `Mac Relay.app` registers immediately in **System Settings → Privacy & Security**.
+2. **Full Disk Access:** Add `/Applications/Mac Relay.app` (required for read-only `chat.db`, `Photos.sqlite`, and `NoteStore.sqlite`). Use **Reveal App** and **Relaunch App** right from Overview if needed.
+3. **Persistent Health Monitoring:** A built-in health check runs on app activation and every 30 seconds — as soon as a missing permission is granted (or an NFS/SMB endpoint recovers), paused pipelines resume automatically.
 
 *(Upgrading from `iMsg Relay.app`? Your existing Messages state DB, config, and OAuth Keychain tokens are preserved automatically — just enable the macOS permissions above for `Mac Relay.app`.)*
+
+### 4. Silent NFS / SMB Auto-Mount & Multi-Endpoint Failover
+In **Destinations** (or via `--endpoint` / `--subpath` in CLI), you can list ordered `nfs://` or `smb://` share endpoints (e.g., primary **Home LAN** `nfs://192.0.2.10/export/shared` + secondary **Tailscale** `nfs://100.64.0.10/export/shared`) along with an optional archive subfolder (e.g., `mac-relay-archive`):
+- **Zero manual mounting:** Uses macOS `NetFS` (`NoUI`) under `~/Library/Caches/mac-relay/mounts/` or reuses a matching OS mount (such as an `autofs` mount) if already active.
+- **Sticky & fail-closed:** Stays on the active healthy endpoint (never flapping for performance), fails over silently when the active address becomes unreachable or disconnects mid-copy (`ESTALE` / `EIO`), and refuses to write locally if all endpoints are unreachable.
+- **NFSv3 `resvport` tip:** If your NFS server exports with `sec=sys` requiring privileged source ports on macOS `NetFS`, add `nfs.client.mount.options = vers=3,tcp,resvport` to `/etc/nfs.conf`.
 
 ---
 
@@ -125,10 +131,14 @@ imsg relay contacts-sync [--dry-run]
 imsg relay install-agent
 imsg relay uninstall-agent
 
-# Apple Photos -> Archive (Pass 1-3)
+# Apple Photos -> Archive (Pass 1-3, mounted share or auto-mounted failover endpoints)
 imsg relay photos pilot --album "Pilot" --dest /Volumes/PhotosArchive --require-network-mount
+imsg relay photos pilot --album "Pilot" \
+  --endpoint nfs://192.0.2.10/export/shared \
+  --endpoint nfs://100.64.0.10/export/shared \
+  --subpath mac-relay-archive
 imsg relay photos verify --dest /Volumes/PhotosArchive
-imsg relay photos status [--dest /Volumes/PhotosArchive]
+imsg relay photos status [--dest-id <id>] [--dest /Volumes/PhotosArchive]
 imsg relay photos backfill --batch-size 50 --dest /Volumes/PhotosArchive --require-network-mount
 imsg relay photos reconcile --dest /Volumes/PhotosArchive
 imsg relay photos restore-verify --snapshot /Volumes/PhotosArchive --independent-copy /Volumes/BackupDrive/Photos --sample 5
@@ -152,6 +162,7 @@ All upstream `openclaw/imsg` commands (`chats`, `history`, `watch`, `rpc`, etc.)
 | Photos Inventory DB | `~/Library/Application Support/mac-relay/photos-state.sqlite` |
 | Two-Phase Publication Journal | `~/Library/Application Support/mac-relay/journal.sqlite` |
 | Staging Directory | `~/Library/Caches/mac-relay/staging/` |
+| Managed NFS/SMB Mounts | `~/Library/Caches/mac-relay/mounts/` |
 | Logs | `~/Library/Logs/mac-relay/` |
 | LaunchAgent | `~/Library/LaunchAgents/com.mac-relay.agent.plist` |
 | OAuth Keychain | macOS Keychain (`com.imsg-relay.google-oauth`) |

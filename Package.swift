@@ -54,7 +54,9 @@ let package = Package(
             name: "SQLiteSwiftCSQLite", package: "CSQLite", condition: .when(platforms: [.linux])),
         ],
         linkerSettings: [
-          .linkedFramework("Security", .when(platforms: [.macOS]))
+          .linkedFramework("Security", .when(platforms: [.macOS])),
+          .linkedFramework("NetFS", .when(platforms: [.macOS])),
+          .linkedFramework("Network", .when(platforms: [.macOS])),
         ]
       ),
       .target(

@@ -8,11 +8,30 @@ public enum DestinationKind: String, Codable, Sendable, CaseIterable {
 
   public var displayName: String {
     switch self {
-    case .smbNAS: return "SMB / NAS Archive"
+    case .smbNAS: return "Network Share (SMB / NFS)"
     case .localVolume: return "Local / External Volume"
     case .s3Compatible: return "S3 / Backblaze B2"
     case .restic: return "Restic Repository"
     }
+  }
+}
+
+public struct NetworkShareEndpoint: Codable, Sendable, Equatable, Identifiable {
+  public var id: String
+  public var label: String
+  public var shareURL: String
+  public var mountOptions: String
+
+  public init(
+    id: String = UUID().uuidString.lowercased(),
+    label: String,
+    shareURL: String,
+    mountOptions: String = ""
+  ) {
+    self.id = id
+    self.label = label
+    self.shareURL = shareURL
+    self.mountOptions = mountOptions
   }
 }
 
@@ -22,8 +41,11 @@ public struct DestinationConfig: Codable, Sendable, Equatable, Identifiable {
   public var kind: DestinationKind
   public var enabled: Bool
 
-  // Filesystem / SMB / Local volume options
+  // Filesystem / SMB / NFS / Local volume options
   public var rootPath: String
+  public var shareEndpoints: [NetworkShareEndpoint]
+  public var archiveSubpath: String
+  public var autoMountEnabled: Bool
   public var expectedVolumeUUID: String?
   public var requireNetworkFilesystem: Bool
   public var offNASStatusRelativePath: String
@@ -48,6 +70,9 @@ public struct DestinationConfig: Codable, Sendable, Equatable, Identifiable {
     kind: DestinationKind,
     enabled: Bool = true,
     rootPath: String = "",
+    shareEndpoints: [NetworkShareEndpoint] = [],
+    archiveSubpath: String = "",
+    autoMountEnabled: Bool = true,
     expectedVolumeUUID: String? = nil,
     requireNetworkFilesystem: Bool = false,
     offNASStatusRelativePath: String = ".mac-relay-backup-status.json",
@@ -65,6 +90,9 @@ public struct DestinationConfig: Codable, Sendable, Equatable, Identifiable {
     self.kind = kind
     self.enabled = enabled
     self.rootPath = rootPath
+    self.shareEndpoints = shareEndpoints
+    self.archiveSubpath = archiveSubpath
+    self.autoMountEnabled = autoMountEnabled
     self.expectedVolumeUUID = expectedVolumeUUID
     self.requireNetworkFilesystem = requireNetworkFilesystem
     self.offNASStatusRelativePath = offNASStatusRelativePath
@@ -76,6 +104,35 @@ public struct DestinationConfig: Codable, Sendable, Equatable, Identifiable {
     self.resticRepo = resticRepo
     self.resticBinaryPath = resticBinaryPath
     self.keychainAccount = keychainAccount.isEmpty ? id : keychainAccount
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString.lowercased()
+    self.name = try c.decode(String.self, forKey: .name)
+    self.kind = try c.decode(DestinationKind.self, forKey: .kind)
+    self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+    self.rootPath = try c.decodeIfPresent(String.self, forKey: .rootPath) ?? ""
+    self.shareEndpoints =
+      try c.decodeIfPresent([NetworkShareEndpoint].self, forKey: .shareEndpoints) ?? []
+    self.archiveSubpath = try c.decodeIfPresent(String.self, forKey: .archiveSubpath) ?? ""
+    self.autoMountEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoMountEnabled) ?? true
+    self.expectedVolumeUUID = try c.decodeIfPresent(String.self, forKey: .expectedVolumeUUID)
+    self.requireNetworkFilesystem =
+      try c.decodeIfPresent(Bool.self, forKey: .requireNetworkFilesystem) ?? false
+    self.offNASStatusRelativePath =
+      try c.decodeIfPresent(String.self, forKey: .offNASStatusRelativePath)
+      ?? ".mac-relay-backup-status.json"
+    self.s3Endpoint = try c.decodeIfPresent(String.self, forKey: .s3Endpoint) ?? ""
+    self.s3Bucket = try c.decodeIfPresent(String.self, forKey: .s3Bucket) ?? ""
+    self.s3Region = try c.decodeIfPresent(String.self, forKey: .s3Region) ?? "us-east-1"
+    self.s3Prefix = try c.decodeIfPresent(String.self, forKey: .s3Prefix) ?? "mac-relay"
+    self.s3ForcePathStyle = try c.decodeIfPresent(Bool.self, forKey: .s3ForcePathStyle) ?? true
+    self.resticRepo = try c.decodeIfPresent(String.self, forKey: .resticRepo) ?? ""
+    self.resticBinaryPath =
+      try c.decodeIfPresent(String.self, forKey: .resticBinaryPath) ?? "/opt/homebrew/bin/restic"
+    let rawAcct = try c.decodeIfPresent(String.self, forKey: .keychainAccount) ?? ""
+    self.keychainAccount = rawAcct.isEmpty ? self.id : rawAcct
   }
 }
 

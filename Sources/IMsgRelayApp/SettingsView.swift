@@ -80,12 +80,18 @@ struct SettingsView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
           } else if err.localizedCaseInsensitiveContains("photos")
-            && err.localizedCaseInsensitiveContains("denied")
+            && (err.localizedCaseInsensitiveContains("denied")
+              || err.localizedCaseInsensitiveContains("not been granted")
+              || err.localizedCaseInsensitiveContains("not_determined"))
           {
+            Button("Grant Photos Access") {
+              vm.requestPhotosPermission()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
             Button("Open Photos Settings") {
               vm.openPhotosSettings()
             }
-            .buttonStyle(.borderedProminent)
             .controlSize(.small)
           } else if let url = vm.extractActivationURL(from: err) {
             Button("Enable API in Google Cloud") {
@@ -145,10 +151,14 @@ private struct OverviewDashboardView: View {
         }
       }
 
-      Section("macOS Permissions Checklist (Bundle ID: com.mac-relay.app)") {
+      Section("Permissions Bootstrap & Persistent Health Check (com.mac-relay.app)") {
         PermissionRow(
           granted: vm.fullDiskAccessGranted,
-          title: "1. Full Disk Access (Messages chat.db, Photos.sqlite, Notes)",
+          title: vm.fullDiskAccessGranted
+            ? "1. Full Disk Access: Granted"
+            : "1. Full Disk Access: Required for Messages (chat.db), Photos.sqlite, & Notes",
+          secondaryLabel: vm.fullDiskAccessGranted ? nil : "Reveal App",
+          secondaryAction: { vm.revealAppInFinder() },
           actionLabel: "Open Settings",
           action: { vm.openFullDiskAccessSettings() }
         )
@@ -156,32 +166,48 @@ private struct OverviewDashboardView: View {
           granted: vm.contactsAuthorized,
           title:
             vm.contactsAuthorized
-            ? "2. Apple Contacts (\(vm.indexedContactHandles) handles indexed)"
-            : "2. Apple Contacts (required for contact name resolution & snapshots)",
-          secondaryLabel: vm.contactsAuthorized ? nil : "Grant",
+            ? "2. Apple Contacts: Authorized (\(vm.indexedContactHandles) handles indexed)"
+            : "2. Apple Contacts: Permission required for names & snapshots",
+          secondaryLabel: vm.contactsAuthorized ? nil : "Prompt Access",
           secondaryAction: { vm.requestContactsPermission() },
           actionLabel: "Open Settings",
           action: { vm.openContactsSettings() }
         )
         PermissionRow(
           granted: vm.photosAuthorization.canReadAssets,
-          title: "3. Apple Photos (\(vm.photosAuthorization.rawValue))",
-          secondaryLabel: vm.photosAuthorization.canReadAssets ? nil : "Grant",
+          title: vm.photosAuthorization.canReadAssets
+            ? "3. Apple Photos: Authorized (\(vm.photosAuthorization.rawValue))"
+            : (vm.photosAuthorization == .notDetermined
+              ? "3. Apple Photos: Not prompted yet — click Prompt Access to register in System Settings"
+              : "3. Apple Photos: \(vm.photosAuthorization.rawValue) — enable in System Settings -> Photos"),
+          secondaryLabel: vm.photosAuthorization.canReadAssets ? nil : "Prompt Access",
           secondaryAction: { vm.requestPhotosPermission() },
           actionLabel: "Open Settings",
           action: { vm.openPhotosSettings() }
         )
         HStack {
-          Button("Refresh Checks") {
-            Task {
-              await vm.refreshStatus()
-              await vm.refreshPipelineSnapshots()
+          Button("Request & Verify All Permissions") {
+            Task { await vm.bootstrapPermissions(interactive: true) }
+          }
+          .buttonStyle(.borderedProminent)
+          .disabled(vm.isBootstrappingPermissions)
+
+          if !vm.fullDiskAccessGranted {
+            Button("Relaunch App") {
+              vm.relaunchApp()
             }
           }
+
           Spacer()
-          Toggle("Messages Relay Enabled", isOn: $vm.multiConfig.messagesGmailEnabled)
-            .onChange(of: vm.multiConfig.messagesGmailEnabled) { _, _ in vm.saveMultiConfig() }
+
+          if let last = vm.lastHealthCheckAt {
+            Text("Health monitor active • checked \(last, style: .relative)")
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+          }
         }
+        Toggle("Messages Relay Enabled", isOn: $vm.multiConfig.messagesGmailEnabled)
+          .onChange(of: vm.multiConfig.messagesGmailEnabled) { _, _ in vm.saveMultiConfig() }
       }
 
       Section("Pipeline Health (Fault-Isolated)") {
@@ -298,6 +324,32 @@ private struct PhotosArchiveView: View {
 
   var body: some View {
     Form {
+      if !vm.photosAuthorization.canReadAssets {
+        Section("Apple Photos Access Required") {
+          HStack(spacing: 10) {
+            Image(systemName: "photo.badge.exclamationmark")
+              .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+              Text(
+                vm.photosAuthorization == .notDetermined
+                  ? "Photos access has not been requested yet."
+                  : "Photos access is currently '\(vm.photosAuthorization.rawValue)'."
+              )
+              .fontWeight(.medium)
+              Text(
+                "Click Request Photos Access to trigger the macOS permission prompt (which also registers Mac Relay in System Settings -> Privacy & Security -> Photos)."
+              )
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Request Photos Access") { vm.requestPhotosPermission() }
+              .buttonStyle(.borderedProminent)
+            Button("Open Photos Settings") { vm.openPhotosSettings() }
+          }
+        }
+      }
+
       Section("Apple Photos Pipeline Settings") {
         Toggle("Enable Apple Photos -> Archive pipeline", isOn: $vm.multiConfig.photos.enabled)
           .onChange(of: vm.multiConfig.photos.enabled) { _, _ in vm.saveMultiConfig() }
@@ -489,6 +541,13 @@ private struct DestinationsManagerView: View {
   @State private var newName = ""
   @State private var newKind: DestinationKind = .smbNAS
   @State private var newPath = ""
+  @State private var newArchiveSubpath = "mac-relay-archive"
+  @State private var newAutoMountEnabled = true
+  @State private var newDraftEndpoints: [NetworkShareEndpoint] = []
+  @State private var draftEndpointLabel = ""
+  @State private var draftEndpointURL = ""
+  @State private var appendLabelByDest: [String: String] = [:]
+  @State private var appendURLByDest: [String: String] = [:]
   @State private var newVolumeUUID = ""
   @State private var requireNetworkMount = true
   @State private var s3Endpoint = ""
@@ -505,18 +564,21 @@ private struct DestinationsManagerView: View {
       Section("Configured Destinations") {
         if vm.multiConfig.destinations.isEmpty {
           Text(
-            "No destinations configured yet. Add an SMB/NAS share, local APFS volume, S3/B2 bucket, or Restic repo below."
+            "No destinations configured yet. Add a Network Share (NFS / SMB with multi-address failover), local APFS volume, S3/B2 bucket, or Restic repo below."
           )
           .font(.caption)
           .foregroundStyle(.secondary)
         } else {
           ForEach(vm.multiConfig.destinations) { dest in
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
               HStack {
                 Text(dest.name).fontWeight(.semibold)
                 Text("[\(dest.kind.displayName)]").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Test Health") {
+                Button(
+                  dest.kind == .smbNAS && !dest.shareEndpoints.isEmpty
+                    ? "Test & Auto-Mount" : "Test Health"
+                ) {
                   vm.testDestinationHealth(dest)
                 }
                 Button(role: .destructive) {
@@ -530,13 +592,57 @@ private struct DestinationsManagerView: View {
               Text(destinationSubtitle(dest))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+
+              if dest.kind == .smbNAS {
+                ForEach(dest.shareEndpoints) { ep in
+                  HStack {
+                    Text("• [\(ep.label)] \(ep.shareURL)")
+                      .font(.caption2.monospaced())
+                      .textSelection(.enabled)
+                    Spacer()
+                    Button(role: .destructive) {
+                      vm.removeEndpoint(from: dest.id, endpointID: ep.id)
+                    } label: {
+                      Image(systemName: "minus.circle")
+                    }
+                    .buttonStyle(.borderless)
+                  }
+                }
+                HStack(spacing: 6) {
+                  TextField(
+                    "Label (e.g. Tailscale)",
+                    text: Binding(
+                      get: { appendLabelByDest[dest.id] ?? "" },
+                      set: { appendLabelByDest[dest.id] = $0 }
+                    )
+                  )
+                  .textFieldStyle(.roundedBorder)
+                  .frame(maxWidth: 130)
+                  TextField(
+                    "nfs://host/export/path or smb://host/share",
+                    text: Binding(
+                      get: { appendURLByDest[dest.id] ?? "" },
+                      set: { appendURLByDest[dest.id] = $0 }
+                    )
+                  )
+                  .textFieldStyle(.roundedBorder)
+                  Button("Add Failover") {
+                    let lbl = appendLabelByDest[dest.id] ?? ""
+                    let url = appendURLByDest[dest.id] ?? ""
+                    vm.addEndpoint(to: dest.id, label: lbl, shareURL: url)
+                    appendLabelByDest[dest.id] = ""
+                    appendURLByDest[dest.id] = ""
+                  }
+                }
+              }
+
               if let status = vm.destinationHealthResults[dest.id] {
                 Text(status)
                   .font(.caption2)
                   .foregroundStyle(status.hasPrefix("OK") ? .green : .red)
               }
             }
-            .padding(.vertical, 2)
+            .padding(.vertical, 4)
           }
         }
       }
@@ -550,24 +656,78 @@ private struct DestinationsManagerView: View {
           }
         }
 
-        if newKind == .smbNAS || newKind == .localVolume {
-          TextField("Root Path", text: $newPath, prompt: Text("/Volumes/PhotosArchive"))
-            .textFieldStyle(.roundedBorder)
-          if newKind == .smbNAS {
-            Toggle(
-              "Require network filesystem (block unmounted local /Volumes stubs)",
-              isOn: $requireNetworkMount)
-          } else {
-            HStack {
-              TextField("Expected Volume UUID", text: $newVolumeUUID)
-                .textFieldStyle(.roundedBorder)
-              Button("Detect UUID") {
-                if let detected = vm.detectVolumeUUID(forPath: newPath) {
-                  newVolumeUUID = detected
+        if newKind == .smbNAS {
+          VStack(alignment: .leading, spacing: 6) {
+            Text(
+              "Failover Share Endpoints (sticky until disconnect; automatically mounts & fails over)"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            ForEach(newDraftEndpoints) { ep in
+              HStack {
+                Text("[\(ep.label)] \(ep.shareURL)")
+                  .font(.caption.monospaced())
+                Spacer()
+                Button(role: .destructive) {
+                  newDraftEndpoints.removeAll { $0.id == ep.id }
+                } label: {
+                  Image(systemName: "trash")
                 }
+                .buttonStyle(.borderless)
               }
-              .disabled(newPath.isEmpty)
             }
+            HStack(spacing: 6) {
+              TextField("Label (e.g. LAN)", text: $draftEndpointLabel)
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: 130)
+              TextField(
+                "nfs://192.0.2.10/export/shared or smb://nas.local/photos",
+                text: $draftEndpointURL
+              )
+              .textFieldStyle(.roundedBorder)
+              Button("Add Endpoint") {
+                let u = draftEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !u.isEmpty else { return }
+                let lbl =
+                  draftEndpointLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                  ? "Endpoint \(newDraftEndpoints.count + 1)" : draftEndpointLabel
+                newDraftEndpoints.append(NetworkShareEndpoint(label: lbl, shareURL: u))
+                draftEndpointLabel = ""
+                draftEndpointURL = ""
+              }
+            }
+          }
+
+          TextField(
+            "Archive Subpath inside Share (e.g. mac-relay-archive)",
+            text: $newArchiveSubpath
+          )
+          .textFieldStyle(.roundedBorder)
+
+          Toggle("Auto-mount & failover endpoints silently via NetFS", isOn: $newAutoMountEnabled)
+
+          TextField(
+            "Manual Root Path (optional fallback if not using share URLs)",
+            text: $newPath,
+            prompt: Text("/Volumes/PhotosArchive")
+          )
+          .textFieldStyle(.roundedBorder)
+
+          Toggle(
+            "Require network filesystem (block unmounted local stubs)",
+            isOn: $requireNetworkMount)
+        } else if newKind == .localVolume {
+          TextField("Root Path", text: $newPath, prompt: Text("/Volumes/BackupDrive/Photos"))
+            .textFieldStyle(.roundedBorder)
+          HStack {
+            TextField("Expected Volume UUID", text: $newVolumeUUID)
+              .textFieldStyle(.roundedBorder)
+            Button("Detect UUID") {
+              if let detected = vm.detectVolumeUUID(forPath: newPath) {
+                newVolumeUUID = detected
+              }
+            }
+            .disabled(newPath.isEmpty)
           }
         } else if newKind == .s3Compatible {
           TextField(
@@ -598,6 +758,14 @@ private struct DestinationsManagerView: View {
         Button("Add Destination") {
           let trimmedName = newName.trimmingCharacters(in: .whitespacesAndNewlines)
           guard !trimmedName.isEmpty else { return }
+          var finalEndpoints = newDraftEndpoints
+          let leftoverURL = draftEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !leftoverURL.isEmpty {
+            let lbl =
+              draftEndpointLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              ? "Endpoint \(finalEndpoints.count + 1)" : draftEndpointLabel
+            finalEndpoints.append(NetworkShareEndpoint(label: lbl, shareURL: leftoverURL))
+          }
           let id = UUID().uuidString.lowercased()
           let cfg = DestinationConfig(
             id: id,
@@ -605,6 +773,9 @@ private struct DestinationsManagerView: View {
             kind: newKind,
             enabled: true,
             rootPath: newPath.trimmingCharacters(in: .whitespacesAndNewlines),
+            shareEndpoints: finalEndpoints,
+            archiveSubpath: newArchiveSubpath.trimmingCharacters(in: .whitespacesAndNewlines),
+            autoMountEnabled: newAutoMountEnabled,
             expectedVolumeUUID: newVolumeUUID.isEmpty ? nil : newVolumeUUID,
             requireNetworkFilesystem: newKind == .smbNAS ? requireNetworkMount : false,
             s3Endpoint: s3Endpoint,
@@ -626,6 +797,9 @@ private struct DestinationsManagerView: View {
           vm.saveMultiConfig()
           newName = ""
           newPath = ""
+          newDraftEndpoints = []
+          draftEndpointLabel = ""
+          draftEndpointURL = ""
           newVolumeUUID = ""
           s3AccessKey = ""
           s3SecretKey = ""
@@ -641,6 +815,11 @@ private struct DestinationsManagerView: View {
   private func destinationSubtitle(_ dest: DestinationConfig) -> String {
     switch dest.kind {
     case .smbNAS:
+      if !dest.shareEndpoints.isEmpty {
+        let sub = dest.archiveSubpath.isEmpty ? "(share root)" : dest.archiveSubpath
+        return
+          "\(dest.shareEndpoints.count) endpoint(s) • subpath=\(sub) • autoMount=\(dest.autoMountEnabled)"
+      }
       return "\(dest.rootPath) (networkGuard=\(dest.requireNetworkFilesystem))"
     case .localVolume:
       return "\(dest.rootPath) (UUID=\(dest.expectedVolumeUUID ?? "unset"))"

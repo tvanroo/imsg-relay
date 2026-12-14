@@ -487,4 +487,47 @@ struct Pass2FailureDrillTests {
     )
     #expect(a2Ver.verified == true)
   }
+
+  @Test(
+    "Drill 8: .notDetermined Photos permission automatically prompts and proceeds when authorized")
+  func notDeterminedAutoPromptsAndProceeds() async throws {
+    let temp = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: temp) }
+
+    let lib = MockPhotosLibraryProvider(
+      authState: .notDetermined,
+      promptedAuthResult: .authorized
+    )
+    let (a1, p1) = sampleAsset(id: "BBBBBBBB-1111-2222-3333-444444444444/L0/001")
+    lib.upsertAsset(a1, componentPayloads: p1)
+
+    let archiveRoot = temp.appendingPathComponent("Archive")
+    try FileManager.default.createDirectory(at: archiveRoot, withIntermediateDirectories: true)
+    let dest = AtomicFilesystemDestination(
+      id: "dest-prompt",
+      name: "PromptTest",
+      rootURL: archiveRoot,
+      requireNetworkFilesystem: false
+    )
+
+    let pipeline = PhotosRelayPipeline(
+      library: lib,
+      inventoryStore: try PhotosInventoryStore(path: ":memory:"),
+      journal: try PublicationJournal(path: ":memory:"),
+      stagingManager: StagingManager(
+        rootURL: temp.appendingPathComponent("Staging"),
+        minFreeBytes: 1_000_000,
+        maxUsageBytes: 100_000_000,
+        freeBytesProvider: { _ in 50_000_000_000 }
+      ),
+      primaryDestination: dest,
+      config: PhotosPipelineConfig(enabled: true, pilotAlbumName: "Drill")
+    )
+
+    let summary = try await pipeline.runPilot()
+    #expect(summary.scannedAssets == 1)
+    #expect(summary.revisionsCreated == 1)
+    #expect(summary.pendingAssets == 0)
+    #expect(await lib.authorizationStatus() == .authorized)
+  }
 }

@@ -15,6 +15,7 @@ For the portable AI Agent Skill, see [skills/imsg-relay/SKILL.md](skills/imsg-re
 | Messages Dedup DB (preserved) | `~/Library/Application Support/imsg-relay/state.sqlite` |
 | Photos Inventory & Journal DBs | `~/Library/Application Support/mac-relay/photos-state.sqlite`, `journal.sqlite` |
 | Staging Workspace | `~/Library/Caches/mac-relay/staging/` |
+| Managed NFS/SMB Mounts | `~/Library/Caches/mac-relay/mounts/` |
 | Logs Directory | `~/Library/Logs/mac-relay/` |
 | LaunchAgent Plist | `~/Library/LaunchAgents/com.mac-relay.agent.plist` |
 | Keychain Services | `com.imsg-relay.google-oauth`, `com.mac-relay.destinations` |
@@ -28,12 +29,17 @@ For the portable AI Agent Skill, see [skills/imsg-relay/SKILL.md](skills/imsg-re
 # Live Messages + People API smoke test
 "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay smoke-test
 
-# Pass 1: Photos Pilot & idempotency verification
+# Pass 1: Photos Pilot & idempotency verification (mounted path OR multi-endpoint NFS/SMB failover)
 "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos pilot --album "Pilot" --dest "/Volumes/PhotosArchive" --require-network-mount
+"/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos pilot --album "Pilot" \
+  --endpoint "nfs://192.0.2.10/export/shared" \
+  --endpoint "nfs://100.64.0.10/export/shared" \
+  --subpath "mac-relay-archive"
 "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos verify --dest "/Volumes/PhotosArchive"
 
 # Pass 3: Photos baseline inventory, bounded backfill, reconciliation & restore verification
 "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos backfill --batch-size 50 --dest "/Volumes/PhotosArchive" --require-network-mount
+"/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos status [--dest-id <id>] [--dest "/Volumes/PhotosArchive"]
 "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos reconcile --dest "/Volumes/PhotosArchive"
 "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos restore-verify --snapshot "/Volumes/PhotosArchive" --independent-copy "/Volumes/BackupDrive/Photos" --sample 5
 
@@ -41,5 +47,5 @@ For the portable AI Agent Skill, see [skills/imsg-relay/SKILL.md](skills/imsg-re
 ./scripts/write-offnas-status.sh --archive-root /mnt/user/PhotosArchive --tool restic --snapshot-id snap001 --target "b2:bucket" --verified true
 
 # Build signed & Apple-notarized DMG release
-VERSION=2.0.0 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh
+VERSION=2.0.1 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh
 ```

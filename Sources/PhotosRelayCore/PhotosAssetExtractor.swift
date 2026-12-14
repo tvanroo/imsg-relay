@@ -52,7 +52,10 @@ public protocol PhotosLibraryProviding: Sendable {
     }
 
     public func fetchAssets(albumName: String?) async throws -> [PhotosAssetDescriptor] {
-      let auth = await authorizationStatus()
+      var auth = await authorizationStatus()
+      if auth == .notDetermined {
+        auth = await requestAuthorizationIfNeeded()
+      }
       guard auth.canReadAssets else {
         throw PhotosExtractionError.permissionDenied
       }
@@ -324,6 +327,7 @@ public protocol PhotosLibraryProviding: Sendable {
 public final class MockPhotosLibraryProvider: PhotosLibraryProviding, @unchecked Sendable {
   private let lock = NSLock()
   private var authState: PhotosAuthorizationState
+  private var promptedAuthResult: PhotosAuthorizationState?
   private var assetsByID: [String: PhotosAssetDescriptor] = [:]
   private var assetOrder: [String] = []
   private var payloads: [String: Data] = [:]  // "<assetID>|<resourceID>" -> bytes
@@ -332,16 +336,16 @@ public final class MockPhotosLibraryProvider: PhotosLibraryProviding, @unchecked
 
   public init(
     authState: PhotosAuthorizationState = .authorized,
+    promptedAuthResult: PhotosAuthorizationState? = nil,
     faultInjector: FaultInjector? = nil
   ) {
     self.authState = authState
+    self.promptedAuthResult = promptedAuthResult
     self.faultInjector = faultInjector
   }
 
   public func setAuthorizationState(_ state: PhotosAuthorizationState) {
-    lock.lock()
-    defer { lock.unlock() }
-    authState = state
+    lock.withLock { authState = state }
   }
 
   public func upsertAsset(_ asset: PhotosAssetDescriptor, componentPayloads: [String: Data]) {
@@ -385,11 +389,22 @@ public final class MockPhotosLibraryProvider: PhotosLibraryProviding, @unchecked
   }
 
   public func requestAuthorizationIfNeeded() async -> PhotosAuthorizationState {
-    await authorizationStatus()
+    if let faultInjector, await faultInjector.simulatePhotosAccessDenied {
+      return .denied
+    }
+    return lock.withLock {
+      if authState == .notDetermined, let prompted = promptedAuthResult {
+        authState = prompted
+      }
+      return authState
+    }
   }
 
   public func fetchAssets(albumName: String?) async throws -> [PhotosAssetDescriptor] {
-    let auth = await authorizationStatus()
+    var auth = await authorizationStatus()
+    if auth == .notDetermined {
+      auth = await requestAuthorizationIfNeeded()
+    }
     guard auth.canReadAssets else {
       throw PhotosExtractionError.permissionDenied
     }

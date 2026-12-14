@@ -36,6 +36,7 @@ struct ReadmeGuideView: View {
             • Legacy Msg State:  \(RelayPaths.stateDatabase.path) (preserved seamlessly)
             • Photos Inventory:  \(RelayCorePaths.photosDatabase.path)
             • Publish Journal:   \(RelayCorePaths.journalDatabase.path)
+            • Managed Mounts:    \(RelayCorePaths.managedMountsDirectory.path)
             • Logs Folder:       \(RelayCorePaths.logsDirectory.path)
             • LaunchAgent Plist: \(RelayCorePaths.launchAgentPlist.path)
             """
@@ -51,23 +52,32 @@ struct ReadmeGuideView: View {
         )
 
         guideSection(
-          title: "4. One-Time macOS Permissions (com.mac-relay.app)",
+          title: "4. Proactive macOS Permissions Bootstrap & Persistent Health Check",
           body: """
-            • Full Disk Access: Required to read Messages (chat.db), Photos.sqlite (captions/titles/keywords), and NoteStore.sqlite read-only.
-            • Contacts: Required for sender/recipient resolution, 1-way/2-way enrichment, and Contacts snapshots.
-            • Photos: Required for PhotoKit export of bit-exact asset components and live change monitoring.
+            • Request & Verify All Permissions (in Overview): Automatically prompts for Apple Photos (.notDetermined -> system dialog adds Mac Relay.app to System Settings -> Privacy & Security -> Photos) and Apple Contacts without burying prompts behind other windows.
+            • Full Disk Access: Required for read-only chat.db, Photos.sqlite (captions/titles/keywords), and NoteStore.sqlite. Use Reveal App + Relaunch App from Overview if macOS asks you to restart after granting FDA.
+            • Persistent Health Monitor: Checks permissions and share mounts on app activation and every 30 seconds, automatically resuming paused pipelines as soon as access or network connectivity returns.
             """
         )
 
         guideSection(
-          title: "5. Useful CLI Commands",
+          title: "5. Silent NFS / SMB Auto-Mount & Multi-Endpoint Failover",
+          body: """
+            • Ordered Share Endpoints: Add primary + fallback URLs (e.g., Home LAN nfs://192.0.2.10/export/shared and Tailscale nfs://100.64.0.10/export/shared) plus an Archive Subpath (e.g., mac-relay-archive) under Destinations.
+            • Zero Manual Mounting: Uses native macOS NetFS (NoUI) or reuses matching active OS mounts (including autofs). Stays sticky on the healthy endpoint without flapping, fails over cleanly on disconnect/stale-handle errors, and fails closed if all endpoints are unreachable.
+            • NFSv3 Reserved Ports Tip: If your NFS server requires resvport, add 'nfs.client.mount.options = vers=3,tcp,resvport' to /etc/nfs.conf once.
+            """
+        )
+
+        guideSection(
+          title: "6. Useful CLI Commands",
           body: """
             Check Messages relay status:
               "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay status
 
-            Run Photos Pilot (Pass 1) & verify idempotency:
-              "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos pilot --album "Pilot" --dest "/Volumes/PhotosArchive" --require-network-mount
-              "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos verify --dest "/Volumes/PhotosArchive"
+            Run Photos Pilot (Pass 1) with multi-endpoint NFS failover or a mounted path:
+              "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos pilot --album "Pilot" --endpoint "nfs://192.0.2.10/export/shared" --endpoint "nfs://100.64.0.10/export/shared" --subpath "mac-relay-archive"
+              "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos verify --dest-id "<dest-id>"
 
             Run Photos baseline reconciliation & dual restore verification (Pass 3):
               "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos reconcile --dest "/Volumes/PhotosArchive"

@@ -58,6 +58,8 @@ final class RelayViewModel: ObservableObject {
   @Published var destinationHealthResults: [String: String] = [:]
   @Published var isRunningAdditionalSources: Bool = false
   @Published var additionalSourcesResult: String? = nil
+  @Published var lastHealthCheckAt: Date? = nil
+  @Published var isBootstrappingPermissions: Bool = false
 
   private let configStore = RelayConfigStore()
   private let multiConfigStore = MultiRelayConfigStore()
@@ -71,6 +73,7 @@ final class RelayViewModel: ObservableObject {
   private var photosPipeline: PhotosRelayPipeline?
   private var photosObserver: PhotosLiveObserver?
   private var backfillTask: Task<Void, Never>?
+  private var healthMonitorTask: Task<Void, Never>?
   private var workspaceObservers: [NSObjectProtocol] = []
   private var sigtermSource: DispatchSourceSignal?
 
@@ -89,7 +92,7 @@ final class RelayViewModel: ObservableObject {
 
     setupLifecycleObservers()
     Task {
-      await refreshStatus()
+      await bootstrapPermissions(interactive: false)
       await loadRecentChats()
       await setupSupervisedPipelines()
       if isSignedIn {
@@ -97,6 +100,7 @@ final class RelayViewModel: ObservableObject {
         await checkAndResumeBackfillIfNeeded()
       }
       await refreshPipelineSnapshots()
+      startPersistentHealthMonitor()
     }
   }
 
@@ -124,7 +128,14 @@ final class RelayViewModel: ObservableObject {
           self?.markCleanShutdownSync()
         }
       }
-      workspaceObservers = [sleepObs, wakeObs, termObs]
+      let activeObs = NotificationCenter.default.addObserver(
+        forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+      ) { [weak self] _ in
+        Task { @MainActor in
+          await self?.runPersistentHealthTick()
+        }
+      }
+      workspaceObservers = [sleepObs, wakeObs, termObs, activeObs]
 
       signal(SIGTERM, SIG_IGN)
       let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
@@ -388,11 +399,108 @@ final class RelayViewModel: ObservableObject {
   }
 
   func stopAllPipelines() async {
+    healthMonitorTask?.cancel()
+    healthMonitorTask = nil
     photosObserver?.stopObserving()
     await stopRelay()
     if let supervisor {
       await supervisor.stopAll()
     }
+  }
+
+  private func startPersistentHealthMonitor() {
+    healthMonitorTask?.cancel()
+    healthMonitorTask = Task { [weak self] in
+      while !Task.isCancelled {
+        try? await Task.sleep(nanoseconds: 30_000_000_000)
+        guard !Task.isCancelled, let self else { return }
+        await self.runPersistentHealthTick()
+      }
+    }
+  }
+
+  func runPersistentHealthTick() async {
+    let prevFDA = fullDiskAccessGranted
+    let prevContacts = contactsAuthorized
+    let prevPhotos = photosAuthorization
+
+    await refreshStatus()
+    lastHealthCheckAt = Date()
+
+    if !prevFDA && fullDiskAccessGranted {
+      appendUnifiedEvent(
+        PipelineEvent(
+          pipelineID: "permissions", level: .info,
+          summary: "Full Disk Access detected — resuming protected pipelines"))
+      if isSignedIn && !isRelayRunning {
+        await startRelayIfPossible()
+      }
+    }
+    if !prevContacts && contactsAuthorized {
+      appendUnifiedEvent(
+        PipelineEvent(
+          pipelineID: "permissions", level: .info,
+          summary: "Apple Contacts access detected (\(indexedContactHandles) handles indexed)"))
+    }
+    if !prevPhotos.canReadAssets && photosAuthorization.canReadAssets {
+      lastError = nil
+      appendUnifiedEvent(
+        PipelineEvent(
+          pipelineID: "photos_archive", level: .info,
+          summary: "Apple Photos access granted — initializing Photos pipeline & observer"))
+      if let pipe = await rebuildPhotosPipelineIfConfigured() {
+        await supervisor?.register(pipe)
+        await supervisor?.startPipeline(id: pipe.id)
+        if multiConfig.photos.enabled && multiConfig.photos.liveWatchEnabled {
+          startPhotosObserverIfAuthorized(pipeline: pipe)
+        }
+      }
+    }
+
+    // Proactively verify/failover primary network share mount if configured
+    if let primaryCfg = selectedPrimaryDestinationConfig(), !primaryCfg.shareEndpoints.isEmpty,
+      let dest = try? makeDestination(from: primaryCfg)
+    {
+      if let health = try? await dest.checkHealth() {
+        destinationHealthResults[primaryCfg.id] = "OK: \(health.detail)"
+      }
+    }
+    await refreshPipelineSnapshots()
+  }
+
+  func bootstrapPermissions(interactive: Bool) async {
+    guard !isBootstrappingPermissions else { return }
+    isBootstrappingPermissions = true
+    defer { isBootstrappingPermissions = false }
+
+    await refreshStatus()
+
+    #if os(macOS)
+      let contactsNotDetermined = !contactsAuthorized
+      let photosNotDetermined = (photosAuthorization == .notDetermined)
+      if interactive || contactsNotDetermined || photosNotDetermined {
+        NSApp.activate(ignoringOtherApps: true)
+      }
+
+      if !contactsAuthorized {
+        let cGranted = await AppleContactsDirectory.requestAccessIfNeeded()
+        contactsAuthorized = cGranted
+        if cGranted {
+          contactsDirectory.reload()
+          indexedContactHandles = contactsDirectory.indexedHandleCount
+        }
+      }
+
+      if photosAuthorization == .notDetermined || interactive {
+        let enricher = LivePhotosSQLiteEnricher(
+          databasePath: multiConfig.photos.resolvedPhotosDatabasePath)
+        let lib = LivePhotosLibraryProvider(metadataEnricher: enricher)
+        let pState = await lib.requestAuthorizationIfNeeded()
+        photosAuthorization = pState
+      }
+    #endif
+
+    await runPersistentHealthTick()
   }
 
   func togglePause() {
@@ -662,7 +770,30 @@ final class RelayViewModel: ObservableObject {
     }
   }
 
+  func addEndpoint(to destinationID: String, label: String, shareURL: String) {
+    let trimmedURL = shareURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmedURL.isEmpty,
+      let idx = multiConfig.destinations.firstIndex(where: { $0.id == destinationID })
+    else { return }
+    let effectiveLabel =
+      label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      ? "Endpoint \(multiConfig.destinations[idx].shareEndpoints.count + 1)" : label
+    multiConfig.destinations[idx].shareEndpoints.append(
+      NetworkShareEndpoint(label: effectiveLabel, shareURL: trimmedURL)
+    )
+    saveMultiConfig()
+  }
+
+  func removeEndpoint(from destinationID: String, endpointID: String) {
+    guard let idx = multiConfig.destinations.firstIndex(where: { $0.id == destinationID }) else {
+      return
+    }
+    multiConfig.destinations[idx].shareEndpoints.removeAll { $0.id == endpointID }
+    saveMultiConfig()
+  }
+
   func testDestinationHealth(_ destConfig: DestinationConfig) {
+    destinationHealthResults[destConfig.id] = "Probing endpoints & mounting…"
     Task {
       do {
         let dest = try makeDestination(from: destConfig)
@@ -795,16 +926,27 @@ final class RelayViewModel: ObservableObject {
   private func makeDestination(from cfg: DestinationConfig) throws -> any ArchiveDestination {
     switch cfg.kind {
     case .smbNAS:
-      guard !cfg.rootPath.isEmpty else {
-        throw DestinationError.invalidConfiguration("Destination '\(cfg.name)' has empty path.")
+      let hasEndpoints = !cfg.shareEndpoints.isEmpty
+      guard hasEndpoints || !cfg.rootPath.isEmpty else {
+        throw DestinationError.invalidConfiguration(
+          "Destination '\(cfg.name)' requires a root path or at least one failover endpoint.")
       }
+      let fallbackPath =
+        cfg.rootPath.isEmpty
+        ? RelayCorePaths.managedMountsDirectory.appendingPathComponent(cfg.id, isDirectory: true)
+          .path
+        : cfg.rootPath
       return AtomicFilesystemDestination(
         id: cfg.id,
         name: cfg.name,
         kind: .smbNAS,
-        rootURL: URL(fileURLWithPath: cfg.rootPath, isDirectory: true),
-        requireNetworkFilesystem: cfg.requireNetworkFilesystem,
-        expectedVolumeUUID: cfg.expectedVolumeUUID
+        rootURL: URL(fileURLWithPath: fallbackPath, isDirectory: true),
+        shareEndpoints: cfg.shareEndpoints,
+        archiveSubpath: cfg.archiveSubpath,
+        autoMountEnabled: cfg.autoMountEnabled,
+        requireNetworkFilesystem: cfg.requireNetworkFilesystem || hasEndpoints,
+        expectedVolumeUUID: cfg.expectedVolumeUUID,
+        mountManager: NetworkMountManager.shared
       )
     case .localVolume:
       guard !cfg.rootPath.isEmpty else {
@@ -915,6 +1057,7 @@ final class RelayViewModel: ObservableObject {
   func requestContactsPermission() {
     Task {
       #if os(macOS)
+        NSApp.activate(ignoringOtherApps: true)
         let granted = await AppleContactsDirectory.requestAccessIfNeeded()
         contactsAuthorized = granted
         if granted {
@@ -932,12 +1075,14 @@ final class RelayViewModel: ObservableObject {
   func requestPhotosPermission() {
     Task {
       #if os(macOS)
+        NSApp.activate(ignoringOtherApps: true)
         let enricher = LivePhotosSQLiteEnricher(
           databasePath: multiConfig.photos.resolvedPhotosDatabasePath)
         let lib = LivePhotosLibraryProvider(metadataEnricher: enricher)
         let state = await lib.requestAuthorizationIfNeeded()
         photosAuthorization = state
         if state.canReadAssets {
+          lastError = nil
           appendUnifiedEvent(
             PipelineEvent(
               pipelineID: "photos_archive", level: .info,
@@ -948,10 +1093,31 @@ final class RelayViewModel: ObservableObject {
           }
         } else {
           lastError =
-            "Apple Photos access denied. Enable Mac Relay in System Settings -> Privacy & Security -> Photos."
+            "Apple Photos access is \(state.rawValue). Enable Mac Relay in System Settings -> Privacy & Security -> Photos."
         }
       #endif
     }
+  }
+
+  func revealAppInFinder() {
+    #if os(macOS)
+      NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+    #endif
+  }
+
+  func relaunchApp() {
+    #if os(macOS)
+      let bundleURL = Bundle.main.bundleURL
+      Task {
+        markCleanShutdownSync()
+        await stopAllPipelines()
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        proc.arguments = ["-n", bundleURL.path]
+        try? proc.run()
+        NSApplication.shared.terminate(nil)
+      }
+    #endif
   }
 
   func refreshStatus() async {
@@ -1099,12 +1265,26 @@ final class RelayViewModel: ObservableObject {
     if let inv = try? PhotosInventoryStore(), let counts = try? inv.countsSummary() {
       photosCounts = counts
     }
-    if let primary = selectedPrimaryDestinationConfig(), !primary.rootPath.isEmpty {
-      offNASStatus = offNASMonitor.evaluate(
-        archiveRootURL: URL(fileURLWithPath: primary.rootPath, isDirectory: true),
-        markerRelativePath: primary.offNASStatusRelativePath,
-        maxStaleHours: multiConfig.photos.offNASMaxStaleHours
-      )
+    if let primary = selectedPrimaryDestinationConfig() {
+      let resolvedRoot: URL?
+      if let fsDest = try? makeDestination(from: primary) as? AtomicFilesystemDestination {
+        if let active = await NetworkMountManager.shared.activeResolution(for: primary.id) {
+          resolvedRoot = active.archiveRootURL
+        } else if !primary.rootPath.isEmpty {
+          resolvedRoot = fsDest.currentArchiveRootURL()
+        } else {
+          resolvedRoot = nil
+        }
+      } else {
+        resolvedRoot = nil
+      }
+      if let resolvedRoot {
+        offNASStatus = offNASMonitor.evaluate(
+          archiveRootURL: resolvedRoot,
+          markerRelativePath: primary.offNASStatusRelativePath,
+          maxStaleHours: multiConfig.photos.offNASMaxStaleHours
+        )
+      }
     }
   }
 

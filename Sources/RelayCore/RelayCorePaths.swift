@@ -47,6 +47,14 @@ public enum RelayCorePaths {
       .appendingPathComponent("staging", isDirectory: true)
   }
 
+  public static var managedMountsDirectory: URL {
+    FileManager.default.homeDirectoryForCurrentUser
+      .appendingPathComponent("Library", isDirectory: true)
+      .appendingPathComponent("Caches", isDirectory: true)
+      .appendingPathComponent("mac-relay", isDirectory: true)
+      .appendingPathComponent("mounts", isDirectory: true)
+  }
+
   public static var launchAgentPlist: URL {
     FileManager.default.homeDirectoryForCurrentUser
       .appendingPathComponent("Library", isDirectory: true)

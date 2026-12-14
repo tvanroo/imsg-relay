@@ -107,17 +107,35 @@ public actor PhotosRelayPipeline: ManagedPipeline {
     self.secondaryDestinations = destinations
   }
 
+  private func ensurePhotosAuthorized() async -> PhotosAuthorizationState {
+    var auth = await library.authorizationStatus()
+    if auth == .notDetermined {
+      auth = await library.requestAuthorizationIfNeeded()
+    }
+    return auth
+  }
+
+  private func permissionErrorMessage(for auth: PhotosAuthorizationState) -> String {
+    if auth == .notDetermined {
+      return
+        "Apple Photos permission has not been granted yet. Approve the system prompt or enable Mac Relay in System Settings -> Privacy & Security -> Photos."
+    }
+    return
+      "Apple Photos permission \(auth.rawValue). Enable Mac Relay in System Settings -> Privacy & Security -> Photos."
+  }
+
   public func start() async {
     guard !isRunning else { return }
     isRunning = true
     isPaused = false
     lastError = nil
 
-    let auth = await library.authorizationStatus()
+    let auth = await ensurePhotosAuthorized()
     guard auth.canReadAssets else {
       state = .permissionDenied
-      lastError = "Apple Photos permission not granted (\(auth.rawValue))."
-      emit(.warning, "Photos permission not granted (\(auth.rawValue))")
+      let msg = permissionErrorMessage(for: auth)
+      lastError = msg
+      emit(.warning, msg)
       return
     }
 
@@ -161,6 +179,7 @@ public actor PhotosRelayPipeline: ManagedPipeline {
 
   public func handleSystemWake() async {
     guard isRunning else { return }
+    _ = try? await primaryDestination.checkHealth()
     try? await recoverPendingIntents()
     if state == .pausedDiskFull || state == .destinationOffline {
       _ = try? await recoverAfterPause()
@@ -271,10 +290,10 @@ public actor PhotosRelayPipeline: ManagedPipeline {
   }
 
   public func captureBaselineInventory(albumName: String? = nil) async throws -> Int {
-    let auth = await library.authorizationStatus()
+    let auth = await ensurePhotosAuthorized()
     guard auth.canReadAssets else {
       state = .permissionDenied
-      lastError = "Apple Photos permission denied (\(auth.rawValue))."
+      lastError = permissionErrorMessage(for: auth)
       throw PhotosExtractionError.permissionDenied
     }
 
@@ -416,11 +435,12 @@ public actor PhotosRelayPipeline: ManagedPipeline {
 
   public func syncBatch(albumName: String?, maxAssetsToExport: Int?) async throws -> PilotRunReport
   {
-    let auth = await library.authorizationStatus()
+    let auth = await ensurePhotosAuthorized()
     guard auth.canReadAssets else {
       state = .permissionDenied
-      lastError = "Apple Photos permission denied (\(auth.rawValue))."
-      emit(.warning, lastError ?? "Photos permission denied")
+      let msg = permissionErrorMessage(for: auth)
+      lastError = msg
+      emit(.warning, msg)
       throw PhotosExtractionError.permissionDenied
     }
 
@@ -655,6 +675,12 @@ public actor PhotosRelayPipeline: ManagedPipeline {
             throw sim
           }
         } catch let destErr as DestinationError {
+          if case .disconnectedMidCopy = destErr, attempt < 3 {
+            await primaryDestination.cleanupTemp(relativeAssetDir: relativeDir, intentID: intentID)
+            let delayNs = UInt64(retryDelaySeconds * Double(attempt) * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: delayNs)
+            continue
+          }
           try? journal.updateState(
             intentID: intentID, state: .failed, errorMessage: destErr.localizedDescription)
           applyDestinationError(destErr)
@@ -868,7 +894,7 @@ public actor PhotosRelayPipeline: ManagedPipeline {
     if let explicit = offNASMarkerRootURL {
       markerRoot = explicit
     } else if let fsDest = primaryDestination as? AtomicFilesystemDestination {
-      markerRoot = fsDest.rootURL
+      markerRoot = fsDest.currentArchiveRootURL()
     } else {
       markerRoot = nil
     }
@@ -903,7 +929,8 @@ public actor PhotosRelayPipeline: ManagedPipeline {
     )
 
     if writeReportFile, let fsDest = primaryDestination as? AtomicFilesystemDestination {
-      let reportsDir = fsDest.rootURL.appendingPathComponent("_reports", isDirectory: true)
+      let reportsDir = fsDest.currentArchiveRootURL().appendingPathComponent(
+        "_reports", isDirectory: true)
       if (try? FileManager.default.createDirectory(
         at: reportsDir, withIntermediateDirectories: true)) != nil
       {

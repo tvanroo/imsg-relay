@@ -55,6 +55,17 @@ enum RelayCommand {
             label: "album", names: [.long("album")], help: "Photos album name for pilot/filter"),
           .make(label: "dest", names: [.long("dest")], help: "Archive destination root directory"),
           .make(
+            label: "destID", names: [.long("dest-id")],
+            help: "Configured destination ID from ~/.config/mac-relay/config.json"),
+          .make(
+            label: "endpoint", names: [.long("endpoint")],
+            help:
+              "Comma-separated failover share URL(s), e.g. nfs://192.0.2.10/export/photos,nfs://100.64.0.10/export/photos"
+          ),
+          .make(
+            label: "subpath", names: [.long("subpath")],
+            help: "Relative archive subfolder inside mounted share (e.g. mac-relay-archive)"),
+          .make(
             label: "snapshot", names: [.long("snapshot")],
             help: "NAS snapshot root path for restore-verify"),
           .make(
@@ -339,11 +350,34 @@ enum RelayCommand {
     let multiStore = MultiRelayConfigStore()
     var multiConfig = try multiStore.load()
 
+    let selectedDestCfg: DestinationConfig?
+    if let explicitID = values.option("destID"), !explicitID.isEmpty {
+      selectedDestCfg = multiConfig.destinations.first { $0.id == explicitID }
+    } else if let pid = multiConfig.photos.primaryDestinationID {
+      selectedDestCfg = multiConfig.destinations.first { $0.id == pid }
+    } else {
+      selectedDestCfg = multiConfig.destinations.first
+    }
+
+    let endpointOption = values.option("endpoint") ?? ""
+    var endpoints: [NetworkShareEndpoint] = []
+    if !endpointOption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      for (idx, raw) in endpointOption.split(separator: ",").enumerated() {
+        let u = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !u.isEmpty else { continue }
+        endpoints.append(
+          NetworkShareEndpoint(id: "cli-ep-\(idx + 1)", label: "Endpoint \(idx + 1)", shareURL: u)
+        )
+      }
+    } else if let cfgEndpoints = selectedDestCfg?.shareEndpoints, !cfgEndpoints.isEmpty {
+      endpoints = cfgEndpoints
+    }
+
     let destPath =
       values.option("dest")
-      ?? multiConfig.destinations.first(where: { $0.id == multiConfig.photos.primaryDestinationID }
-      )?.rootPath
-      ?? multiConfig.destinations.first?.rootPath
+      ?? (selectedDestCfg?.rootPath.isEmpty == false ? selectedDestCfg?.rootPath : nil)
+    let subpath = values.option("subpath") ?? selectedDestCfg?.archiveSubpath ?? ""
+    let hasDestinationTarget = (destPath != nil && !(destPath ?? "").isEmpty) || !endpoints.isEmpty
 
     if let album = values.option("album"), !album.isEmpty {
       multiConfig.photos.pilotAlbumName = album
@@ -355,7 +389,7 @@ enum RelayCommand {
       multiConfig.photos.allowNetworkDownloadForCloudOriginals = true
     }
 
-    let requireNet = values.flag("requireNetworkMount")
+    let requireNet = values.flag("requireNetworkMount") || !endpoints.isEmpty
     let sampleCount = values.option("sample").flatMap(Int.init) ?? 5
     let inventoryStore = try PhotosInventoryStore()
     let journal = try PublicationJournal()
@@ -364,19 +398,49 @@ enum RelayCommand {
       maxUsageBytes: Int64(multiConfig.photos.stagingMaxUsageGB * 1_073_741_824)
     )
 
+    let resolvedEndpoints = endpoints
+    let buildPrimaryDest: @Sendable () -> AtomicFilesystemDestination = {
+      let fallbackRoot = URL(
+        fileURLWithPath: destPath
+          ?? FileManager.default.temporaryDirectory.appendingPathComponent("mac-relay-unconfigured")
+          .path, isDirectory: true)
+      return AtomicFilesystemDestination(
+        id: selectedDestCfg?.id ?? "cli-primary",
+        name: selectedDestCfg?.name ?? fallbackRoot.path,
+        rootURL: fallbackRoot,
+        shareEndpoints: resolvedEndpoints,
+        archiveSubpath: subpath,
+        autoMountEnabled: selectedDestCfg?.autoMountEnabled ?? true,
+        requireNetworkFilesystem: requireNet,
+        mountManager: NetworkMountManager.shared
+      )
+    }
+
     switch subaction {
     case "verify":
-      guard let destPath, !destPath.isEmpty else {
-        throw ParsedValuesError.invalidOption("--dest is required for `photos verify`")
+      guard hasDestinationTarget else {
+        throw ParsedValuesError.invalidOption(
+          "--dest or --endpoint is required for `photos verify`")
+      }
+      let verifyRoot: URL
+      if !endpoints.isEmpty {
+        let primary = buildPrimaryDest()
+        _ = try await primary.checkHealth()
+        verifyRoot = primary.currentArchiveRootURL()
+        if let summary = await primary.activeEndpointSummary() {
+          StdoutWriter.writeLine("Active Endpoint: \(summary)")
+        }
+      } else {
+        verifyRoot = URL(fileURLWithPath: destPath!, isDirectory: true)
       }
       let verifier = RestoreVerifier()
       let report = try await verifier.verifyFilesystemSample(
-        from: URL(fileURLWithPath: destPath, isDirectory: true),
+        from: verifyRoot,
         label: "ArchiveVerify",
         sampleCount: max(sampleCount, 100_000)
       )
       StdoutWriter.writeLine(
-        "Verified \(report.passedCount)/\(report.sampledAssetCount) asset(s) at \(destPath)"
+        "Verified \(report.passedCount)/\(report.sampledAssetCount) asset(s) at \(verifyRoot.path)"
       )
       for item in report.assets where !item.passed {
         StdoutWriter.writeLine(
@@ -384,7 +448,7 @@ enum RelayCommand {
       }
       guard report.allPassed else {
         throw DestinationError.verificationFailed(
-          "\(report.failedCount) archived asset(s) failed verification at \(destPath)"
+          "\(report.failedCount) archived asset(s) failed verification at \(verifyRoot.path)"
         )
       }
 
@@ -428,16 +492,7 @@ enum RelayCommand {
       }
 
     case "pilot", "backfill", "reconcile", "status":
-      let fallbackRoot = URL(
-        fileURLWithPath: destPath
-          ?? FileManager.default.temporaryDirectory.appendingPathComponent("mac-relay-unconfigured")
-          .path, isDirectory: true)
-      let primaryDest = AtomicFilesystemDestination(
-        id: "cli-primary",
-        name: fallbackRoot.path,
-        rootURL: fallbackRoot,
-        requireNetworkFilesystem: requireNet
-      )
+      let primaryDest = buildPrimaryDest()
       #if os(macOS)
         let enricher = LivePhotosSQLiteEnricher(
           databasePath: multiConfig.photos.resolvedPhotosDatabasePath)
@@ -452,10 +507,16 @@ enum RelayCommand {
         stagingManager: staging,
         primaryDestination: primaryDest,
         config: multiConfig.photos,
-        offNASMarkerRootURL: destPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        offNASMarkerRootURL: nil
       )
 
       if subaction == "status" {
+        if hasDestinationTarget {
+          _ = try? await primaryDest.checkHealth()
+        }
+        if let activeSummary = await primaryDest.activeEndpointSummary() {
+          StdoutWriter.writeLine("Active Endpoint:   \(activeSummary)")
+        }
         let auth = await library.authorizationStatus()
         let report = try await pipeline.generateReconciliationReport(writeReportFile: false)
         let iso = ISO8601DateFormatter()
@@ -479,8 +540,13 @@ enum RelayCommand {
         return
       }
 
-      guard let destPath, !destPath.isEmpty else {
-        throw ParsedValuesError.invalidOption("--dest is required for `photos \(subaction)`")
+      guard hasDestinationTarget else {
+        throw ParsedValuesError.invalidOption(
+          "--dest or --endpoint is required for `photos \(subaction)`")
+      }
+
+      if let activeSummary = await primaryDest.activeEndpointSummary() {
+        StdoutWriter.writeLine("Active Endpoint: \(activeSummary)")
       }
 
       if subaction == "pilot" {
@@ -489,6 +555,9 @@ enum RelayCommand {
           throw ParsedValuesError.invalidOption("--album <name> is required for `photos pilot`")
         }
         let report = try await pipeline.runPilot(albumName: albumName)
+        if let activeSummary = await primaryDest.activeEndpointSummary() {
+          StdoutWriter.writeLine("Published via: \(activeSummary)")
+        }
         StdoutWriter.writeLine(
           "Pilot '\(albumName)': scanned=\(report.scannedAssets), created=\(report.revisionsCreated), skipped=\(report.skippedIdentical), pending=\(report.pendingAssets), conflicts=\(report.conflictAssets)"
         )
@@ -498,12 +567,18 @@ enum RelayCommand {
             ? nil : multiConfig.photos.pilotAlbumName)
         StdoutWriter.writeLine("Captured baseline inventory: \(baseline) asset(s)")
         let report = try await pipeline.runBoundedBackfill(batchSize: multiConfig.photos.batchSize)
+        if let activeSummary = await primaryDest.activeEndpointSummary() {
+          StdoutWriter.writeLine("Published via: \(activeSummary)")
+        }
         StdoutWriter.writeLine(
           "Bounded Backfill: created=\(report.revisionsCreated), skipped=\(report.skippedIdentical), pending=\(report.pendingAssets), conflicts=\(report.conflictAssets)"
         )
       } else if subaction == "reconcile" {
         _ = try await pipeline.captureBaselineInventory()
         let report = try await pipeline.generateReconciliationReport(writeReportFile: true)
+        if let activeSummary = await primaryDest.activeEndpointSummary() {
+          StdoutWriter.writeLine("Active Endpoint: \(activeSummary)")
+        }
         StdoutWriter.writeLine(
           "Reconciliation: baseline=\(report.counts.totalBaseline), verified=\(report.counts.verifiedCount), pending=\(report.counts.pendingCount + report.counts.discoveredCount), excluded=\(report.counts.excludedCount), conflicts=\(report.counts.conflictCount), retainedDeleted=\(report.counts.sourceDeletedRetainedCount)"
         )
