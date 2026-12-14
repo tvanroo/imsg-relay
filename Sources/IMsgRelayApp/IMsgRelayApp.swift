@@ -1,5 +1,8 @@
 import IMsgRelayCore
 import RelayCore
+import RelayMCP
+import RelayReadModel
+import Sparkle
 import SwiftUI
 
 #if os(macOS)
@@ -9,7 +12,26 @@ import SwiftUI
 @main
 struct IMsgRelayApp: App {
   @StateObject private var vm = RelayViewModel()
+  @StateObject private var mcpVM = RelayMCPViewModel()
   @Environment(\.openWindow) private var openWindow
+
+  private let updaterController: SPUStandardUpdaterController?
+
+  init() {
+    #if os(macOS)
+      if Bundle.main.bundlePath.hasSuffix(".app") {
+        self.updaterController = SPUStandardUpdaterController(
+          startingUpdater: true,
+          updaterDelegate: nil,
+          userDriverDelegate: nil
+        )
+      } else {
+        self.updaterController = nil
+      }
+    #else
+      self.updaterController = nil
+    #endif
+  }
 
   var body: some Scene {
     MenuBarExtra {
@@ -78,10 +100,16 @@ struct IMsgRelayApp: App {
           vm.openLogsFolder()
         }
 
+        Button("Check for Updates…") {
+          updaterController?.checkForUpdates(nil)
+        }
+        .disabled(!(updaterController?.updater.canCheckForUpdates ?? false))
+
         Divider()
 
         Button("Quit Mac Relay") {
           Task {
+            mcpVM.teardownKeepAwake()
             await vm.stopAllPipelines()
             #if os(macOS)
               NSApplication.shared.terminate(nil)
@@ -96,7 +124,14 @@ struct IMsgRelayApp: App {
     }
 
     Window("Mac Relay", id: "settings") {
-      SettingsView(vm: vm)
+      SettingsView(vm: vm, mcpVM: mcpVM)
+        .onOpenURL { url in
+          mcpVM.handleIncomingURL(url)
+          #if os(macOS)
+            NSApp.activate(ignoringOtherApps: true)
+          #endif
+          openWindow(id: "settings")
+        }
     }
     .defaultSize(width: 980, height: 680)
 

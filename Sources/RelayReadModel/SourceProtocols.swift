@@ -1,0 +1,311 @@
+import CryptoKit
+import Foundation
+import IMsgCore
+import RelayCore
+
+#if os(macOS)
+  @preconcurrency import Contacts
+  import Photos
+#endif
+
+// MARK: - TCC Authorization Checking
+
+public enum TCCAuthorizationStatus: String, Codable, Sendable, Equatable {
+  case authorized
+  case denied
+  case notDetermined = "not_determined"
+  case restricted
+}
+
+public protocol TCCAuthorizationChecking: Sendable {
+  func status(for source: MCPSource) async -> TCCAuthorizationStatus
+}
+
+public final class StaticTCCAuthorizationChecker: TCCAuthorizationChecking, @unchecked Sendable {
+  private let lock = NSLock()
+  private var statuses: [MCPSource: TCCAuthorizationStatus]
+
+  public init(
+    statuses: [MCPSource: TCCAuthorizationStatus] = Dictionary(
+      uniqueKeysWithValues: MCPSource.allCases.map { ($0, .authorized) }
+    )
+  ) {
+    self.statuses = statuses
+  }
+
+  public func setStatus(_ status: TCCAuthorizationStatus, for source: MCPSource) {
+    lock.withLock { statuses[source] = status }
+  }
+
+  public func status(for source: MCPSource) async -> TCCAuthorizationStatus {
+    lock.withLock { statuses[source] ?? .denied }
+  }
+}
+
+public struct LiveTCCAuthorizationChecker: TCCAuthorizationChecking {
+  private let messagesDBPath: String
+  private let notesDBPath: String
+  private let voiceMemosPath: String
+
+  public init(
+    messagesDBPath: String = MessageStore.defaultPath,
+    notesDBPath: String = AdditionalSourcesConfig.defaultNotesDatabasePath,
+    voiceMemosPath: String = AdditionalSourcesConfig.defaultVoiceMemosPath
+  ) {
+    self.messagesDBPath = NSString(string: messagesDBPath).expandingTildeInPath
+    self.notesDBPath = NSString(string: notesDBPath).expandingTildeInPath
+    self.voiceMemosPath = NSString(string: voiceMemosPath).expandingTildeInPath
+  }
+
+  public func status(for source: MCPSource) async -> TCCAuthorizationStatus {
+    switch source {
+    case .messages:
+      return Self.fileReadStatus(atPath: messagesDBPath)
+    case .notes:
+      return Self.fileReadStatus(atPath: notesDBPath)
+    case .voiceMemos:
+      return Self.fileReadStatus(atPath: voiceMemosPath)
+    case .photos:
+      #if os(macOS)
+        switch PHPhotoLibrary.authorizationStatus(for: .readWrite) {
+        case .authorized, .limited:
+          return .authorized
+        case .notDetermined:
+          return .notDetermined
+        case .restricted:
+          return .restricted
+        case .denied:
+          return .denied
+        @unknown default:
+          return .denied
+        }
+      #else
+        return .denied
+      #endif
+    case .contacts:
+      #if os(macOS)
+        switch CNContactStore.authorizationStatus(for: .contacts) {
+        case .authorized:
+          return .authorized
+        case .notDetermined:
+          return .notDetermined
+        case .restricted:
+          return .restricted
+        case .denied:
+          return .denied
+        @unknown default:
+          return .denied
+        }
+      #else
+        return .denied
+      #endif
+    }
+  }
+
+  private static func fileReadStatus(atPath path: String) -> TCCAuthorizationStatus {
+    if FileManager.default.isReadableFile(atPath: path) {
+      return .authorized
+    }
+    if FileManager.default.fileExists(atPath: path) {
+      return .denied
+    }
+    return .notDetermined
+  }
+}
+
+// MARK: - Normalized Intermediate Record
+
+public struct NormalizedSourceRecord: Sendable, Equatable {
+  public enum Payload: Sendable, Equatable {
+    case message(
+      direction: MCPMessageDirection,
+      service: MCPMessageService,
+      participant: String,
+      text: String
+    )
+    case photo(
+      mediaType: MCPPhotoMediaType,
+      width: Int,
+      height: Int,
+      albumNames: [String]
+    )
+    case note(text: String, folder: String)
+    case voiceMemo(durationMs: Int, transcript: String?)
+    case contact(displayName: String, phones: [String], emails: [String])
+  }
+
+  public let source: MCPSource
+  public let rawRecordKey: String
+  public let timestamp: Date?
+  public let timestampMicros: Int64?
+  public let stableKeyHash: Data
+  public let title: String
+  public let snippet: String
+  public let hasPreview: Bool
+  public let searchableFields: [String]
+  public let payload: Payload
+
+  public init(
+    source: MCPSource,
+    rawRecordKey: String,
+    timestamp: Date?,
+    title: String,
+    snippet: String,
+    hasPreview: Bool,
+    searchableFields: [String],
+    payload: Payload
+  ) {
+    self.source = source
+    self.rawRecordKey = rawRecordKey
+    self.timestamp = timestamp
+    self.timestampMicros = timestamp.map(MCPTokenCodec.timestampMicros)
+    self.stableKeyHash = MCPTokenCodec.keyHash(for: rawRecordKey)
+    self.title = title
+    self.snippet = snippet
+    self.hasPreview = hasPreview
+    self.searchableFields = searchableFields
+    self.payload = payload
+  }
+
+  public func matchesLiteralQuery(_ normalizedQuery: String) -> Bool {
+    guard !normalizedQuery.isEmpty else { return false }
+    if title.precomposedStringWithCanonicalMapping.range(of: normalizedQuery, options: [.caseInsensitive]) != nil {
+      return true
+    }
+    if snippet.precomposedStringWithCanonicalMapping.range(of: normalizedQuery, options: [.caseInsensitive]) != nil {
+      return true
+    }
+    for field in searchableFields {
+      if field.precomposedStringWithCanonicalMapping.range(of: normalizedQuery, options: [.caseInsensitive]) != nil {
+        return true
+      }
+    }
+    return false
+  }
+
+  public func toSummaryItem(id: String, previewPermitted: Bool) -> MCPSummaryItem {
+    MCPSummaryItem(
+      source: source,
+      id: id,
+      when: timestamp.map(MCPDateFormatting.iso8601UTC),
+      title: title,
+      snippet: snippet,
+      hasPreview: hasPreview && previewPermitted
+    )
+  }
+
+  public func toItemDetail(id: String, previewPermitted: Bool) -> MCPItemDetail {
+    let whenString = timestamp.map(MCPDateFormatting.iso8601UTC)
+    switch payload {
+    case .message(let direction, let service, let participant, let text):
+      return .messages(
+        MCPMessageDetail(
+          id: id,
+          when: whenString,
+          title: title,
+          snippet: snippet,
+          direction: direction,
+          service: service,
+          participant: participant,
+          text: text,
+          truncated: false
+        )
+      )
+    case .photo(let mediaType, let width, let height, let albumNames):
+      return .photos(
+        MCPPhotoDetail(
+          id: id,
+          when: whenString,
+          title: title,
+          snippet: snippet,
+          hasPreview: hasPreview && previewPermitted,
+          mediaType: mediaType,
+          width: width,
+          height: height,
+          albumNames: albumNames,
+          truncated: false
+        )
+      )
+    case .note(let text, let folder):
+      return .notes(
+        MCPNoteDetail(
+          id: id,
+          when: whenString,
+          title: title,
+          snippet: snippet,
+          text: text,
+          folder: folder,
+          truncated: false
+        )
+      )
+    case .voiceMemo(let durationMs, let transcript):
+      return .voiceMemos(
+        MCPVoiceMemoDetail(
+          id: id,
+          when: whenString,
+          title: title,
+          snippet: snippet,
+          durationMs: durationMs,
+          transcript: transcript,
+          truncated: false
+        )
+      )
+    case .contact(let displayName, let phones, let emails):
+      return .contacts(
+        MCPContactDetail(
+          id: id,
+          when: whenString,
+          title: title,
+          snippet: snippet,
+          displayName: displayName,
+          phones: phones,
+          emails: emails,
+          truncated: false
+        )
+      )
+    }
+  }
+
+  public static func newestFirstOrder(_ lhs: NormalizedSourceRecord, _ rhs: NormalizedSourceRecord) -> Bool {
+    switch (lhs.timestampMicros, rhs.timestampMicros) {
+    case (.some(let lts), .some(let rts)):
+      if lts != rts { return lts > rts }
+      return lhs.stableKeyHash.lexicographicallyPrecedes(rhs.stableKeyHash)
+    case (.some, .none):
+      return true
+    case (.none, .some):
+      return false
+    case (.none, .none):
+      return lhs.stableKeyHash.lexicographicallyPrecedes(rhs.stableKeyHash)
+    }
+  }
+}
+
+// MARK: - Narrow Read-Only Source Protocols
+
+public protocol MessagesSourceReading: Sendable {
+  func listEligibleMessages(limitHint: Int) async throws -> [NormalizedSourceRecord]
+  func searchEligibleMessages(query: String, limitHint: Int) async throws -> [NormalizedSourceRecord]
+  func readEligibleMessage(matching keyMatch: MCPRecordKeyMatch) async throws -> NormalizedSourceRecord?
+}
+
+public protocol PhotosSourceReading: Sendable {
+  func listPhotos() async throws -> [NormalizedSourceRecord]
+  func readPhoto(matching keyMatch: MCPRecordKeyMatch) async throws -> NormalizedSourceRecord?
+  func loadLocalStillImageData(matching keyMatch: MCPRecordKeyMatch) async throws -> Data
+}
+
+public protocol NotesSourceReading: Sendable {
+  func listNotes() async throws -> [NormalizedSourceRecord]
+  func readNote(matching keyMatch: MCPRecordKeyMatch) async throws -> NormalizedSourceRecord?
+}
+
+public protocol VoiceMemosSourceReading: Sendable {
+  func listVoiceMemos() async throws -> [NormalizedSourceRecord]
+  func readVoiceMemo(matching keyMatch: MCPRecordKeyMatch) async throws -> NormalizedSourceRecord?
+}
+
+public protocol ContactsSourceReading: Sendable {
+  func listContacts() async throws -> [NormalizedSourceRecord]
+  func readContact(matching keyMatch: MCPRecordKeyMatch) async throws -> NormalizedSourceRecord?
+}

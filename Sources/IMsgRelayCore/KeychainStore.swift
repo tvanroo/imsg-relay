@@ -1,8 +1,5 @@
 import Foundation
-
-#if os(macOS)
-  import Security
-#endif
+import RelayCore
 
 public protocol SecretStoring: Sendable {
   func saveSecret(_ value: Data, account: String) throws
@@ -10,12 +7,15 @@ public protocol SecretStoring: Sendable {
   func deleteSecret(account: String) throws
 }
 
-public enum KeychainError: Error, LocalizedError, Sendable {
+public enum KeychainError: Error, LocalizedError, Sendable, Equatable {
+  case accessDenied(Int32)
   case unhandledStatus(Int32)
   case unsupportedPlatform
 
   public var errorDescription: String? {
     switch self {
+    case .accessDenied(let status):
+      return "Keychain access denied or locked (OSStatus \(status))"
     case .unhandledStatus(let status):
       return "Keychain error (OSStatus \(status))"
     case .unsupportedPlatform:
@@ -27,80 +27,66 @@ public enum KeychainError: Error, LocalizedError, Sendable {
 public struct KeychainStore: SecretStoring {
   public static let defaultService = "com.imsg-relay.google-oauth"
 
-  public let service: String
+  private let store: KeychainGenericPasswordStore
 
-  public init(service: String = KeychainStore.defaultService) {
-    self.service = service
+  public var service: String { store.service }
+
+  public init(
+    service: String = KeychainStore.defaultService,
+    backend: any KeychainBackend = SystemKeychainBackend()
+  ) {
+    self.store = KeychainGenericPasswordStore(service: service, backend: backend)
+  }
+
+  public func secretPresence(account: String) -> KeychainPresence {
+    store.secretPresence(account: account)
+  }
+
+  public func hasSecret(account: String) -> Bool {
+    store.hasSecret(account: account)
   }
 
   public func saveSecret(_ value: Data, account: String) throws {
-    #if os(macOS)
-      let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: service,
-        kSecAttrAccount as String: account,
-      ]
-      let attributes: [String: Any] = [
-        kSecValueData as String: value,
-        kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
-      ]
-      let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-      if updateStatus == errSecSuccess {
-        return
-      }
-      if updateStatus == errSecItemNotFound {
-        var addQuery = query
-        addQuery[kSecValueData as String] = value
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-        guard addStatus == errSecSuccess else {
-          throw KeychainError.unhandledStatus(addStatus)
-        }
-        return
-      }
-      throw KeychainError.unhandledStatus(updateStatus)
-    #else
-      throw KeychainError.unsupportedPlatform
-    #endif
+    do {
+      try store.saveSecret(value, account: account)
+    } catch {
+      throw mapError(error)
+    }
+  }
+
+  public func replaceSecret(_ value: Data, account: String) throws {
+    do {
+      try store.replaceSecret(value, account: account)
+    } catch {
+      throw mapError(error)
+    }
   }
 
   public func loadSecret(account: String) throws -> Data? {
-    #if os(macOS)
-      let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: service,
-        kSecAttrAccount as String: account,
-        kSecReturnData as String: true,
-        kSecMatchLimit as String: kSecMatchLimitOne,
-      ]
-      var item: CFTypeRef?
-      let status = SecItemCopyMatching(query as CFDictionary, &item)
-      if status == errSecItemNotFound {
-        return nil
-      }
-      guard status == errSecSuccess else {
-        throw KeychainError.unhandledStatus(status)
-      }
-      return item as? Data
-    #else
-      throw KeychainError.unsupportedPlatform
-    #endif
+    do {
+      return try store.loadSecret(account: account)
+    } catch {
+      throw mapError(error)
+    }
   }
 
   public func deleteSecret(account: String) throws {
-    #if os(macOS)
-      let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: service,
-        kSecAttrAccount as String: account,
-      ]
-      let status = SecItemDelete(query as CFDictionary)
-      guard status == errSecSuccess || status == errSecItemNotFound else {
-        throw KeychainError.unhandledStatus(status)
-      }
-    #else
-      throw KeychainError.unsupportedPlatform
-    #endif
+    do {
+      try store.deleteSecret(account: account)
+    } catch {
+      throw mapError(error)
+    }
+  }
+
+  private func mapError(_ error: KeychainGenericPasswordStore.OperationError) -> KeychainError {
+    switch error {
+    case .accessDenied(let status):
+      return .accessDenied(status)
+    case .unhandledStatus(let status):
+      return .unhandledStatus(status)
+    case .unsupportedPlatform:
+      return .unsupportedPlatform
+    }
   }
 }
 

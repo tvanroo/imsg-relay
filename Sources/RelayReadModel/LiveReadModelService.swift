@@ -1,0 +1,450 @@
+import AdditionalSourcesCore
+import Foundation
+import IMsgCore
+import IMsgRelayCore
+import PhotosRelayCore
+import RelayCore
+
+public protocol ReadModelServiceProtocol: Sendable {
+  func listSources(caller: MCPCallerKind) async throws -> [MCPApprovedSourceEntry]
+  func listItems(
+    source: MCPSource,
+    limit: Int,
+    cursor: String?,
+    caller: MCPCallerKind
+  ) async throws -> MCPItemsPage
+  func searchItems(
+    source: MCPSource,
+    query: String,
+    limit: Int,
+    cursor: String?,
+    caller: MCPCallerKind
+  ) async throws -> MCPItemsPage
+  func readItem(
+    source: MCPSource,
+    id: String,
+    caller: MCPCallerKind
+  ) async throws -> MCPItemDetail
+  func previewPhoto(
+    id: String,
+    caller: MCPCallerKind
+  ) async throws -> MCPPhotoPreview
+}
+
+public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Sendable {
+  public static let defaultLimit = 10
+  public static let maxLimit = 25
+  public static let maxSerializedPageBytes = 100_000
+  public static let maxSerializedReadBytes = 128 * 1024
+
+  private let policyStore: any MCPPolicyProviding
+  private let tccChecker: any TCCAuthorizationChecking
+  private let tokenCodec: MCPTokenCodec
+  private let messages: any MessagesSourceReading
+  private let photos: any PhotosSourceReading
+  private let notes: any NotesSourceReading
+  private let voiceMemos: any VoiceMemosSourceReading
+  private let contacts: any ContactsSourceReading
+  private let now: @Sendable () -> Date
+
+  public init(
+    policyStore: any MCPPolicyProviding,
+    tccChecker: any TCCAuthorizationChecking,
+    tokenCodec: MCPTokenCodec = MCPTokenCodec(),
+    messages: any MessagesSourceReading,
+    photos: any PhotosSourceReading,
+    notes: any NotesSourceReading,
+    voiceMemos: any VoiceMemosSourceReading,
+    contacts: any ContactsSourceReading,
+    now: @escaping @Sendable () -> Date = Date.init
+  ) {
+    self.policyStore = policyStore
+    self.tccChecker = tccChecker
+    self.tokenCodec = tokenCodec
+    self.messages = messages
+    self.photos = photos
+    self.notes = notes
+    self.voiceMemos = voiceMemos
+    self.contacts = contacts
+    self.now = now
+  }
+
+  public convenience init(
+    policyStore: any MCPPolicyProviding,
+    tccChecker: any TCCAuthorizationChecking = StaticTCCAuthorizationChecker(),
+    tokenCodec: MCPTokenCodec = MCPTokenCodec(),
+    fixtureBackend: InMemoryFixtureReadBackend,
+    now: @escaping @Sendable () -> Date = Date.init
+  ) {
+    self.init(
+      policyStore: policyStore,
+      tccChecker: tccChecker,
+      tokenCodec: tokenCodec,
+      messages: fixtureBackend,
+      photos: fixtureBackend,
+      notes: fixtureBackend,
+      voiceMemos: fixtureBackend,
+      contacts: fixtureBackend,
+      now: now
+    )
+  }
+
+  // MARK: - ReadModelServiceProtocol
+
+  public func listSources(caller: MCPCallerKind) async throws -> [MCPApprovedSourceEntry] {
+    let policy = policyStore.snapshot()
+    var approved: [MCPApprovedSourceEntry] = []
+    for source in MCPSource.allCases {
+      guard policy.isAllowed(source: source, for: caller) else { continue }
+      guard await tccChecker.status(for: source) == .authorized else { continue }
+      let canPreview = (source == .photos) && policy.isPhotoPreviewAllowed(for: caller)
+      approved.append(MCPApprovedSourceEntry(source: source, canPreview: canPreview))
+    }
+    return approved
+  }
+
+  public func listItems(
+    source: MCPSource,
+    limit: Int,
+    cursor: String?,
+    caller: MCPCallerKind
+  ) async throws -> MCPItemsPage {
+    let policy = try await enforceSourceAccess(source: source, caller: caller)
+    let clampedLimit = min(max(1, limit), Self.maxLimit)
+    let decodedCursor = try decodeCursorIfPresent(
+      cursor,
+      source: source,
+      query: nil,
+      caller: caller,
+      policyVersion: policy.policyVersion
+    )
+
+    let snapshotTime = decodedCursor?.snapshotTime ?? now()
+    let snapshotMicros = decodedCursor?.snapshotTimeMicros ?? MCPTokenCodec.timestampMicros(snapshotTime)
+    let limitHint = decodedCursor == nil ? clampedLimit * 2 : 250
+
+    let records = try await fetchRecords(source: source, query: nil, limitHint: limitHint)
+    let page = try buildPage(
+      from: records,
+      source: source,
+      query: nil,
+      limit: clampedLimit,
+      snapshotTime: snapshotTime,
+      snapshotMicros: snapshotMicros,
+      cursor: decodedCursor,
+      caller: caller,
+      policy: policy
+    )
+
+    try await reverifyAccess(source: source, caller: caller, expectedVersion: policy.policyVersion, requirePreview: false)
+    return page
+  }
+
+  public func searchItems(
+    source: MCPSource,
+    query: String,
+    limit: Int,
+    cursor: String?,
+    caller: MCPCallerKind
+  ) async throws -> MCPItemsPage {
+    let policy = try await enforceSourceAccess(source: source, caller: caller)
+    let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmedQuery.isEmpty, query.count <= 160 else {
+      throw MCPErrorPayload.cursorInvalid()
+    }
+
+    let clampedLimit = min(max(1, limit), Self.maxLimit)
+    let decodedCursor = try decodeCursorIfPresent(
+      cursor,
+      source: source,
+      query: query,
+      caller: caller,
+      policyVersion: policy.policyVersion
+    )
+
+    let snapshotTime = decodedCursor?.snapshotTime ?? now()
+    let snapshotMicros = decodedCursor?.snapshotTimeMicros ?? MCPTokenCodec.timestampMicros(snapshotTime)
+    let limitHint = decodedCursor == nil ? clampedLimit * 2 : 250
+
+    let records = try await fetchRecords(source: source, query: query, limitHint: limitHint)
+    let normalizedQuery = query.precomposedStringWithCanonicalMapping
+    let matched = records.filter { $0.matchesLiteralQuery(normalizedQuery) }
+
+    let page = try buildPage(
+      from: matched,
+      source: source,
+      query: query,
+      limit: clampedLimit,
+      snapshotTime: snapshotTime,
+      snapshotMicros: snapshotMicros,
+      cursor: decodedCursor,
+      caller: caller,
+      policy: policy
+    )
+
+    try await reverifyAccess(source: source, caller: caller, expectedVersion: policy.policyVersion, requirePreview: false)
+    return page
+  }
+
+  public func readItem(
+    source: MCPSource,
+    id: String,
+    caller: MCPCallerKind
+  ) async throws -> MCPItemDetail {
+    let policy = try await enforceSourceAccess(source: source, caller: caller)
+    let decodedID = try decodeItemID(
+      id,
+      expectedSource: source,
+      caller: caller,
+      policyVersion: policy.policyVersion
+    )
+
+    let record: NormalizedSourceRecord?
+    switch source {
+    case .messages:
+      record = try await messages.readEligibleMessage(matching: decodedID.keyMatch)
+    case .photos:
+      record = try await photos.readPhoto(matching: decodedID.keyMatch)
+    case .notes:
+      record = try await notes.readNote(matching: decodedID.keyMatch)
+    case .voiceMemos:
+      record = try await voiceMemos.readVoiceMemo(matching: decodedID.keyMatch)
+    case .contacts:
+      record = try await contacts.readContact(matching: decodedID.keyMatch)
+    }
+
+    guard let record else {
+      throw MCPErrorPayload.itemUnavailable()
+    }
+
+    let detail = record.toItemDetail(
+      id: id,
+      previewPermitted: policy.isPhotoPreviewAllowed(for: caller)
+    )
+    let encodedSize = (try? JSONEncoder().encode(MCPItemReadResponse(item: detail)).count) ?? 0
+    if encodedSize > Self.maxSerializedReadBytes {
+      throw MCPErrorPayload.resultTooLarge()
+    }
+
+    try await reverifyAccess(source: source, caller: caller, expectedVersion: policy.policyVersion, requirePreview: false)
+    return detail
+  }
+
+  public func previewPhoto(
+    id: String,
+    caller: MCPCallerKind
+  ) async throws -> MCPPhotoPreview {
+    let policy = try await enforcePreviewAccess(caller: caller)
+    let decodedID = try decodeItemID(
+      id,
+      expectedSource: .photos,
+      caller: caller,
+      policyVersion: policy.policyVersion
+    )
+
+    let rawImageData = try await photos.loadLocalStillImageData(matching: decodedID.keyMatch)
+    let sanitized = try PhotoPreviewSanitizer.sanitizeStillImage(data: rawImageData)
+
+    try await reverifyAccess(source: .photos, caller: caller, expectedVersion: policy.policyVersion, requirePreview: true)
+
+    return MCPPhotoPreview(
+      id: id,
+      mimeType: "image/jpeg",
+      width: sanitized.width,
+      height: sanitized.height,
+      bytes: sanitized.data.count,
+      base64Data: sanitized.data.base64EncodedString()
+    )
+  }
+}
+
+extension LiveReadModelService {
+  // MARK: - Internal Helpers
+
+  private func enforceSourceAccess(source: MCPSource, caller: MCPCallerKind) async throws -> MCPPolicySnapshot {
+    let policy = policyStore.snapshot()
+    guard policy.isAllowed(source: source, for: caller) else {
+      throw MCPErrorPayload.sourceDenied()
+    }
+    guard await tccChecker.status(for: source) == .authorized else {
+      throw MCPErrorPayload.tccRequired()
+    }
+    return policy
+  }
+
+  private func enforcePreviewAccess(caller: MCPCallerKind) async throws -> MCPPolicySnapshot {
+    let policy = try await enforceSourceAccess(source: .photos, caller: caller)
+    guard policy.isPhotoPreviewAllowed(for: caller) else {
+      throw MCPErrorPayload.previewBlocked()
+    }
+    return policy
+  }
+
+  private func reverifyAccess(
+    source: MCPSource,
+    caller: MCPCallerKind,
+    expectedVersion: Int,
+    requirePreview: Bool
+  ) async throws {
+    let latest = policyStore.snapshot()
+    guard latest.policyVersion == expectedVersion,
+      latest.isAllowed(source: source, for: caller)
+    else {
+      throw MCPErrorPayload.consentChanged()
+    }
+    if requirePreview && !latest.isPhotoPreviewAllowed(for: caller) {
+      throw MCPErrorPayload.consentChanged()
+    }
+    guard await tccChecker.status(for: source) == .authorized else {
+      throw MCPErrorPayload.tccRequired()
+    }
+  }
+
+  private func decodeCursorIfPresent(
+    _ cursor: String?,
+    source: MCPSource,
+    query: String?,
+    caller: MCPCallerKind,
+    policyVersion: Int
+  ) throws -> MCPCursorPayload? {
+    guard let cursor else { return nil }
+    do {
+      return try tokenCodec.decodeCursor(
+        cursor,
+        expectedSource: source,
+        expectedQuery: query,
+        expectedCaller: caller,
+        expectedPolicyVersion: policyVersion
+      )
+    } catch MCPTokenError.policyVersionMismatch {
+      throw MCPErrorPayload.consentChanged()
+    } catch {
+      throw MCPErrorPayload.cursorInvalid()
+    }
+  }
+
+  private func decodeItemID(
+    _ id: String,
+    expectedSource: MCPSource,
+    caller: MCPCallerKind,
+    policyVersion: Int
+  ) throws -> MCPDecodedItemID {
+    do {
+      return try tokenCodec.decodeItemID(
+        id,
+        expectedSource: expectedSource,
+        expectedCaller: caller,
+        expectedPolicyVersion: policyVersion
+      )
+    } catch MCPTokenError.policyVersionMismatch {
+      throw MCPErrorPayload.consentChanged()
+    } catch {
+      throw MCPErrorPayload.itemUnavailable()
+    }
+  }
+
+  private func fetchRecords(
+    source: MCPSource,
+    query: String?,
+    limitHint: Int
+  ) async throws -> [NormalizedSourceRecord] {
+    switch source {
+    case .messages:
+      if let query {
+        return try await messages.searchEligibleMessages(query: query, limitHint: limitHint)
+      }
+      return try await messages.listEligibleMessages(limitHint: limitHint)
+    case .photos:
+      return try await photos.listPhotos()
+    case .notes:
+      return try await notes.listNotes()
+    case .voiceMemos:
+      return try await voiceMemos.listVoiceMemos()
+    case .contacts:
+      return try await contacts.listContacts()
+    }
+  }
+
+  private func buildPage(
+    from records: [NormalizedSourceRecord],
+    source: MCPSource,
+    query: String?,
+    limit: Int,
+    snapshotTime: Date,
+    snapshotMicros: Int64,
+    cursor: MCPCursorPayload?,
+    caller: MCPCallerKind,
+    policy: MCPPolicySnapshot
+  ) throws -> MCPItemsPage {
+    let previewPermitted = policy.isPhotoPreviewAllowed(for: caller)
+    let sorted = records
+      .filter { $0.timestampMicros.map { $0 <= snapshotMicros } ?? true }
+      .sorted(by: NormalizedSourceRecord.newestFirstOrder)
+
+    let remaining: [NormalizedSourceRecord]
+    if let cursor {
+      remaining = sorted.filter { record in
+        isAfterCursor(record: record, cursor: cursor)
+      }
+    } else {
+      remaining = sorted
+    }
+
+    let encoder = JSONEncoder()
+    var pageItems: [MCPSummaryItem] = []
+    var pageRecords: [NormalizedSourceRecord] = []
+    var runningBytes = 32  // envelope overhead
+
+    for record in remaining.prefix(limit) {
+      let scopedID = try tokenCodec.encodeItemID(
+        source: source,
+        rawRecordKey: record.rawRecordKey,
+        caller: caller,
+        policyVersion: policy.policyVersion
+      )
+      let summary = record.toSummaryItem(id: scopedID, previewPermitted: previewPermitted)
+      let itemBytes = (try? encoder.encode(summary).count) ?? 512
+      if !pageItems.isEmpty && runningBytes + itemBytes > Self.maxSerializedPageBytes {
+        break
+      }
+      if pageItems.isEmpty && itemBytes > Self.maxSerializedReadBytes {
+        throw MCPErrorPayload.resultTooLarge()
+      }
+      runningBytes += itemBytes + 2
+      pageItems.append(summary)
+      pageRecords.append(record)
+    }
+
+    let hasMore = remaining.count > pageItems.count
+    let nextCursor: String?
+    if hasMore, let lastRecord = pageRecords.last {
+      nextCursor = try tokenCodec.encodeCursor(
+        source: source,
+        query: query,
+        snapshotTime: snapshotTime,
+        caller: caller,
+        policyVersion: policy.policyVersion,
+        lastTimestampMicros: lastRecord.timestampMicros,
+        lastKey: lastRecord.rawRecordKey
+      )
+    } else {
+      nextCursor = nil
+    }
+
+    return MCPItemsPage(items: pageItems, nextCursor: nextCursor)
+  }
+
+  private func isAfterCursor(record: NormalizedSourceRecord, cursor: MCPCursorPayload) -> Bool {
+    switch (record.timestampMicros, cursor.lastTimestampMicros) {
+    case (.some(let rts), .some(let cts)):
+      if rts != cts { return rts < cts }
+      return cursor.lastKeyHash.lexicographicallyPrecedes(record.stableKeyHash)
+    case (.none, .some):
+      return true
+    case (.some, .none):
+      return false
+    case (.none, .none):
+      return cursor.lastKeyHash.lexicographicallyPrecedes(record.stableKeyHash)
+    }
+  }
+}

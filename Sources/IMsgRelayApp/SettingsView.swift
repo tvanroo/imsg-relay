@@ -11,6 +11,8 @@ enum SidebarSection: String, CaseIterable, Identifiable {
   case photosArchive = "Photos -> Archive"
   case destinations = "Destinations"
   case additionalSources = "Additional Sources"
+  case localMCP = "Local MCP"
+  case cloudBridge = "Cloud Bridge"
   case activityReports = "Activity & Reports"
   case readme = "README & Guide"
 
@@ -23,6 +25,8 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     case .photosArchive: return "photo.on.rectangle.angled"
     case .destinations: return "externaldrive.connected.to.line.below"
     case .additionalSources: return "tray.full"
+    case .localMCP: return "server.rack"
+    case .cloudBridge: return "lock.icloud"
     case .activityReports: return "doc.text.magnifyingglass"
     case .readme: return "book.pages"
     }
@@ -31,6 +35,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
 
 struct SettingsView: View {
   @ObservedObject var vm: RelayViewModel
+  @ObservedObject var mcpVM: RelayMCPViewModel
   @State private var selection: SidebarSection? = .overview
 
   var body: some View {
@@ -53,6 +58,10 @@ struct SettingsView: View {
           DestinationsManagerView(vm: vm)
         case .additionalSources:
           AdditionalSourcesView(vm: vm)
+        case .localMCP:
+          LocalMCPView(vm: vm, mcpVM: mcpVM)
+        case .cloudBridge:
+          CloudBridgeView(vm: vm, mcpVM: mcpVM)
         case .activityReports:
           ActivityAndReportsView(vm: vm)
         case .readme:
@@ -62,6 +71,12 @@ struct SettingsView: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     .frame(minWidth: 920, minHeight: 640)
+    .sheet(isPresented: $mcpVM.shouldShowOnboarding) {
+      OnboardingWizardView(vm: vm, mcpVM: mcpVM)
+    }
+    .sheet(item: $mcpVM.pendingDeepLinkActivation) { pending in
+      CloudDeepLinkConfirmSheet(pending: pending, mcpVM: mcpVM)
+    }
     .overlay(alignment: .bottom) {
       if let err = vm.lastError {
         HStack(spacing: 10) {

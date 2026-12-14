@@ -44,3 +44,6 @@ dist/
 # Node.js / pnpm
 pnpm-lock.yaml
 .DS_Store
+
+# Local private assets / handoff briefs (never commit to public repo)
+.local/

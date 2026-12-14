@@ -1,0 +1,338 @@
+import CryptoKit
+import Foundation
+import RelayCore
+import RelayReadModel
+
+// MARK: - Deep Link Parsing
+
+public enum CloudDeepLinkError: Error, Equatable, Sendable, LocalizedError {
+  case invalidScheme
+  case invalidHost
+  case unexpectedPath
+  case unexpectedAuthorityComponent
+  case fragmentNotAllowed
+  case invalidQueryParameters
+  case emptyCode
+  case codeTooLong(Int)
+  case illegalCharacters
+  case durableCodeNotAllowed
+
+  public var errorDescription: String? {
+    switch self {
+    case .invalidScheme:
+      return "Activation URL must use the 'mac-relay' scheme."
+    case .invalidHost:
+      return "Activation URL host must be 'activate'."
+    case .unexpectedPath:
+      return "Activation URL must not include a path."
+    case .unexpectedAuthorityComponent:
+      return "Activation URL must not include userinfo or port."
+    case .fragmentNotAllowed:
+      return "Activation URL must not contain a fragment."
+    case .invalidQueryParameters:
+      return "Activation URL must contain exactly one 'code' query parameter."
+    case .emptyCode:
+      return "Activation code must not be empty."
+    case .codeTooLong(let length):
+      return "Activation code length \(length) exceeds 256 characters."
+    case .illegalCharacters:
+      return "Activation code contains whitespace or control characters."
+    case .durableCodeNotAllowed:
+      return "Durable MRLY license codes are forbidden in activation URLs."
+    }
+  }
+}
+
+public enum CloudDeepLinkParser {
+  public static let expectedScheme = "mac-relay"
+  public static let expectedHost = "activate"
+  public static let maxCodeLength = 256
+
+  public static func parse(_ url: URL) -> Result<String, CloudDeepLinkError> {
+    if url.absoluteString.contains("#") {
+      return .failure(.fragmentNotAllowed)
+    }
+    guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+      return .failure(.invalidScheme)
+    }
+    guard components.scheme?.lowercased() == expectedScheme else {
+      return .failure(.invalidScheme)
+    }
+    guard components.user == nil, components.password == nil, components.port == nil else {
+      return .failure(.unexpectedAuthorityComponent)
+    }
+    guard components.host?.lowercased() == expectedHost else {
+      return .failure(.invalidHost)
+    }
+    guard components.path.isEmpty else {
+      return .failure(.unexpectedPath)
+    }
+    guard components.fragment == nil else {
+      return .failure(.fragmentNotAllowed)
+    }
+    guard let items = components.queryItems,
+      items.count == 1,
+      items[0].name == "code",
+      let code = items[0].value
+    else {
+      return .failure(.invalidQueryParameters)
+    }
+    guard !code.isEmpty else {
+      return .failure(.emptyCode)
+    }
+    guard code.count <= maxCodeLength else {
+      return .failure(.codeTooLong(code.count))
+    }
+    let hasControlOrSpace = code.unicodeScalars.contains { scalar in
+      CharacterSet.whitespacesAndNewlines.contains(scalar)
+        || CharacterSet.controlCharacters.contains(scalar)
+    }
+    guard !hasControlOrSpace else {
+      return .failure(.illegalCharacters)
+    }
+    if code.uppercased().hasPrefix(CrockfordLicenseCode.prefix) {
+      return .failure(.durableCodeNotAllowed)
+    }
+    return .success(code)
+  }
+}
+
+// MARK: - Cloud Bridge Models
+
+public struct CloudActivationChallenge: Equatable, Sendable {
+  public let challengeId: String
+  public let matchCode: String
+  public let expiresAt: Date
+
+  public init(challengeId: String, matchCode: String, expiresAt: Date) {
+    self.challengeId = challengeId
+    self.matchCode = matchCode
+    self.expiresAt = expiresAt
+  }
+}
+
+public struct CloudSlotSummary: Equatable, Sendable {
+  public let deviceId: String
+  public let slot: Int
+  public let lastSeen: Date?
+  public let remoteSources: Set<MCPSource>
+  public let isCurrentDevice: Bool
+
+  public init(
+    deviceId: String,
+    slot: Int,
+    lastSeen: Date?,
+    remoteSources: Set<MCPSource>,
+    isCurrentDevice: Bool
+  ) {
+    self.deviceId = deviceId
+    self.slot = slot
+    self.lastSeen = lastSeen
+    self.remoteSources = remoteSources
+    self.isCurrentDevice = isCurrentDevice
+  }
+}
+
+public struct CloudAuthorizedGrant: Equatable, Sendable {
+  public let grantId: String
+  public let clientId: String
+  public let clientName: String
+  public let deviceId: String
+  public let sources: Set<MCPSource>
+  public let allowsPhotoPreview: Bool
+  public let expiresAt: Date
+
+  public init(
+    grantId: String,
+    clientId: String,
+    clientName: String,
+    deviceId: String,
+    sources: Set<MCPSource>,
+    allowsPhotoPreview: Bool,
+    expiresAt: Date
+  ) {
+    self.grantId = grantId
+    self.clientId = clientId
+    self.clientName = clientName
+    self.deviceId = deviceId
+    self.sources = sources
+    self.allowsPhotoPreview = allowsPhotoPreview
+    self.expiresAt = expiresAt
+  }
+}
+
+public struct CloudRemoteStatus: Equatable, Sendable {
+  public let licenseId: String
+  public let plan: CloudPlan
+  public let state: CloudEntitlementState
+  public let periodEnd: Date
+  public let graceEnd: Date?
+  public let serverEpoch: Int
+  public let entitlementJWT: String?
+  public let devices: [CloudSlotSummary]
+  public let grants: [CloudAuthorizedGrant]
+
+  public init(
+    licenseId: String,
+    plan: CloudPlan,
+    state: CloudEntitlementState,
+    periodEnd: Date,
+    graceEnd: Date?,
+    serverEpoch: Int,
+    entitlementJWT: String?,
+    devices: [CloudSlotSummary],
+    grants: [CloudAuthorizedGrant]
+  ) {
+    self.licenseId = licenseId
+    self.plan = plan
+    self.state = state
+    self.periodEnd = periodEnd
+    self.graceEnd = graceEnd
+    self.serverEpoch = serverEpoch
+    self.entitlementJWT = entitlementJWT
+    self.devices = devices
+    self.grants = grants
+  }
+}
+
+public struct CloudPairingRequest: Equatable, Sendable {
+  public let requestId: String
+  public let pairCode: String
+  public let clientId: String
+  public let origin: String
+  public let requestedSources: Set<MCPSource>
+  public let requestsPhotoPreview: Bool
+  public let expiresAt: Date
+
+  public init(
+    requestId: String,
+    pairCode: String,
+    clientId: String,
+    origin: String,
+    requestedSources: Set<MCPSource>,
+    requestsPhotoPreview: Bool,
+    expiresAt: Date
+  ) {
+    self.requestId = requestId
+    self.pairCode = pairCode
+    self.clientId = clientId
+    self.origin = origin
+    self.requestedSources = requestedSources
+    self.requestsPhotoPreview = requestsPhotoPreview
+    self.expiresAt = expiresAt
+  }
+}
+
+public struct CloudActivationResult: Equatable, Sendable {
+  public let licenseId: String
+  public let deviceId: String
+  public let slot: Int
+  public let maskedCode: String
+  public let status: CloudRemoteStatus
+
+  public init(
+    licenseId: String,
+    deviceId: String,
+    slot: Int,
+    maskedCode: String,
+    status: CloudRemoteStatus
+  ) {
+    self.licenseId = licenseId
+    self.deviceId = deviceId
+    self.slot = slot
+    self.maskedCode = maskedCode
+    self.status = status
+  }
+}
+
+public enum CloudBridgeError: Error, Equatable, Sendable, LocalizedError {
+  case invalidCredentials
+  case invalidTicket
+  case challengeNotFound
+  case challengeExpired
+  case matchCodeMismatch
+  case deviceNotBound
+  case invalidSlot(Int)
+  case slotOccupied(Int)
+  case seatLimitReached
+  case pairingNotFound
+  case pairingExpired
+  case grantNotFound
+  case invalidPolicy(String)
+  case stalePolicyVersion(expectedGreaterThan: Int, got: Int)
+  case licenseNotActive(CloudEntitlementState)
+
+  public var errorDescription: String? {
+    switch self {
+    case .invalidCredentials:
+      return "License credentials are invalid."
+    case .invalidTicket:
+      return "Activation ticket is invalid or already consumed."
+    case .challengeNotFound:
+      return "Activation challenge does not exist."
+    case .challengeExpired:
+      return "Activation challenge has expired."
+    case .matchCodeMismatch:
+      return "Six-digit confirmation match code did not match."
+    case .deviceNotBound:
+      return "This Mac is not bound to an active license slot."
+    case .invalidSlot(let slot):
+      return "Slot must be 1...3 (got \(slot))."
+    case .slotOccupied(let slot):
+      return "Slot \(slot) is already occupied by another Mac."
+    case .seatLimitReached:
+      return "All 3 device slots are occupied; unbind an existing Mac first."
+    case .pairingNotFound:
+      return "Pairing request not found."
+    case .pairingExpired:
+      return "Pairing request has expired."
+    case .grantNotFound:
+      return "Authorized OAuth grant not found."
+    case .invalidPolicy(let reason):
+      return "Remote policy validation failed: \(reason)"
+    case .stalePolicyVersion(let expected, let got):
+      return "Policy version \(got) must be strictly greater than \(expected)."
+    case .licenseNotActive(let state):
+      return "Cloud entitlement state '\(state.rawValue)' does not permit this operation."
+    }
+  }
+}
+
+// MARK: - Protocol
+
+public protocol CloudBridgeClientProtocol: Sendable {
+  func activate(
+    licenseCode: CrockfordLicenseCode,
+    slot: Int?,
+    deviceId: String,
+    publicKey: Curve25519.Signing.PublicKey
+  ) async throws -> CloudActivationResult
+
+  func activate(
+    ticket: String,
+    slot: Int?,
+    deviceId: String,
+    publicKey: Curve25519.Signing.PublicKey
+  ) async throws -> CloudActivationResult
+
+  func requestActivationChallenge(
+    ticket: String,
+    deviceId: String,
+    publicKey: Curve25519.Signing.PublicKey
+  ) async throws -> CloudActivationChallenge
+
+  func confirmActivationChallenge(
+    challengeId: String,
+    matchCode: String,
+    slot: Int?
+  ) async throws -> CloudActivationResult
+
+  func fetchStatus(deviceId: String) async throws -> CloudRemoteStatus
+  func listSlots(deviceId: String) async throws -> [CloudSlotSummary]
+  func unbindSlot(deviceId: String, targetDeviceId: String) async throws
+  func issuePairingCode(deviceId: String) async throws -> CloudPairingRequest
+  func confirmPairing(deviceId: String, requestId: String, approved: Bool) async throws
+  func listGrants(deviceId: String) async throws -> [CloudAuthorizedGrant]
+  func revokeGrant(deviceId: String, grantId: String) async throws
+  func syncRemotePolicy(deviceId: String, policy: MCPPolicySnapshot) async throws -> Int
+}

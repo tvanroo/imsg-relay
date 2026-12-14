@@ -17,6 +17,7 @@ struct CommandRouter {
       HistoryCommand.spec,
       WatchCommand.spec,
       RelayCommand.spec,
+      MCPCommand.spec,
       SendCommand.spec,
       ReactCommand.spec,
       ReadCommand.spec,

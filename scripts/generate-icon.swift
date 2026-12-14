@@ -35,30 +35,30 @@ func renderIcon(size: Int) -> Data {
   NSGraphicsContext.saveGraphicsState()
   NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
 
-  // Rounded macOS squircle background
+  // Dark-slate metallic squircle background (Mac Relay Cloud brand palette)
   let inset = s * 0.08
   let rect = NSRect(x: inset, y: inset, width: s - inset * 2, height: s - inset * 2)
   let path = NSBezierPath(roundedRect: rect, xRadius: s * 0.21, yRadius: s * 0.21)
   let gradient = NSGradient(
-    starting: NSColor(calibratedRed: 0.16, green: 0.78, blue: 0.42, alpha: 1.0),
-    ending: NSColor(calibratedRed: 0.08, green: 0.52, blue: 0.85, alpha: 1.0)
+    starting: NSColor(calibratedRed: 0.14, green: 0.18, blue: 0.24, alpha: 1.0),
+    ending: NSColor(calibratedRed: 0.06, green: 0.08, blue: 0.12, alpha: 1.0)
   )!
   gradient.draw(in: path, angle: -45)
 
-  // Subtle top highlight
-  NSColor.white.withAlphaComponent(0.16).setStroke()
+  // Subtle rim highlight
+  NSColor(calibratedRed: 0.35, green: 0.65, blue: 0.96, alpha: 0.32).setStroke()
   path.lineWidth = max(1, s * 0.015)
   path.stroke()
 
-  // Crisp SF Symbol glyph (bubble + mail relay feel)
+  // Silver-cyan cloud & lock relay glyph
   let symbolConfig = NSImage.SymbolConfiguration(pointSize: s * 0.44, weight: .semibold)
   if let symbol = NSImage(
-    systemSymbolName: "bubble.left.and.text.bubble.right.fill",
+    systemSymbolName: "lock.icloud.fill",
     accessibilityDescription: nil
   )?.withSymbolConfiguration(symbolConfig) {
     let tinted = NSImage(size: symbol.size)
     tinted.lockFocus()
-    NSColor.white.set()
+    NSColor(calibratedRed: 0.88, green: 0.94, blue: 1.0, alpha: 1.0).set()
     let symRect = NSRect(origin: .zero, size: symbol.size)
     symbol.draw(in: symRect)
     symRect.fill(using: .sourceAtop)

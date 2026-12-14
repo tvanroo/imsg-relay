@@ -32,6 +32,18 @@ public enum RelayCorePaths {
     appSupportDirectory.appendingPathComponent("sources-state.sqlite")
   }
 
+  public static var mcpPolicyFile: URL {
+    appSupportDirectory.appendingPathComponent("mcp-policy.json")
+  }
+
+  public static var cloudStateFile: URL {
+    appSupportDirectory.appendingPathComponent("cloud-state.json")
+  }
+
+  public static var onboardingCompletedMarker: URL {
+    appSupportDirectory.appendingPathComponent("onboarding-complete")
+  }
+
   public static var logsDirectory: URL {
     FileManager.default.homeDirectoryForCurrentUser
       .appendingPathComponent("Library", isDirectory: true)
@@ -65,6 +77,7 @@ public enum RelayCorePaths {
   public static let appBundleIdentifier = "com.mac-relay.app"
   public static let launchAgentLabel = "com.mac-relay.agent"
   public static let destinationsKeychainService = "com.mac-relay.destinations"
+  public static let cloudKeychainService = "com.mac-relay.cloud"
 
   // MARK: - Legacy iMsg Relay Locations (Preserved Non-Destructively)
 

@@ -1,0 +1,356 @@
+import CryptoKit
+import Foundation
+import IMsgRelayCore
+import PhotosRelayCore
+import RelayCore
+import RelayMCP
+import RelayReadModel
+import SwiftUI
+
+#if os(macOS)
+  import AppKit
+#endif
+
+struct PendingDeepLinkActivation: Identifiable, Equatable, Sendable {
+  let ticket: String
+  let url: URL
+
+  var id: String { "\(url.absoluteString)|\(ticket)" }
+
+  var maskedTicketPreview: String {
+    guard ticket.count > 8 else { return String(repeating: "•", count: max(4, ticket.count)) }
+    let head = ticket.prefix(4)
+    let tail = ticket.suffix(4)
+    return "\(head)••••\(tail)"
+  }
+}
+
+extension MCPSource {
+  var displayName: String {
+    switch self {
+    case .messages: return "Messages"
+    case .photos: return "Photos"
+    case .notes: return "Notes"
+    case .voiceMemos: return "Voice Memos"
+    case .contacts: return "Contacts"
+    }
+  }
+
+  var descriptionText: String {
+    switch self {
+    case .messages: return "Read-only iMessage & SMS text history from chat.db"
+    case .photos: return "Still photo metadata and optional EXIF-stripped JPEG previews"
+    case .notes: return "Apple Notes text & folder metadata from NoteStore.sqlite"
+    case .voiceMemos: return "Voice Memos metadata and available transcripts"
+    case .contacts: return "Apple Contacts names, handles, and email addresses"
+    }
+  }
+
+  var systemImage: String {
+    switch self {
+    case .messages: return "bubble.left.and.bubble.right"
+    case .photos: return "photo.on.rectangle"
+    case .notes: return "note.text"
+    case .voiceMemos: return "waveform"
+    case .contacts: return "person.crop.circle"
+    }
+  }
+
+  var tintColor: Color {
+    switch self {
+    case .messages: return .blue
+    case .photos: return .pink
+    case .notes: return .orange
+    case .voiceMemos: return .red
+    case .contacts: return .green
+    }
+  }
+
+  var permissionRequirementLabel: String {
+    switch self {
+    case .messages, .notes, .voiceMemos:
+      return "Full Disk Access"
+    case .photos:
+      return "Photos Access"
+    case .contacts:
+      return "Contacts Access"
+    }
+  }
+}
+
+extension TCCAuthorizationStatus {
+  var displayName: String {
+    switch self {
+    case .authorized: return "Authorized"
+    case .denied: return "Denied"
+    case .notDetermined: return "Not Determined"
+    case .restricted: return "Restricted"
+    }
+  }
+
+  var tintColor: Color {
+    switch self {
+    case .authorized: return .green
+    case .denied, .restricted: return .red
+    case .notDetermined: return .orange
+    }
+  }
+}
+
+@MainActor
+final class RelayMCPViewModel: ObservableObject {
+  static let pricingURL = URL(string: "https://mac-relay.com/pricing")!
+  static let manageURL = URL(string: "https://mac-relay.com/manage")!
+  static let previewDemoLicenseCode = "MRLY-TEST-2026-DEM0-0001"
+  static let previewDemoTicket = "demo-ticket"
+
+  // MARK: - Policy & Permissions
+  @Published var policy: MCPPolicySnapshot
+  @Published var tccStatuses: [MCPSource: TCCAuthorizationStatus] = [:]
+  @Published var fullDiskAccessGranted: Bool = false
+  @Published var contactsAuthorized: Bool = false
+  @Published var photosAuthorization: PhotosAuthorizationState = .notDetermined
+  @Published var mcpErrorMessage: String? = nil
+
+  // MARK: - Local Harnesses
+  @Published var harnessDetections: [HarnessDetectionResult] = []
+  @Published var receiptsByHarness: [HarnessID: HarnessInstallReceipt] = [:]
+  @Published var activePlan: HarnessInstallPlan? = nil
+  @Published var activePlanReplaceConflicting: Bool = false
+  @Published var harnessBusyID: HarnessID? = nil
+  @Published var harnessMessages: [HarnessID: String] = [:]
+  @Published var serverProbeResult: HarnessMCPProbeResult? = nil
+  @Published var isProbingServer: Bool = false
+  @Published var isRefreshingHarnesses: Bool = false
+
+  // MARK: - Cloud Bridge & Keep Awake
+  @Published var cloudState: CloudStateSnapshot
+  @Published var remoteStatus: CloudRemoteStatus? = nil
+  @Published var verifiedEntitlement: VerifiedEntitlement? = nil
+  @Published var slots: [CloudSlotSummary] = []
+  @Published var grants: [CloudAuthorizedGrant] = []
+  @Published var activePairingRequest: CloudPairingRequest? = nil
+  @Published var pairingSecondsRemaining: Int = 0
+  @Published var licenseCodeInput: String = ""
+  @Published var selectedActivationSlot: Int? = nil
+  @Published var isCloudBusy: Bool = false
+  @Published var isTunnelConnected: Bool = false
+  @Published var cloudStatusMessage: String? = nil
+  @Published var cloudErrorMessage: String? = nil
+  @Published var keepAwakeState: KeepAwakeState
+
+  // MARK: - Deep Link & Onboarding
+  @Published var pendingDeepLinkTicket: String? = nil
+  @Published var pendingDeepLinkURL: URL? = nil
+  @Published var pendingDeepLinkActivation: PendingDeepLinkActivation? = nil
+  @Published var shouldShowOnboarding: Bool
+
+  // MARK: - Services
+  let policyStore: MCPPolicyStore
+  let harnessService: HarnessInstallerService
+  let receiptStore: HarnessReceiptStore
+  let identityStore: DeviceIdentityStore
+  let keepAwakeController: KeepAwakeController
+  let cloudClient: any CloudBridgeClientProtocol
+  let tccChecker: any TCCAuthorizationChecking
+  let entitlementVerifier: EntitlementVerifier
+  let isUsingMockCloudClient: Bool
+
+  var pairingCountdownTask: Task<Void, Never>? = nil
+  nonisolated(unsafe) private var observerTokens: [NSObjectProtocol] = []
+
+  init(
+    policyStore: MCPPolicyStore = MCPPolicyStore(),
+    harnessService: HarnessInstallerService = HarnessInstallerService(),
+    receiptStore: HarnessReceiptStore = HarnessReceiptStore(),
+    identityStore: DeviceIdentityStore = DeviceIdentityStore(),
+    keepAwakeController: KeepAwakeController? = nil,
+    cloudClient: (any CloudBridgeClientProtocol)? = nil,
+    tccChecker: any TCCAuthorizationChecking = LiveTCCAuthorizationChecker(),
+    entitlementVerifier: EntitlementVerifier? = nil
+  ) {
+    self.policyStore = policyStore
+    self.harnessService = harnessService
+    self.receiptStore = receiptStore
+    self.identityStore = identityStore
+    self.tccChecker = tccChecker
+
+    if let cloudClient {
+      self.cloudClient = cloudClient
+      self.isUsingMockCloudClient = cloudClient is MockCloudBridgeClient
+      self.entitlementVerifier = entitlementVerifier ?? EntitlementVerifier(pinnedKeysByKID: [:])
+    } else {
+      let demoCode = try? CrockfordLicenseCode(parsing: Self.previewDemoLicenseCode)
+      let mock = MockCloudBridgeClient(
+        validCodes: demoCode.map { [$0] } ?? [],
+        validTickets: [Self.previewDemoTicket, "preview-ticket"]
+      )
+      self.cloudClient = mock
+      self.isUsingMockCloudClient = true
+      self.entitlementVerifier =
+        entitlementVerifier
+        ?? EntitlementVerifier(
+          pinnedKeysByKID: ["mock-k1": mock.issuerPublicKey],
+          expectedIssuer: "https://api.mac-relay.com"
+        )
+    }
+
+    let snapshot = identityStore.snapshot()
+    let awake = keepAwakeController ?? KeepAwakeController(optedIn: snapshot.keepAwakeOnAC)
+    self.keepAwakeController = awake
+    self.keepAwakeState = awake.state
+    self.policy = policyStore.snapshot()
+    self.cloudState = snapshot
+    self.shouldShowOnboarding = OnboardingEligibility.shouldShowOnboarding()
+
+    setupObservers()
+  }
+
+  deinit {
+    let wsCenter = NSWorkspace.shared.notificationCenter
+    for token in observerTokens {
+      wsCenter.removeObserver(token)
+      NotificationCenter.default.removeObserver(token)
+    }
+  }
+
+  func refreshAll(from relayVM: RelayViewModel? = nil) async {
+    policy = policyStore.reload()
+    await refreshTCCStatuses(from: relayVM)
+    await refreshHarnesses()
+    await refreshCloudStatus()
+    refreshKeepAwakeConditions()
+  }
+
+  func refreshTCCStatuses(from relayVM: RelayViewModel? = nil) async {
+    var updated: [MCPSource: TCCAuthorizationStatus] = [:]
+    for source in MCPSource.allCases {
+      updated[source] = await tccChecker.status(for: source)
+    }
+    tccStatuses = updated
+    if let relayVM {
+      syncPermissions(from: relayVM)
+    } else {
+      fullDiskAccessGranted = updated[.messages] == .authorized
+      contactsAuthorized = updated[.contacts] == .authorized
+    }
+    refreshKeepAwakeConditions()
+  }
+
+  func syncPermissions(from relayVM: RelayViewModel) {
+    fullDiskAccessGranted = relayVM.fullDiskAccessGranted
+    contactsAuthorized = relayVM.contactsAuthorized
+    photosAuthorization = relayVM.photosAuthorization
+    if relayVM.fullDiskAccessGranted {
+      tccStatuses[.messages] = .authorized
+    }
+    if relayVM.contactsAuthorized {
+      tccStatuses[.contacts] = .authorized
+    }
+    if relayVM.photosAuthorization.canReadAssets {
+      tccStatuses[.photos] = .authorized
+    }
+    refreshKeepAwakeConditions()
+  }
+
+  func setLocalSource(_ source: MCPSource, enabled: Bool) {
+    do {
+      let updated = try policyStore.setLocalEnabled(source, enabled: enabled)
+      policy = updated
+      mcpErrorMessage = nil
+      refreshKeepAwakeConditions()
+      Task {
+        await syncRemotePolicyIfBound()
+      }
+    } catch {
+      mcpErrorMessage = error.localizedDescription
+    }
+  }
+
+  func setRemoteSource(_ source: MCPSource, enabled: Bool) {
+    guard !enabled || policy.local.contains(source) else {
+      cloudErrorMessage =
+        "Approve \(source.displayName) locally in Local MCP before enabling it in Cloud Bridge."
+      return
+    }
+    do {
+      let updated = try policyStore.setRemoteEnabled(source, enabled: enabled)
+      policy = updated
+      cloudErrorMessage = nil
+      refreshKeepAwakeConditions()
+      Task {
+        await syncRemotePolicyIfBound()
+      }
+    } catch {
+      cloudErrorMessage = error.localizedDescription
+    }
+  }
+
+  func setPhotoPreviewAllowed(_ allowed: Bool) {
+    if allowed && !(policy.local.contains(.photos) && policy.remote.contains(.photos)) {
+      cloudErrorMessage =
+        "Photo preview requires Photos to be approved both locally and in Cloud Bridge."
+      return
+    }
+    do {
+      let updated = try policyStore.setPhotoPreviewAllowed(allowed)
+      policy = updated
+      cloudErrorMessage = nil
+      Task {
+        await syncRemotePolicyIfBound()
+      }
+    } catch {
+      cloudErrorMessage = error.localizedDescription
+    }
+  }
+
+  func completeOnboarding() {
+    try? OnboardingEligibility.markCompleted()
+    shouldShowOnboarding = false
+  }
+
+  func skipOnboarding() {
+    try? OnboardingEligibility.markCompleted()
+    shouldShowOnboarding = false
+  }
+
+  func openExternalURL(_ url: URL) {
+    #if os(macOS)
+      NSWorkspace.shared.open(url)
+    #endif
+  }
+
+  private func setupObservers() {
+    #if os(macOS)
+      let wsCenter = NSWorkspace.shared.notificationCenter
+      let sleepToken = wsCenter.addObserver(
+        forName: NSWorkspace.willSleepNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        Task { @MainActor in
+          self?.handleWillSleep()
+        }
+      }
+      let wakeToken = wsCenter.addObserver(
+        forName: NSWorkspace.didWakeNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        Task { @MainActor in
+          self?.handleDidWake()
+        }
+      }
+      let termToken = NotificationCenter.default.addObserver(
+        forName: NSApplication.willTerminateNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        Task { @MainActor in
+          self?.teardownKeepAwake()
+        }
+      }
+      observerTokens = [sleepToken, wakeToken, termToken]
+    #endif
+  }
+}
