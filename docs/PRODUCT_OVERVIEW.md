@@ -1,6 +1,6 @@
 # Mac Relay — Standard Application Summary & Technical Overview
 
-Canonical product positioning, value statements, feature matrix, and technical specifications for **Mac Relay (`v2.2.0`)**. Reuse these sections directly across websites, release notes, app listings, README files, help guides, and AI discovery manifests.
+Canonical product positioning, value statements, feature matrix, and technical specifications for **Mac Relay (`v2.3.0`)**. Reuse these sections directly across websites, release notes, app listings, README files, help guides, and AI discovery manifests.
 
 ---
 
@@ -41,7 +41,7 @@ Personal and professional context on macOS is fragmented across proprietary loca
 
 ---
 
-## 3. Capabilities & Supported Stack (`v2.2.0`)
+## 3. Capabilities & Supported Stack (`v2.3.0`)
 
 ### Supported Sources (Read-Only Local Access)
 | Source | What Is Captured | Key Highlights |
@@ -75,7 +75,7 @@ Personal and professional context on macOS is fragmented across proprietary loca
 | **Modular SwiftPM Stack** | `RelayCore` (supervisor, staging quota guard, WAL publication journal, atomic destinations, `NetFS` mount manager, pluggable discovery engine), `IMsgCore` & `IMsgRPC` (upstream `openclaw/imsg` Messages core), `IMsgRelayCore` (Messages→Gmail threading, filtering, OAuth, Contacts sync), `PhotosRelayCore` (PhotoKit + dynamic-schema read-only `Photos.sqlite` enricher, MWG-RS XMP sidecars, reconciler, two-way Immich sync), `AdditionalSourcesCore` (Voice Memos, Notes, Contacts), `IMsgRelayApp` (GUI), and `imsg` (CLI). |
 | **Concurrency & Fault Isolation** | Supervised Swift `actor` pipelines (`PipelineSupervisor`) with isolated SQLite WAL state databases (`state.sqlite`, `photos-state.sqlite`, `journal.sqlite`). A failing mount, full staging disk (`ENOSPC`), or revoked Photos permission never interrupts sibling pipelines such as `Messages → Gmail`. |
 | **Durability & Archive Layout** | Filesystem archives use `YYYY/MM/YYYY-MM-DD_<shortAssetID>/rev-NNNN_<8hex>/` with atomic `.tmp.<intentID>` upload → `fsync` → read-back SHA-256 verification → atomic `rename` → atomic `latest.json`. Deterministic `revisionFingerprint` guarantees zero duplicate revisions across re-runs. |
-| **Proactive macOS Permissions & Self-Healing** | Built-in TCC bootstrapper raises native macOS prompts for `.notDetermined` Photos & Contacts permissions, provides one-click **Reveal App / Relaunch** for Full Disk Access, and runs a 30-second + activation health monitor that automatically resumes paused pipelines once permissions or network destinations recover. |
+| **Proactive macOS Permissions, Throttle Controls & Live Overview Cards** | Built-in TCC bootstrapper raises native macOS prompts for `.notDetermined` Photos, Contacts, and Local Network permissions, provides one-click **Reveal App / Relaunch** for Full Disk Access, and surfaces one unified live progress card per configured relay on **Overview** (with Pause/Resume, Run/Stop, Edit, throughput/ETA, and configurable Rate Limits, Battery/Low Power Mode guards, and Quiet Hours scheduling). |
 | **Security & Credential Storage** | All secrets stored in macOS Keychain (`com.imsg-relay.google-oauth`, `com.mac-relay.destinations`). Zero credentials in `~/.config/mac-relay/config.json`, CLI arguments, or logs. Unauthenticated discovery probes strictly omit `x-api-key` and never silently downgrade explicit `https://` to `http://`. |
 | **CLI & Agent Interfaces** | Full bundled CLI (`/Applications/Mac Relay.app/Contents/MacOS/imsg relay ...`) supporting `run`, `backfill`, `contacts-sync`, `smoke-test`, `photos` (`pilot`, `verify`, `backfill`, `reconcile`, `restore-verify`, `two-way-sync`), `sources`, and `discover` (human + `--json` output), plus portable AI Agent Skill (`skills/imsg-relay/SKILL.md`) and `llms.txt`. |
 

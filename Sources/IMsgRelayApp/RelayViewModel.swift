@@ -11,6 +11,23 @@ import SwiftUI
   import Photos
 #endif
 
+struct RelayCardSnapshot: Identifiable {
+  let id: String
+  let title: String
+  let systemImage: String
+  let tint: Color
+  let destinationSummary: String
+  let state: PipelineState
+  let activeOperation: String?
+  let progressFraction: Double?
+  let progressSummary: String
+  let throughputSummary: String?
+  let errorMessage: String?
+  let isPaused: Bool
+  let isBusy: Bool
+  let editSection: SidebarSection
+}
+
 @MainActor
 final class RelayViewModel: ObservableObject {
   // MARK: - Legacy Messages -> Gmail State
@@ -53,12 +70,18 @@ final class RelayViewModel: ObservableObject {
   @Published var offNASStatus: OffNASBackupStatus? = nil
   @Published var isRunningPhotosTask: Bool = false
   @Published var photosTaskMessage: String = ""
+  @Published var photosProgress: PhotosProgressUpdate? = nil
+  @Published var photosPipelineState: PipelineState = .idle
+  @Published var isPhotosPaused: Bool = false
+  @Published var photosErrorMessage: String? = nil
   @Published var restoreSnapshotPathInput: String = ""
   @Published var restoreIndependentCopyPathInput: String = ""
   @Published var restoreSampleCount: Int = 5
   @Published var destinationHealthResults: [String: String] = [:]
   @Published var isRunningAdditionalSources: Bool = false
   @Published var additionalSourcesResult: String? = nil
+  @Published var additionalSourcesVerifiedCounts: [PipelineKind: Int] = [:]
+  @Published var localNetworkStatus: LocalNetworkPermissionState = .unknown
   @Published var lastHealthCheckAt: Date? = nil
   @Published var isBootstrappingPermissions: Bool = false
 
@@ -74,6 +97,7 @@ final class RelayViewModel: ObservableObject {
   private var photosPipeline: PhotosRelayPipeline?
   private var photosObserver: PhotosLiveObserver?
   private var backfillTask: Task<Void, Never>?
+  private var photosTask: Task<Void, Never>?
   private var healthMonitorTask: Task<Void, Never>?
   private var workspaceObservers: [NSObjectProtocol] = []
   private var sigtermSource: DispatchSourceSignal?
@@ -256,12 +280,27 @@ final class RelayViewModel: ObservableObject {
       try multiConfigStore.save(multiConfig)
       appendEvent(.info, "Mac Relay configuration saved")
       Task {
-        _ = await rebuildPhotosPipelineIfConfigured()
+        if isRunningPhotosTask, let activePipe = photosPipeline {
+          await activePipe.updateConfig(multiConfig.photos)
+          await activePipe.updateThrottleConfig(multiConfig.throttle)
+        } else {
+          _ = await rebuildPhotosPipelineIfConfigured()
+        }
         await refreshPhotosMetricsOnly()
         await refreshPipelineSnapshots()
       }
     } catch {
       lastError = error.localizedDescription
+    }
+  }
+
+  func updateThrottleConfig(_ newThrottle: RelayThrottleConfig) {
+    multiConfig.throttle = newThrottle
+    saveMultiConfig()
+    if let pipe = photosPipeline {
+      Task {
+        await pipe.updateThrottleConfig(newThrottle)
+      }
     }
   }
 
@@ -458,6 +497,10 @@ final class RelayViewModel: ObservableObject {
       }
     }
 
+    // Check Local Network access (without forcing prompt if already determined)
+    let lnStatus = await LocalNetworkPermissionChecker.checkAndPrompt(timeoutSeconds: 1.2)
+    localNetworkStatus = lnStatus
+
     // Proactively verify/failover primary network share mount if configured
     if let primaryCfg = selectedPrimaryDestinationConfig(), !primaryCfg.shareEndpoints.isEmpty,
       let dest = try? makeDestination(from: primaryCfg)
@@ -499,9 +542,45 @@ final class RelayViewModel: ObservableObject {
         let pState = await lib.requestAuthorizationIfNeeded()
         photosAuthorization = pState
       }
+
+      if localNetworkStatus != .granted || interactive {
+        localNetworkStatus = await LocalNetworkPermissionChecker.checkAndPrompt(
+          timeoutSeconds: interactive ? 4.0 : 1.5
+        )
+      }
     #endif
 
     await runPersistentHealthTick()
+  }
+
+  func requestLocalNetworkPermission() {
+    Task {
+      #if os(macOS)
+        NSApp.activate(ignoringOtherApps: true)
+      #endif
+      let state = await LocalNetworkPermissionChecker.checkAndPrompt(timeoutSeconds: 5.0)
+      localNetworkStatus = state
+      if state == .denied {
+        lastError =
+          "Local Network access was denied. Enable Mac Relay in System Settings -> Privacy & Security -> Local Network."
+      } else if state == .granted {
+        lastError = nil
+        appendUnifiedEvent(
+          PipelineEvent(
+            pipelineID: "permissions", level: .info,
+            summary: "Local Network (LAN) access granted"))
+      }
+    }
+  }
+
+  func openLocalNetworkSettings() {
+    #if os(macOS)
+      if let url = URL(
+        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")
+      {
+        NSWorkspace.shared.open(url)
+      }
+    #endif
   }
 
   func togglePause() {
@@ -617,15 +696,27 @@ final class RelayViewModel: ObservableObject {
         primaryDestination: primary,
         secondaryDestinations: secondaries,
         config: multiConfig.photos,
+        throttleConfig: multiConfig.throttle,
         offNASMarkerRootURL: primaryCfg.rootPath.isEmpty
           ? nil : URL(fileURLWithPath: primaryCfg.rootPath, isDirectory: true),
         onEvent: { [weak self] event in
           Task { @MainActor in
             self?.appendUnifiedEvent(event)
           }
+        },
+        onProgress: { [weak self] update in
+          Task { @MainActor in
+            self?.applyPhotosProgress(update)
+          }
         }
       )
       photosPipeline = pipe
+      await supervisor?.register(pipe)
+      if !isRunningPhotosTask {
+        let snap = await pipe.healthSnapshot()
+        photosPipelineState = snap.state
+        photosErrorMessage = snap.errorMessage
+      }
       return pipe
     } catch {
       appendUnifiedEvent(
@@ -633,6 +724,89 @@ final class RelayViewModel: ObservableObject {
           pipelineID: "photos_archive", level: .error,
           summary: "Photos pipeline setup error: \(error.localizedDescription)"))
       return nil
+    }
+  }
+
+  private func applyPhotosProgress(_ update: PhotosProgressUpdate) {
+    photosProgress = update
+    photosPipelineState = update.state
+    photosTaskMessage = update.phase
+    if update.state == .paused {
+      isPhotosPaused = true
+    } else if update.state == .syncing || update.state == .running {
+      isPhotosPaused = false
+    }
+    let existing = photosCounts
+    photosCounts = PhotosInventoryCounts(
+      totalBaseline: max(existing?.totalBaseline ?? 0, update.totalBaseline),
+      discoveredCount: 0,
+      pendingCount: update.pendingCount,
+      verifiedCount: update.verifiedCount,
+      excludedCount: existing?.excludedCount ?? 0,
+      conflictCount: existing?.conflictCount ?? 0,
+      sourceDeletedRetainedCount: existing?.sourceDeletedRetainedCount ?? 0,
+      lastVerifiedDeliveryAt: existing?.lastVerifiedDeliveryAt
+    )
+    Task {
+      await refreshPipelineSnapshots()
+    }
+  }
+
+  func pausePhotosPipeline() {
+    isPhotosPaused = true
+    photosPipelineState = .paused
+    photosTaskMessage = "Paused by user (checkpoint preserved)"
+    if let pipe = photosPipeline {
+      Task {
+        await pipe.setUserPaused(true)
+        await refreshPipelineSnapshots()
+      }
+    }
+    photosTask?.cancel()
+    photosTask = nil
+    isRunningPhotosTask = false
+  }
+
+  func resumePhotosPipeline() {
+    isPhotosPaused = false
+    multiConfig.photos.enabled = true
+    if let pipe = photosPipeline {
+      Task {
+        await pipe.setUserPaused(false)
+        await supervisor?.startPipeline(id: pipe.id)
+        await refreshPipelineSnapshots()
+      }
+    }
+    let hasPending = (photosCounts?.pendingCount ?? 0) + (photosCounts?.discoveredCount ?? 0) > 0
+    let hasCheckpoint = (try? PhotosInventoryStore().loadBackfillCheckpoint()) != nil
+    if hasCheckpoint || hasPending {
+      runPhotosBackfill()
+    } else {
+      photosPipelineState = .running
+      photosTaskMessage = "Live watching active"
+    }
+  }
+
+  func togglePhotosPause() {
+    if isPhotosPaused || photosPipelineState == .paused {
+      resumePhotosPipeline()
+    } else {
+      pausePhotosPipeline()
+    }
+  }
+
+  func cancelPhotosTask() {
+    isPhotosPaused = false
+    photosTask?.cancel()
+    photosTask = nil
+    isRunningPhotosTask = false
+    try? PhotosInventoryStore().clearBackfillCheckpoint()
+    photosProgress = nil
+    photosPipelineState = multiConfig.photos.enabled ? .running : .idle
+    photosTaskMessage = "Stopped"
+    Task {
+      await refreshPhotosMetricsOnly()
+      await refreshPipelineSnapshots()
     }
   }
 
@@ -644,13 +818,23 @@ final class RelayViewModel: ObservableObject {
       return
     }
     isRunningPhotosTask = true
+    isPhotosPaused = false
+    photosPipelineState = .syncing
+    photosErrorMessage = nil
     photosTaskMessage = "Running Pilot on album '\(album)'…"
     lastError = nil
 
-    Task {
-      defer { isRunningPhotosTask = false }
+    photosTask = Task {
+      defer {
+        isRunningPhotosTask = false
+        photosTask = nil
+      }
+      await refreshPipelineSnapshots()
       guard let pipe = await rebuildPhotosPipelineIfConfigured() else {
         lastError = "Configure and select a Primary Destination first."
+        photosErrorMessage = lastError
+        photosPipelineState = .idle
+        await refreshPipelineSnapshots()
         return
       }
       do {
@@ -660,11 +844,21 @@ final class RelayViewModel: ObservableObject {
           "Pilot done: scanned=\(report.scannedAssets), created=\(report.revisionsCreated), skipped=\(report.skippedIdentical), pending=\(report.pendingAssets), conflicts=\(report.conflictAssets)"
         lastReconciliationReport = try await pipe.generateReconciliationReport(
           writeReportFile: false)
+        let snap = await pipe.healthSnapshot()
+        photosPipelineState = snap.state
         await refreshPhotosMetricsOnly()
+        await refreshPipelineSnapshots()
+      } catch is CancellationError {
+        photosPipelineState = isPhotosPaused ? .paused : .idle
+        photosTaskMessage = isPhotosPaused ? "Pilot paused." : "Pilot stopped."
         await refreshPipelineSnapshots()
       } catch {
         lastError = error.localizedDescription
+        photosErrorMessage = error.localizedDescription
+        let snap = await pipe.healthSnapshot()
+        photosPipelineState = snap.state
         photosTaskMessage = "Pilot failed: \(error.localizedDescription)"
+        await refreshPipelineSnapshots()
       }
     }
   }
@@ -672,28 +866,55 @@ final class RelayViewModel: ObservableObject {
   func runPhotosBackfill() {
     guard !isRunningPhotosTask else { return }
     isRunningPhotosTask = true
-    photosTaskMessage = "Capturing baseline inventory & running bounded backfill…"
+    isPhotosPaused = false
+    photosPipelineState = .syncing
+    photosErrorMessage = nil
+    photosTaskMessage = "Scanning Apple Photos library & running backfill…"
     lastError = nil
 
-    Task {
-      defer { isRunningPhotosTask = false }
+    photosTask = Task {
+      defer {
+        isRunningPhotosTask = false
+        photosTask = nil
+      }
+      await refreshPipelineSnapshots()
       guard let pipe = await rebuildPhotosPipelineIfConfigured() else {
         lastError = "Configure and select a Primary Destination first."
+        photosErrorMessage = lastError
+        photosPipelineState = .idle
+        await refreshPipelineSnapshots()
         return
       }
       do {
-        _ = try await pipe.captureBaselineInventory()
+        await pipe.setUserPaused(false)
         let report = try await pipe.runBoundedBackfill(batchSize: multiConfig.photos.batchSize)
         lastPilotReport = report
         lastReconciliationReport = try await pipe.generateReconciliationReport(
           writeReportFile: true)
-        photosTaskMessage =
-          "Backfill finished: created=\(report.revisionsCreated), skipped=\(report.skippedIdentical), pending=\(report.pendingAssets)"
+        let snap = await pipe.healthSnapshot()
+        photosPipelineState = snap.state
+        if snap.state == .pausedPower || snap.state == .pausedSchedule || snap.state == .paused {
+          photosTaskMessage =
+            "\(snap.state.displayLabel): created=\(report.revisionsCreated), remaining pending will auto-resume."
+        } else {
+          photosTaskMessage =
+            "Backfill finished: created=\(report.revisionsCreated), skipped=\(report.skippedIdentical), pending=\(report.pendingAssets)"
+        }
+        await refreshPhotosMetricsOnly()
+        await refreshPipelineSnapshots()
+      } catch is CancellationError {
+        photosPipelineState = isPhotosPaused ? .paused : .idle
+        photosTaskMessage = isPhotosPaused ? "Paused cleanly (checkpoint saved)." : "Backfill stopped."
         await refreshPhotosMetricsOnly()
         await refreshPipelineSnapshots()
       } catch {
         lastError = error.localizedDescription
+        photosErrorMessage = error.localizedDescription
+        let snap = await pipe.healthSnapshot()
+        photosPipelineState = snap.state
         photosTaskMessage = "Backfill failed: \(error.localizedDescription)"
+        await refreshPhotosMetricsOnly()
+        await refreshPipelineSnapshots()
       }
     }
   }
@@ -701,13 +922,21 @@ final class RelayViewModel: ObservableObject {
   func runPhotosReconcile() {
     guard !isRunningPhotosTask else { return }
     isRunningPhotosTask = true
+    photosPipelineState = .syncing
+    photosErrorMessage = nil
     photosTaskMessage = "Reconciling Photos inventory & off-NAS status…"
     lastError = nil
 
-    Task {
-      defer { isRunningPhotosTask = false }
+    photosTask = Task {
+      defer {
+        isRunningPhotosTask = false
+        photosTask = nil
+      }
+      await refreshPipelineSnapshots()
       guard let pipe = await rebuildPhotosPipelineIfConfigured() else {
         lastError = "Configure and select a Primary Destination first."
+        photosErrorMessage = lastError
+        photosPipelineState = .idle
         return
       }
       do {
@@ -717,11 +946,20 @@ final class RelayViewModel: ObservableObject {
         offNASStatus = report.lastOffNASBackup
         photosTaskMessage =
           "Reconciled \(report.counts.totalBaseline) assets (\(report.counts.verifiedCount) verified, \(report.counts.pendingCount + report.counts.discoveredCount) pending, \(report.counts.excludedCount) excluded)"
+        let snap = await pipe.healthSnapshot()
+        photosPipelineState = snap.state == .syncing ? .running : snap.state
         await refreshPhotosMetricsOnly()
+        await refreshPipelineSnapshots()
+      } catch is CancellationError {
+        photosPipelineState = isPhotosPaused ? .paused : .idle
+        photosTaskMessage = "Reconciliation stopped."
         await refreshPipelineSnapshots()
       } catch {
         lastError = error.localizedDescription
+        photosErrorMessage = error.localizedDescription
+        photosPipelineState = .error
         photosTaskMessage = "Reconciliation failed: \(error.localizedDescription)"
+        await refreshPipelineSnapshots()
       }
     }
   }
@@ -955,11 +1193,17 @@ final class RelayViewModel: ObservableObject {
     }
 
     isRunningPhotosTask = true
+    isPhotosPaused = false
+    photosPipelineState = .syncing
+    photosErrorMessage = nil
     photosTaskMessage = "Running Immich <-> Apple Photos two-way sync…"
     lastError = nil
 
-    Task {
-      defer { isRunningPhotosTask = false }
+    photosTask = Task {
+      defer {
+        isRunningPhotosTask = false
+        photosTask = nil
+      }
       do {
         #if os(macOS)
           let enricher = LivePhotosSQLiteEnricher(
@@ -986,14 +1230,64 @@ final class RelayViewModel: ObservableObject {
           )
           let rep = try await engine.runSync()
           lastTwoWaySyncReport = rep
+          photosPipelineState = multiConfig.photos.enabled ? .running : .idle
           photosTaskMessage =
             "2-way sync complete: imported=\(rep.importedAssets), favorites=\(rep.favoritesSyncedToApple), dates/GPS=\(rep.datesOrLocationsSyncedToApple), albums=\(rep.albumsSyncedToApple)"
           await refreshPhotosMetricsOnly()
+          await refreshPipelineSnapshots()
         #endif
+      } catch is CancellationError {
+        photosPipelineState = isPhotosPaused ? .paused : .idle
+        photosTaskMessage = "Two-way sync stopped."
+        await refreshPipelineSnapshots()
       } catch {
         lastError = error.localizedDescription
+        photosErrorMessage = error.localizedDescription
+        photosPipelineState = .error
         photosTaskMessage = "Two-way sync error: \(error.localizedDescription)"
+        await refreshPipelineSnapshots()
       }
+    }
+  }
+
+  func toggleRelayCardPause(id: String) {
+    switch id {
+    case "messages_gmail":
+      togglePause()
+    case "photos_archive":
+      togglePhotosPause()
+    case "voice_memos":
+      multiConfig.additionalSources.voiceMemosEnabled.toggle()
+      saveMultiConfig()
+    case "apple_notes":
+      multiConfig.additionalSources.notesEnabled.toggle()
+      saveMultiConfig()
+    case "contacts_snapshot":
+      multiConfig.additionalSources.contactsSnapshotEnabled.toggle()
+      saveMultiConfig()
+    default:
+      break
+    }
+  }
+
+  func runRelayCardAction(id: String) {
+    switch id {
+    case "messages_gmail":
+      if isBackfilling {
+        cancelBackfill()
+      } else {
+        runBackfill()
+      }
+    case "photos_archive":
+      if isRunningPhotosTask {
+        cancelPhotosTask()
+      } else {
+        runPhotosBackfill()
+      }
+    case "voice_memos", "apple_notes", "contacts_snapshot":
+      runAdditionalSourcesNow()
+    default:
+      break
     }
   }
 
@@ -1516,6 +1810,14 @@ final class RelayViewModel: ObservableObject {
     if let inv = try? PhotosInventoryStore(), let counts = try? inv.countsSummary() {
       photosCounts = counts
     }
+    if let srcInv = try? SourcesInventoryStore() {
+      var map: [PipelineKind: Int] = [:]
+      for kind in [PipelineKind.voiceMemos, .appleNotes, .contactsSnapshot] {
+        let verified = (try? srcInv.items(sourceKind: kind).filter { $0.status == .verified }.count) ?? 0
+        map[kind] = verified
+      }
+      additionalSourcesVerifiedCounts = map
+    }
     if let primary = selectedPrimaryDestinationConfig() {
       let resolvedRoot: URL?
       if let fsDest = try? makeDestination(from: primary) as? AtomicFilesystemDestination {
@@ -1537,6 +1839,204 @@ final class RelayViewModel: ObservableObject {
         )
       }
     }
+  }
+
+  var relayProgressCards: [RelayCardSnapshot] {
+    var cards: [RelayCardSnapshot] = []
+
+    // 1. Messages -> Gmail card
+    if multiConfig.messagesGmailEnabled {
+      let msgState: PipelineState =
+        if !fullDiskAccessGranted {
+          .permissionDenied
+        } else if !isSignedIn {
+          .idle
+        } else if isPaused {
+          .paused
+        } else if isBackfilling {
+          .syncing
+        } else if isRelayRunning {
+          .running
+        } else {
+          .idle
+        }
+
+      let emailSummary =
+        config.userEmail.isEmpty
+        ? (isSignedIn ? "Gmail Signed In" : "Gmail Sign-In Required")
+        : "Gmail · \(config.userEmail)"
+
+      let msgProgressFraction: Double? = nil
+      var msgProgressSummary = "Messages -> Gmail ready"
+      if let bp = backfillProgress, isBackfilling {
+        msgProgressSummary =
+          "Backfill: \(bp.scannedMessages) scanned · \(bp.relayedEmails) emails (\(bp.currentChatName))"
+      } else if let s = stats {
+        msgProgressSummary =
+          "\(s.totalRelayedMessages) messages · \(s.trackedThreads) threads · \(s.syncedContacts) contacts"
+      } else {
+        msgProgressSummary = statusMessage
+      }
+
+      cards.append(
+        RelayCardSnapshot(
+          id: "messages_gmail",
+          title: "Messages -> Gmail",
+          systemImage: "bubble.left.and.text.bubble.right",
+          tint: .blue,
+          destinationSummary: emailSummary,
+          state: msgState,
+          activeOperation: isBackfilling ? "Historical Backfill" : (isRelayRunning ? "Live Watcher" : nil),
+          progressFraction: msgProgressFraction,
+          progressSummary: msgProgressSummary,
+          throughputSummary: config.dryRun ? "Dry-Run Mode" : nil,
+          errorMessage: nil,
+          isPaused: isPaused,
+          isBusy: isBackfilling,
+          editSection: .messagesGmail
+        )
+      )
+    }
+
+    // 2. Apple Photos -> Archive card
+    let primaryDest = selectedPrimaryDestinationConfig()
+    if multiConfig.photos.enabled || primaryDest != nil || isRunningPhotosTask {
+      let effectiveState: PipelineState =
+        if isRunningPhotosTask {
+          photosPipelineState == .idle || photosPipelineState == .running ? .syncing : photosPipelineState
+        } else if isPhotosPaused {
+          .paused
+        } else if !photosAuthorization.canReadAssets {
+          .permissionDenied
+        } else if !multiConfig.photos.enabled {
+          .idle
+        } else {
+          photosPipelineState == .idle && multiConfig.photos.liveWatchEnabled ? .running : photosPipelineState
+        }
+
+      let destTitle =
+        primaryDest.map { "\($0.name) [\($0.kind.displayName)]" } ?? "No primary destination selected"
+
+      let counts = photosCounts
+      let verified = photosProgress?.verifiedCount ?? counts?.verifiedCount ?? 0
+      let total = max(photosProgress?.totalBaseline ?? 0, counts?.totalBaseline ?? 0)
+      let pending =
+        photosProgress?.pendingCount
+        ?? ((counts?.pendingCount ?? 0) + (counts?.discoveredCount ?? 0))
+
+      let fraction: Double? = total > 0 ? min(1.0, Double(verified) / Double(total)) : nil
+      let pctText = fraction.map { "\(Int(($0 * 100).rounded()))%" } ?? "—"
+      let progressText =
+        total > 0
+        ? "\(verified) / \(total) verified (\(pctText)) · \(pending) pending"
+        : (photosTaskMessage.isEmpty ? "Ready — capture baseline or run backfill" : photosTaskMessage)
+
+      var throughputParts: [String] = []
+      if let ipm = photosProgress?.itemsPerMinute, ipm > 0 {
+        throughputParts.append(String(format: "%.1f items/min", ipm))
+      }
+      if let bps = photosProgress?.bytesPerSecond, bps > 0 {
+        throughputParts.append(String(format: "%.1f MB/s", bps / 1_048_576.0))
+      }
+      if let eta = photosProgress?.estimatedSecondsRemaining, eta > 1, isRunningPhotosTask {
+        let mins = Int(eta / 60)
+        let secs = Int(eta) % 60
+        throughputParts.append(mins > 0 ? "ETA ~\(mins)m \(secs)s" : "ETA ~\(secs)s")
+      }
+
+      cards.append(
+        RelayCardSnapshot(
+          id: "photos_archive",
+          title: "Apple Photos -> Archive",
+          systemImage: primaryDest?.kind.systemImage ?? "photo.on.rectangle.angled",
+          tint: primaryDest?.kind.tintColor ?? .indigo,
+          destinationSummary: destTitle,
+          state: effectiveState,
+          activeOperation: photosProgress?.phase ?? (photosTaskMessage.isEmpty ? nil : photosTaskMessage),
+          progressFraction: fraction,
+          progressSummary: progressText,
+          throughputSummary: throughputParts.isEmpty ? nil : throughputParts.joined(separator: " · "),
+          errorMessage: photosErrorMessage,
+          isPaused: effectiveState == .paused || isPhotosPaused,
+          isBusy: isRunningPhotosTask,
+          editSection: .photosArchive
+        )
+      )
+    }
+
+    // 3. Enabled Additional Sources
+    let add = multiConfig.additionalSources
+    if add.voiceMemosEnabled {
+      let destName = destinationConfig(id: add.voiceMemosDestinationID)?.name ?? "Select destination"
+      let vCount = additionalSourcesVerifiedCounts[.voiceMemos] ?? 0
+      cards.append(
+        RelayCardSnapshot(
+          id: "voice_memos",
+          title: "Voice Memos -> Archive",
+          systemImage: "waveform",
+          tint: .pink,
+          destinationSummary: destName,
+          state: isRunningAdditionalSources ? .syncing : .running,
+          activeOperation: isRunningAdditionalSources ? "Archiving recordings..." : nil,
+          progressFraction: nil,
+          progressSummary: "\(vCount) recordings verified",
+          throughputSummary: nil,
+          errorMessage: nil,
+          isPaused: false,
+          isBusy: isRunningAdditionalSources,
+          editSection: .additionalSources
+        )
+      )
+    }
+
+    if add.notesEnabled {
+      let destName = destinationConfig(id: add.notesDestinationID)?.name ?? "Select destination"
+      let nCount = additionalSourcesVerifiedCounts[.appleNotes] ?? 0
+      cards.append(
+        RelayCardSnapshot(
+          id: "apple_notes",
+          title: "Apple Notes -> Markdown",
+          systemImage: "note.text",
+          tint: .yellow,
+          destinationSummary: destName,
+          state: isRunningAdditionalSources ? .syncing : .running,
+          activeOperation: isRunningAdditionalSources ? "Exporting notes..." : nil,
+          progressFraction: nil,
+          progressSummary: "\(nCount) notes verified",
+          throughputSummary: nil,
+          errorMessage: nil,
+          isPaused: false,
+          isBusy: isRunningAdditionalSources,
+          editSection: .additionalSources
+        )
+      )
+    }
+
+    if add.contactsSnapshotEnabled {
+      let destName =
+        destinationConfig(id: add.contactsSnapshotDestinationID)?.name ?? "Select destination"
+      let cCount = additionalSourcesVerifiedCounts[.contactsSnapshot] ?? 0
+      cards.append(
+        RelayCardSnapshot(
+          id: "contacts_snapshot",
+          title: "Apple Contacts -> Snapshot",
+          systemImage: "person.crop.rectangle.stack",
+          tint: .mint,
+          destinationSummary: destName,
+          state: isRunningAdditionalSources ? .syncing : .running,
+          activeOperation: isRunningAdditionalSources ? "Snapshotting contacts..." : nil,
+          progressFraction: nil,
+          progressSummary: "\(cCount) snapshots verified",
+          throughputSummary: "Interval: every \(add.contactsSnapshotIntervalHours)h",
+          errorMessage: nil,
+          isPaused: false,
+          isBusy: isRunningAdditionalSources,
+          editSection: .additionalSources
+        )
+      )
+    }
+
+    return cards
   }
 
   func refreshPipelineSnapshots() async {

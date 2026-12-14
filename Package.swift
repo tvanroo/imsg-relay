@@ -57,6 +57,7 @@ let package = Package(
           .linkedFramework("Security", .when(platforms: [.macOS])),
           .linkedFramework("NetFS", .when(platforms: [.macOS])),
           .linkedFramework("Network", .when(platforms: [.macOS])),
+          .linkedFramework("IOKit", .when(platforms: [.macOS])),
         ]
       ),
       .target(

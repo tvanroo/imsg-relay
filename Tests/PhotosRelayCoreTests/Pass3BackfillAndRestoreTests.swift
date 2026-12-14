@@ -234,4 +234,103 @@ struct Pass3BackfillAndRestoreTests {
     try store.saveBackfillCheckpoint(crashLoop)
     #expect(try store.loadBackfillCheckpoint()?.shouldAutoResume == false)
   }
+
+  @Test("Bounded backfill runs O(N), emits live syncing progress, and skips unchanged verified assets")
+  func linearBackfillProgressAndVerifiedSkip() async throws {
+    final class CountingPhotosLibraryProvider: PhotosLibraryProviding, @unchecked Sendable {
+      private let inner: MockPhotosLibraryProvider
+      private let lock = NSLock()
+      private(set) var fetchCount = 0
+      private(set) var exportCount = 0
+
+      init(_ inner: MockPhotosLibraryProvider) {
+        self.inner = inner
+      }
+
+      func authorizationStatus() async -> PhotosAuthorizationState {
+        await inner.authorizationStatus()
+      }
+
+      func requestAuthorizationIfNeeded() async -> PhotosAuthorizationState {
+        await inner.requestAuthorizationIfNeeded()
+      }
+
+      func fetchAssets(albumName: String?) async throws -> [PhotosAssetDescriptor] {
+        lock.withLock { fetchCount += 1 }
+        return try await inner.fetchAssets(albumName: albumName)
+      }
+
+      func exportResource(
+        _ resource: PhotosResourceDescriptor,
+        forAssetID assetID: String,
+        to destinationURL: URL,
+        allowNetworkAccess: Bool
+      ) async throws {
+        lock.withLock { exportCount += 1 }
+        try await inner.exportResource(
+          resource,
+          forAssetID: assetID,
+          to: destinationURL,
+          allowNetworkAccess: allowNetworkAccess
+        )
+      }
+    }
+
+    final class ProgressBox: @unchecked Sendable {
+      private let lock = NSLock()
+      var updates: [PhotosProgressUpdate] = []
+
+      func append(_ u: PhotosProgressUpdate) {
+        lock.withLock { updates.append(u) }
+      }
+    }
+
+    let temp = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: temp) }
+
+    let archiveRoot = temp.appendingPathComponent("Archive", isDirectory: true)
+    let stageRoot = temp.appendingPathComponent("Stage", isDirectory: true)
+    try FileManager.default.createDirectory(at: archiveRoot, withIntermediateDirectories: true)
+
+    let mockLib = MockPhotosLibraryProvider(authState: .authorized)
+    let baseDate = Date(timeIntervalSince1970: 1_710_000_000)
+    for i in 1...5 {
+      let (desc, payload) = makeAsset(id: "LIN-000\(i)/L0/001", createdAt: baseDate)
+      mockLib.upsertAsset(desc, componentPayloads: payload)
+    }
+
+    let countingLib = CountingPhotosLibraryProvider(mockLib)
+    let store = try PhotosInventoryStore(path: temp.appendingPathComponent("inv.sqlite").path)
+    let journal = try PublicationJournal(path: temp.appendingPathComponent("journal.sqlite").path)
+    let staging = StagingManager(rootURL: stageRoot, minFreeBytes: 1_000_000, maxUsageBytes: 100_000_000)
+    let dest = AtomicFilesystemDestination(id: "nas-test", name: "TestNAS", rootURL: archiveRoot)
+    let box = ProgressBox()
+
+    let pipeline = PhotosRelayPipeline(
+      library: countingLib,
+      inventoryStore: store,
+      journal: journal,
+      stagingManager: staging,
+      primaryDestination: dest,
+      config: PhotosPipelineConfig(enabled: true, batchSize: 2),
+      onProgress: { update in
+        box.append(update)
+      }
+    )
+
+    // Pass 1 of backfill across batchSize=2 for 5 assets: must fetch ONCE (O(N)), export 5 times
+    let firstRun = try await pipeline.runBoundedBackfill(batchSize: 2)
+    #expect(firstRun.revisionsCreated == 5)
+    #expect(countingLib.fetchCount == 1)
+    #expect(countingLib.exportCount == 5)
+    #expect(box.updates.contains { $0.state == .syncing })
+    #expect(box.updates.last?.verifiedCount == 5)
+
+    // Pass 2 of backfill on identical unchanged library: must fetch ONCE, export 0 additional times
+    let secondRun = try await pipeline.runBoundedBackfill(batchSize: 2)
+    #expect(secondRun.revisionsCreated == 0)
+    #expect(secondRun.skippedIdentical == 5)
+    #expect(countingLib.fetchCount == 2)
+    #expect(countingLib.exportCount == 5)
+  }
 }

@@ -46,6 +46,46 @@ public struct ReconciliationReport: Codable, Sendable, Equatable {
   public let reportFilePath: String?
 }
 
+public struct PhotosProgressUpdate: Sendable, Equatable {
+  public let phase: String
+  public let state: PipelineState
+  public let processedInRun: Int
+  public let verifiedCount: Int
+  public let pendingCount: Int
+  public let totalBaseline: Int
+  public let bytesTransferredInRun: Int64
+  public let itemsPerMinute: Double?
+  public let bytesPerSecond: Double?
+  public let estimatedSecondsRemaining: TimeInterval?
+  public let currentAssetFilename: String?
+
+  public init(
+    phase: String,
+    state: PipelineState,
+    processedInRun: Int = 0,
+    verifiedCount: Int = 0,
+    pendingCount: Int = 0,
+    totalBaseline: Int = 0,
+    bytesTransferredInRun: Int64 = 0,
+    itemsPerMinute: Double? = nil,
+    bytesPerSecond: Double? = nil,
+    estimatedSecondsRemaining: TimeInterval? = nil,
+    currentAssetFilename: String? = nil
+  ) {
+    self.phase = phase
+    self.state = state
+    self.processedInRun = processedInRun
+    self.verifiedCount = verifiedCount
+    self.pendingCount = pendingCount
+    self.totalBaseline = totalBaseline
+    self.bytesTransferredInRun = bytesTransferredInRun
+    self.itemsPerMinute = itemsPerMinute
+    self.bytesPerSecond = bytesPerSecond
+    self.estimatedSecondsRemaining = estimatedSecondsRemaining
+    self.currentAssetFilename = currentAssetFilename
+  }
+}
+
 public actor PhotosRelayPipeline: ManagedPipeline {
   public nonisolated let id: String
   public nonisolated let kind: PipelineKind = .photosArchive
@@ -60,8 +100,11 @@ public actor PhotosRelayPipeline: ManagedPipeline {
   private let offNASMonitor = OffNASBackupMonitor()
   private let faultInjector: FaultInjector?
   private let onEvent: (@Sendable (PipelineEvent) -> Void)?
+  private let onProgress: (@Sendable (PhotosProgressUpdate) -> Void)?
+  private let rateLimiter = RelayRateLimiter()
 
   private var config: PhotosPipelineConfig
+  private var throttleConfig: RelayThrottleConfig
   private var offNASMarkerRootURL: URL?
   private var state: PipelineState = .idle
   private var lastActivityAt: Date?
@@ -70,6 +113,12 @@ public actor PhotosRelayPipeline: ManagedPipeline {
   private var isPaused = false
   private var activeLiveCount = 0
   private var retryDelaySeconds: TimeInterval = 0.2
+  private var activeOperation: String?
+  private var liveProcessedCount: Int?
+  private var liveTotalCount: Int?
+  private var liveItemsPerMinute: Double?
+  private var liveBytesPerSecond: Double?
+  private var liveETA: TimeInterval?
 
   public init(
     id: String = "photos_archive",
@@ -80,10 +129,12 @@ public actor PhotosRelayPipeline: ManagedPipeline {
     primaryDestination: any ArchiveDestination,
     secondaryDestinations: [any ArchiveDestination] = [],
     config: PhotosPipelineConfig,
+    throttleConfig: RelayThrottleConfig = RelayThrottleConfig(),
     offNASMarkerRootURL: URL? = nil,
     faultInjector: FaultInjector? = nil,
     retryDelaySeconds: TimeInterval = 0.2,
-    onEvent: (@Sendable (PipelineEvent) -> Void)? = nil
+    onEvent: (@Sendable (PipelineEvent) -> Void)? = nil,
+    onProgress: (@Sendable (PhotosProgressUpdate) -> Void)? = nil
   ) {
     self.id = id
     self.library = library
@@ -93,14 +144,36 @@ public actor PhotosRelayPipeline: ManagedPipeline {
     self.primaryDestination = primaryDestination
     self.secondaryDestinations = secondaryDestinations
     self.config = config
+    self.throttleConfig = throttleConfig
     self.offNASMarkerRootURL = offNASMarkerRootURL
     self.faultInjector = faultInjector
     self.retryDelaySeconds = retryDelaySeconds
     self.onEvent = onEvent
+    self.onProgress = onProgress
   }
 
   public func updateConfig(_ newConfig: PhotosPipelineConfig) {
     self.config = newConfig
+  }
+
+  public func updateThrottleConfig(_ newConfig: RelayThrottleConfig) {
+    self.throttleConfig = newConfig
+  }
+
+  public func setUserPaused(_ paused: Bool) {
+    self.isPaused = paused
+    if paused {
+      state = .paused
+      activeOperation = "Paused by user"
+    } else if state == .paused {
+      state = isRunning ? .running : .idle
+      activeOperation = nil
+    }
+    emitProgress(
+      phase: paused ? "Paused by user" : "Resuming...",
+      processedInRun: liveProcessedCount ?? 0,
+      bytesTransferredInRun: 0
+    )
   }
 
   public func updateSecondaryDestinations(_ destinations: [any ArchiveDestination]) {
@@ -206,7 +279,14 @@ public actor PhotosRelayPipeline: ManagedPipeline {
       lastVerifiedDeliveryAt: counts?.lastVerifiedDeliveryAt,
       pendingCount: (counts?.pendingCount ?? 0) + (counts?.discoveredCount ?? 0),
       errorMessage: lastError,
-      metrics: metrics
+      metrics: metrics,
+      activeOperation: activeOperation,
+      processedCount: liveProcessedCount ?? counts?.verifiedCount,
+      totalCount: liveTotalCount ?? counts?.totalBaseline,
+      itemsPerMinute: liveItemsPerMinute,
+      bytesPerSecond: liveBytesPerSecond,
+      estimatedSecondsRemaining: liveETA,
+      destinationSummary: primaryDestination.name
     )
   }
 
@@ -286,7 +366,29 @@ public actor PhotosRelayPipeline: ManagedPipeline {
 
   public func runPilot(albumName: String? = nil) async throws -> PilotRunReport {
     let targetAlbum = albumName ?? (config.pilotAlbumName.isEmpty ? nil : config.pilotAlbumName)
-    return try await syncBatch(albumName: targetAlbum, maxAssetsToExport: nil)
+    let previousState = state
+    state = .syncing
+    activeOperation = "Running Pilot\(targetAlbum.map { " on '\($0)'" } ?? "")..."
+    emitProgress(phase: activeOperation ?? "Running Pilot...", processedInRun: 0, bytesTransferredInRun: 0)
+    do {
+      let report = try await syncBatch(albumName: targetAlbum, maxAssetsToExport: nil)
+      activeOperation = nil
+      if state == .syncing {
+        state = previousState == .idle ? .idle : .running
+      }
+      emitProgress(
+        phase: "Pilot complete",
+        processedInRun: report.revisionsCreated + report.skippedIdentical,
+        bytesTransferredInRun: 0
+      )
+      return report
+    } catch {
+      activeOperation = nil
+      if state == .syncing {
+        state = isPaused ? .paused : (isRunning ? .running : .idle)
+      }
+      throw error
+    }
   }
 
   public func captureBaselineInventory(albumName: String? = nil) async throws -> Int {
@@ -320,7 +422,9 @@ public actor PhotosRelayPipeline: ManagedPipeline {
     {
       if !existingCP.shouldAutoResume {
         state = .paused
+        activeOperation = "Auto-resume paused (crash-loop guard)"
         lastError = "Backfill auto-resume paused after repeated unclean interruptions."
+        emitProgress(phase: activeOperation ?? "Paused", processedInRun: 0, bytesTransferredInRun: 0)
         throw StagingError.writeFailed(lastError ?? "Backfill crash-loop guard triggered")
       }
       var nextCP = existingCP
@@ -343,44 +447,267 @@ public actor PhotosRelayPipeline: ManagedPipeline {
       )
     }
 
-    let limit = batchSize ?? config.batchSize
-    var combined = PilotRunReport()
-    var batchNumber = 0
-    while true {
-      try Task.checkCancellation()
-      await waitForLivePriority()
-      batchNumber += 1
-      let report = try await syncBatch(albumName: albumName, maxAssetsToExport: limit)
-      combined = PilotRunReport(
-        scannedAssets: max(combined.scannedAssets, report.scannedAssets),
-        revisionsCreated: combined.revisionsCreated + report.revisionsCreated,
-        skippedIdentical: combined.skippedIdentical + report.skippedIdentical,
-        excludedAssets: report.excludedAssets,
-        pendingAssets: report.pendingAssets,
-        conflictAssets: report.conflictAssets,
-        secondaryDeliveriesSucceeded: combined.secondaryDeliveriesSucceeded
-          + report.secondaryDeliveriesSucceeded,
-        secondaryDeliveriesFailed: combined.secondaryDeliveriesFailed
-          + report.secondaryDeliveriesFailed,
-        retainedDeletedAssets: combined.retainedDeletedAssets + report.retainedDeletedAssets
-      )
+    state = .syncing
+    activeOperation = "Checking Photos access & destination health..."
+    emitProgress(phase: activeOperation ?? "Starting backfill...", processedInRun: 0, bytesTransferredInRun: 0)
 
-      if recordCheckpointCrashCheck, var cp = try inventoryStore.loadBackfillCheckpoint() {
-        cp.cursorOffset += report.revisionsCreated + report.skippedIdentical
-        cp.processedCount += report.revisionsCreated + report.skippedIdentical
-        cp.consecutiveUncleanStarts = 0
-        cp.updatedAt = Date()
-        try inventoryStore.saveBackfillCheckpoint(cp)
-      }
-
-      if report.revisionsCreated == 0 {
-        break
-      }
-      if batchNumber > 10_000 { break }
+    let auth = await ensurePhotosAuthorized()
+    guard auth.canReadAssets else {
+      state = .permissionDenied
+      let msg = permissionErrorMessage(for: auth)
+      lastError = msg
+      activeOperation = nil
+      emit(.warning, msg)
+      emitProgress(phase: "Permission needed", processedInRun: 0, bytesTransferredInRun: 0)
+      throw PhotosExtractionError.permissionDenied
     }
 
-    try? inventoryStore.clearBackfillCheckpoint()
-    return combined
+    do {
+      _ = try await primaryDestination.ensureArchiveIdentity()
+    } catch let err as DestinationError {
+      applyDestinationError(err)
+      activeOperation = nil
+      emitProgress(phase: "Destination offline", processedInRun: 0, bytesTransferredInRun: 0)
+      throw err
+    }
+
+    try await recoverPendingIntents()
+
+    activeOperation = "Scanning Apple Photos library..."
+    emitProgress(phase: "Scanning Apple Photos library...", processedInRun: 0, bytesTransferredInRun: 0)
+
+    // O(N) baseline capture once up front instead of re-fetching on every batch
+    let allAssets = try await library.fetchAssets(albumName: albumName)
+    let seenIDs = Set(allAssets.map(\.localIdentifier))
+    let retainedCount = try inventoryStore.markMissingAssetsRetained(seenAssetIDs: seenIDs)
+
+    var combinedSkipped = 0
+    var combinedExcluded = 0
+    var candidates: [PhotosAssetDescriptor] = []
+    candidates.reserveCapacity(allAssets.count)
+
+    for asset in allAssets {
+      if let exclusion = exclusionReason(for: asset) {
+        try inventoryStore.upsertDiscoveredAsset(asset, exclusionReason: exclusion)
+        try inventoryStore.recordExcluded(assetID: asset.localIdentifier, reason: exclusion)
+        combinedExcluded += 1
+        continue
+      }
+
+      let existing = try inventoryStore.asset(id: asset.localIdentifier)
+      if let existing,
+        existing.status == .verified,
+        let revName = existing.currentRevisionName,
+        let verifiedAt = existing.lastVerifiedAt,
+        asset.modificationDate <= verifiedAt,
+        (try? inventoryStore.isRevisionDelivered(
+          assetID: asset.localIdentifier,
+          revisionName: revName,
+          destinationID: primaryDestination.id
+        )) == true,
+        secondaryDestinations.allSatisfy({ dest in
+          (try? inventoryStore.isRevisionDelivered(
+            assetID: asset.localIdentifier,
+            revisionName: revName,
+            destinationID: dest.id
+          )) == true
+        })
+      {
+        try inventoryStore.upsertDiscoveredAsset(asset, exclusionReason: nil)
+        combinedSkipped += 1
+        continue
+      }
+
+      try inventoryStore.upsertDiscoveredAsset(asset, exclusionReason: nil)
+      candidates.append(asset)
+    }
+
+    let limit = max(1, batchSize ?? config.batchSize)
+    var created = 0
+    var pending = 0
+    var conflicts = 0
+    var secOK = 0
+    var secFail = 0
+    var bytesTransferred: Int64 = 0
+    var processedInRun = 0
+    var batchCount = 0
+    let runStart = Date()
+
+    let totalToProcess = candidates.count
+    liveTotalCount = allAssets.count
+
+    if candidates.isEmpty {
+      try? inventoryStore.clearBackfillCheckpoint()
+      state = isRunning ? .running : .idle
+      activeOperation = nil
+      liveItemsPerMinute = nil
+      liveBytesPerSecond = nil
+      liveETA = nil
+      emitProgress(phase: "Up to date", processedInRun: 0, bytesTransferredInRun: 0)
+      return PilotRunReport(
+        scannedAssets: allAssets.count,
+        revisionsCreated: 0,
+        skippedIdentical: combinedSkipped,
+        excludedAssets: combinedExcluded,
+        pendingAssets: 0,
+        conflictAssets: 0,
+        secondaryDeliveriesSucceeded: 0,
+        secondaryDeliveriesFailed: 0,
+        retainedDeletedAssets: retainedCount
+      )
+    }
+
+    var wasInterruptedCleanly = false
+
+    do {
+      for (index, asset) in candidates.enumerated() {
+        try Task.checkCancellation()
+
+        if isPaused {
+          wasInterruptedCleanly = true
+          state = .paused
+          activeOperation = "Paused by user (\(index)/\(totalToProcess))"
+          emitProgress(
+            phase: activeOperation ?? "Paused",
+            processedInRun: processedInRun,
+            bytesTransferredInRun: bytesTransferred
+          )
+          break
+        }
+
+        if let guardPause = SystemPowerMonitor.activePauseState(for: throttleConfig) {
+          wasInterruptedCleanly = true
+          state = guardPause
+          activeOperation = "\(guardPause.displayLabel) (\(index)/\(totalToProcess))"
+          emitProgress(
+            phase: activeOperation ?? guardPause.displayLabel,
+            processedInRun: processedInRun,
+            bytesTransferredInRun: bytesTransferred
+          )
+          emit(.info, "Backfill paused cleanly: \(guardPause.displayLabel)")
+          break
+        }
+
+        await waitForLivePriority()
+
+        let currentBatchNum = (index / limit) + 1
+        let filename = asset.resources.first?.originalFilename ?? asset.shortID
+        activeOperation = "Batch \(currentBatchNum) · \(index + 1)/\(totalToProcess) (\(filename))"
+
+        let (single, itemBytes) = try await exportOrSkipSingleAssetMeasured(asset)
+        created += single.revisionsCreated
+        combinedSkipped += single.skippedIdentical
+        pending += single.pendingAssets
+        conflicts += single.conflictAssets
+        secOK += single.secondaryDeliveriesSucceeded
+        secFail += single.secondaryDeliveriesFailed
+        bytesTransferred += itemBytes
+        processedInRun += 1
+        batchCount += 1
+
+        let elapsed = max(0.2, Date().timeIntervalSince(runStart))
+        let itemsPerMin = (Double(processedInRun) / elapsed) * 60.0
+        let bytesPerSec = Double(bytesTransferred) / elapsed
+        let remaining = max(0, totalToProcess - (index + 1))
+        let eta = itemsPerMin > 0 ? (Double(remaining) / itemsPerMin) * 60.0 : nil
+
+        liveItemsPerMinute = itemsPerMin
+        liveBytesPerSecond = bytesPerSec
+        liveETA = eta
+
+        try await rateLimiter.paceItem(config: throttleConfig, bytesTransferred: itemBytes)
+
+        emitProgress(
+          phase: "Backfilling batch \(currentBatchNum) (\(index + 1)/\(totalToProcess))",
+          processedInRun: processedInRun,
+          bytesTransferredInRun: bytesTransferred,
+          itemsPerMinute: itemsPerMin,
+          bytesPerSecond: bytesPerSec,
+          estimatedSecondsRemaining: eta,
+          currentAssetFilename: filename
+        )
+
+        if batchCount >= limit {
+          batchCount = 0
+          if recordCheckpointCrashCheck, var cp = try inventoryStore.loadBackfillCheckpoint() {
+            cp.cursorOffset += limit
+            cp.processedCount += limit
+            cp.consecutiveUncleanStarts = 0
+            cp.updatedAt = Date()
+            try inventoryStore.saveBackfillCheckpoint(cp)
+          }
+          if throttleConfig.batchCooldownSeconds > 0 && (index + 1) < candidates.count {
+            state = .pausedRateLimit
+            let cooldownSec = Int(throttleConfig.batchCooldownSeconds.rounded())
+            activeOperation = "Cooling down (\(cooldownSec)s) between batches..."
+            emitProgress(
+              phase: activeOperation ?? "Cooling down...",
+              processedInRun: processedInRun,
+              bytesTransferredInRun: bytesTransferred,
+              itemsPerMinute: itemsPerMin,
+              bytesPerSecond: bytesPerSec,
+              estimatedSecondsRemaining: eta
+            )
+            try await rateLimiter.paceBatchCooldown(config: throttleConfig)
+            state = .syncing
+          }
+        }
+      }
+    } catch is CancellationError {
+      if recordCheckpointCrashCheck, var cp = try? inventoryStore.loadBackfillCheckpoint() {
+        cp.cleanlyInterrupted = true
+        cp.updatedAt = Date()
+        try? inventoryStore.saveBackfillCheckpoint(cp)
+      }
+      state = isPaused ? .paused : (isRunning ? .running : .idle)
+      activeOperation = isPaused ? "Paused by user" : nil
+      liveItemsPerMinute = nil
+      liveBytesPerSecond = nil
+      liveETA = nil
+      emitProgress(
+        phase: isPaused ? "Paused" : "Stopped",
+        processedInRun: processedInRun,
+        bytesTransferredInRun: bytesTransferred
+      )
+      throw CancellationError()
+    }
+
+    if wasInterruptedCleanly {
+      if recordCheckpointCrashCheck, var cp = try? inventoryStore.loadBackfillCheckpoint() {
+        cp.cleanlyInterrupted = true
+        cp.updatedAt = Date()
+        try? inventoryStore.saveBackfillCheckpoint(cp)
+      }
+    } else {
+      try? inventoryStore.clearBackfillCheckpoint()
+      state = isRunning ? .running : .idle
+      activeOperation = nil
+      liveItemsPerMinute = nil
+      liveBytesPerSecond = nil
+      liveETA = nil
+      emitProgress(
+        phase: "Backfill complete",
+        processedInRun: processedInRun,
+        bytesTransferredInRun: bytesTransferred
+      )
+    }
+
+    lastActivityAt = Date()
+    if pending == 0 && conflicts == 0 {
+      lastError = nil
+    }
+
+    return PilotRunReport(
+      scannedAssets: allAssets.count,
+      revisionsCreated: created,
+      skippedIdentical: combinedSkipped,
+      excludedAssets: combinedExcluded,
+      pendingAssets: pending,
+      conflictAssets: conflicts,
+      secondaryDeliveriesSucceeded: secOK,
+      secondaryDeliveriesFailed: secFail,
+      retainedDeletedAssets: retainedCount
+    )
   }
 
   public func processLiveChanges(localIdentifiers: [String]) async throws -> PilotRunReport {
@@ -516,6 +843,13 @@ public actor PhotosRelayPipeline: ManagedPipeline {
   private func exportOrSkipSingleAsset(_ asset: PhotosAssetDescriptor) async throws
     -> PilotRunReport
   {
+    let (report, _) = try await exportOrSkipSingleAssetMeasured(asset)
+    return report
+  }
+
+  private func exportOrSkipSingleAssetMeasured(_ asset: PhotosAssetDescriptor) async throws
+    -> (report: PilotRunReport, bytesTransferred: Int64)
+  {
     let intentID = UUID().uuidString.lowercased()
     do {
       let stageDir = try await stagingManager.prepareDirectory(intentID: intentID)
@@ -528,11 +862,12 @@ public actor PhotosRelayPipeline: ManagedPipeline {
           reason: .cloudOriginalMissing,
           missingComponents: ["original"]
         )
-        return PilotRunReport(scannedAssets: 1, pendingAssets: 1)
+        return (PilotRunReport(scannedAssets: 1, pendingAssets: 1), 0)
       }
 
       var mediaComponents: [ManifestComponent] = []
       var missingComponents: [String] = []
+      var stagedBytes: Int64 = 0
       for resource in asset.resources {
         let localFile = stageDir.appendingPathComponent(resource.archivedFilename)
         do {
@@ -550,6 +885,7 @@ public actor PhotosRelayPipeline: ManagedPipeline {
         let sha = try DigestUtils.sha256Hex(fileURL: localFile)
         let attrs = try FileManager.default.attributesOfItem(atPath: localFile.path)
         let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        stagedBytes += size
         mediaComponents.append(
           ManifestComponent(
             role: resource.kind.rawValue,
@@ -590,11 +926,14 @@ public actor PhotosRelayPipeline: ManagedPipeline {
           fingerprint: fingerprint,
           stagedDir: nil
         )
-        return PilotRunReport(
-          scannedAssets: 1,
-          skippedIdentical: 1,
-          secondaryDeliveriesSucceeded: sOK,
-          secondaryDeliveriesFailed: sFail
+        return (
+          PilotRunReport(
+            scannedAssets: 1,
+            skippedIdentical: 1,
+            secondaryDeliveriesSucceeded: sOK,
+            secondaryDeliveriesFailed: sFail
+          ),
+          0
         )
       }
 
@@ -639,6 +978,7 @@ public actor PhotosRelayPipeline: ManagedPipeline {
       try journal.recordIntent(intent)
 
       // Publish with bounded transient retry for mid-copy disconnects
+      let maxAttempts = max(1, min(throttleConfig.maxRetryAttempts, 10))
       var lastOutcome: PublishOutcome?
       var attempt = 0
       while true {
@@ -675,7 +1015,7 @@ public actor PhotosRelayPipeline: ManagedPipeline {
             throw sim
           }
         } catch let destErr as DestinationError {
-          if case .disconnectedMidCopy = destErr, attempt < 3 {
+          if case .disconnectedMidCopy = destErr, attempt < maxAttempts {
             await primaryDestination.cleanupTemp(relativeAssetDir: relativeDir, intentID: intentID)
             let delayNs = UInt64(retryDelaySeconds * Double(attempt) * 1_000_000_000)
             try? await Task.sleep(nanoseconds: delayNs)
@@ -691,7 +1031,7 @@ public actor PhotosRelayPipeline: ManagedPipeline {
       }
 
       guard let outcome = lastOutcome else {
-        return PilotRunReport(scannedAssets: 1, pendingAssets: 1)
+        return (PilotRunReport(scannedAssets: 1, pendingAssets: 1), 0)
       }
 
       switch outcome {
@@ -712,11 +1052,14 @@ public actor PhotosRelayPipeline: ManagedPipeline {
           fingerprint: fingerprint,
           stagedDir: stagedRevision
         )
-        return PilotRunReport(
-          scannedAssets: 1,
-          revisionsCreated: 1,
-          secondaryDeliveriesSucceeded: sOK,
-          secondaryDeliveriesFailed: sFail
+        return (
+          PilotRunReport(
+            scannedAssets: 1,
+            revisionsCreated: 1,
+            secondaryDeliveriesSucceeded: sOK,
+            secondaryDeliveriesFailed: sFail
+          ),
+          stagedBytes
         )
 
       case .alreadyPresentIdentical:
@@ -727,14 +1070,14 @@ public actor PhotosRelayPipeline: ManagedPipeline {
           destinationID: primaryDestination.id
         )
         try journal.updateState(intentID: intentID, state: .verified)
-        return PilotRunReport(scannedAssets: 1, skippedIdentical: 1)
+        return (PilotRunReport(scannedAssets: 1, skippedIdentical: 1), 0)
 
       case .conflict(let path, let reason):
         let msg = "Destination conflict at \(path): \(reason)"
         try journal.updateState(intentID: intentID, state: .conflict, errorMessage: msg)
         try inventoryStore.recordConflict(assetID: asset.localIdentifier, reason: msg)
         emit(.warning, msg)
-        return PilotRunReport(scannedAssets: 1, conflictAssets: 1)
+        return (PilotRunReport(scannedAssets: 1, conflictAssets: 1), 0)
       }
     } catch let err as PhotosExtractionError {
       switch err {
@@ -747,7 +1090,7 @@ public actor PhotosRelayPipeline: ManagedPipeline {
         emit(
           .warning,
           "Pending cloud-only asset \(asset.shortID): missing \(missing.joined(separator: ", "))")
-        return PilotRunReport(scannedAssets: 1, pendingAssets: 1)
+        return (PilotRunReport(scannedAssets: 1, pendingAssets: 1), 0)
       case .permissionDenied:
         state = .permissionDenied
         lastError = err.localizedDescription
@@ -759,7 +1102,7 @@ public actor PhotosRelayPipeline: ManagedPipeline {
           missingComponents: []
         )
         emit(.warning, "Asset \(asset.shortID) export pending: \(detail)")
-        return PilotRunReport(scannedAssets: 1, pendingAssets: 1)
+        return (PilotRunReport(scannedAssets: 1, pendingAssets: 1), 0)
       }
     } catch let err as StagingError {
       applyStagingError(err)
@@ -1003,5 +1346,42 @@ public actor PhotosRelayPipeline: ManagedPipeline {
   private func emit(_ level: PipelineEvent.Level, _ summary: String) {
     lastActivityAt = Date()
     onEvent?(PipelineEvent(pipelineID: id, level: level, summary: summary))
+  }
+
+  private func emitProgress(
+    phase: String,
+    processedInRun: Int,
+    bytesTransferredInRun: Int64,
+    itemsPerMinute: Double? = nil,
+    bytesPerSecond: Double? = nil,
+    estimatedSecondsRemaining: TimeInterval? = nil,
+    currentAssetFilename: String? = nil
+  ) {
+    liveProcessedCount = processedInRun
+    let counts = try? inventoryStore.countsSummary()
+    let verified = counts?.verifiedCount ?? 0
+    let pending = (counts?.pendingCount ?? 0) + (counts?.discoveredCount ?? 0)
+    let total = counts?.totalBaseline ?? (liveTotalCount ?? 0)
+    liveTotalCount = total
+    onProgress?(
+      PhotosProgressUpdate(
+        phase: phase,
+        state: state,
+        processedInRun: processedInRun,
+        verifiedCount: verified,
+        pendingCount: pending,
+        totalBaseline: total,
+        bytesTransferredInRun: bytesTransferredInRun,
+        itemsPerMinute: itemsPerMinute,
+        bytesPerSecond: bytesPerSecIfAvailable(bytesPerSecond),
+        estimatedSecondsRemaining: estimatedSecondsRemaining,
+        currentAssetFilename: currentAssetFilename
+      )
+    )
+  }
+
+  private func bytesPerSecIfAvailable(_ raw: Double?) -> Double? {
+    guard let raw, raw > 0 else { return nil }
+    return raw
   }
 }

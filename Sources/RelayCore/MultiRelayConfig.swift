@@ -328,6 +328,67 @@ public struct AdditionalSourcesConfig: Codable, Sendable, Equatable {
   }
 }
 
+public struct RelayThrottleConfig: Codable, Sendable, Equatable {
+  /// 0 = unlimited
+  public var maxItemsPerMinute: Int
+  /// 0 = unlimited
+  public var maxUploadMBPerSecond: Double
+  /// 0 = none
+  public var batchCooldownSeconds: Double
+  public var maxConcurrentUploads: Int
+  public var pauseOnBatteryPower: Bool
+  public var pauseInLowPowerMode: Bool
+  public var quietHoursEnabled: Bool
+  public var quietHoursStartHour: Int
+  public var quietHoursEndHour: Int
+  public var maxRetryAttempts: Int
+  public var retryBaseDelaySeconds: Double
+
+  public init(
+    maxItemsPerMinute: Int = 0,
+    maxUploadMBPerSecond: Double = 0,
+    batchCooldownSeconds: Double = 0,
+    maxConcurrentUploads: Int = 2,
+    pauseOnBatteryPower: Bool = false,
+    pauseInLowPowerMode: Bool = false,
+    quietHoursEnabled: Bool = false,
+    quietHoursStartHour: Int = 22,
+    quietHoursEndHour: Int = 7,
+    maxRetryAttempts: Int = 5,
+    retryBaseDelaySeconds: Double = 2.0
+  ) {
+    self.maxItemsPerMinute = max(0, maxItemsPerMinute)
+    self.maxUploadMBPerSecond = max(0, maxUploadMBPerSecond)
+    self.batchCooldownSeconds = max(0, batchCooldownSeconds)
+    self.maxConcurrentUploads = max(1, min(maxConcurrentUploads, 8))
+    self.pauseOnBatteryPower = pauseOnBatteryPower
+    self.pauseInLowPowerMode = pauseInLowPowerMode
+    self.quietHoursEnabled = quietHoursEnabled
+    self.quietHoursStartHour = max(0, min(quietHoursStartHour, 23))
+    self.quietHoursEndHour = max(0, min(quietHoursEndHour, 23))
+    self.maxRetryAttempts = max(1, min(maxRetryAttempts, 20))
+    self.retryBaseDelaySeconds = max(0.25, retryBaseDelaySeconds)
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      maxItemsPerMinute: try c.decodeIfPresent(Int.self, forKey: .maxItemsPerMinute) ?? 0,
+      maxUploadMBPerSecond: try c.decodeIfPresent(Double.self, forKey: .maxUploadMBPerSecond) ?? 0,
+      batchCooldownSeconds: try c.decodeIfPresent(Double.self, forKey: .batchCooldownSeconds) ?? 0,
+      maxConcurrentUploads: try c.decodeIfPresent(Int.self, forKey: .maxConcurrentUploads) ?? 2,
+      pauseOnBatteryPower: try c.decodeIfPresent(Bool.self, forKey: .pauseOnBatteryPower) ?? false,
+      pauseInLowPowerMode: try c.decodeIfPresent(Bool.self, forKey: .pauseInLowPowerMode) ?? false,
+      quietHoursEnabled: try c.decodeIfPresent(Bool.self, forKey: .quietHoursEnabled) ?? false,
+      quietHoursStartHour: try c.decodeIfPresent(Int.self, forKey: .quietHoursStartHour) ?? 22,
+      quietHoursEndHour: try c.decodeIfPresent(Int.self, forKey: .quietHoursEndHour) ?? 7,
+      maxRetryAttempts: try c.decodeIfPresent(Int.self, forKey: .maxRetryAttempts) ?? 5,
+      retryBaseDelaySeconds: try c.decodeIfPresent(Double.self, forKey: .retryBaseDelaySeconds)
+        ?? 2.0
+    )
+  }
+}
+
 public struct MultiRelayConfig: Codable, Sendable, Equatable {
   public var schemaVersion: Int
   public var messagesGmailEnabled: Bool
@@ -337,6 +398,7 @@ public struct MultiRelayConfig: Codable, Sendable, Equatable {
   public var photos: PhotosPipelineConfig
   public var destinations: [DestinationConfig]
   public var additionalSources: AdditionalSourcesConfig
+  public var throttle: RelayThrottleConfig
 
   public init(
     schemaVersion: Int = 2,
@@ -346,7 +408,8 @@ public struct MultiRelayConfig: Codable, Sendable, Equatable {
     legacyMigratedAt: Date? = nil,
     photos: PhotosPipelineConfig = PhotosPipelineConfig(),
     destinations: [DestinationConfig] = [],
-    additionalSources: AdditionalSourcesConfig = AdditionalSourcesConfig()
+    additionalSources: AdditionalSourcesConfig = AdditionalSourcesConfig(),
+    throttle: RelayThrottleConfig = RelayThrottleConfig()
   ) {
     self.schemaVersion = schemaVersion
     self.messagesGmailEnabled = messagesGmailEnabled
@@ -356,6 +419,30 @@ public struct MultiRelayConfig: Codable, Sendable, Equatable {
     self.photos = photos
     self.destinations = destinations
     self.additionalSources = additionalSources
+    self.throttle = throttle
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 2
+    self.messagesGmailEnabled =
+      try c.decodeIfPresent(Bool.self, forKey: .messagesGmailEnabled) ?? true
+    self.legacyConfigPath =
+      try c.decodeIfPresent(String.self, forKey: .legacyConfigPath)
+      ?? RelayCorePaths.legacyConfigFile.path
+    self.legacyStateDatabasePath =
+      try c.decodeIfPresent(String.self, forKey: .legacyStateDatabasePath)
+      ?? RelayCorePaths.legacyStateDatabase.path
+    self.legacyMigratedAt = try c.decodeIfPresent(Date.self, forKey: .legacyMigratedAt)
+    self.photos =
+      try c.decodeIfPresent(PhotosPipelineConfig.self, forKey: .photos) ?? PhotosPipelineConfig()
+    self.destinations =
+      try c.decodeIfPresent([DestinationConfig].self, forKey: .destinations) ?? []
+    self.additionalSources =
+      try c.decodeIfPresent(AdditionalSourcesConfig.self, forKey: .additionalSources)
+      ?? AdditionalSourcesConfig()
+    self.throttle =
+      try c.decodeIfPresent(RelayThrottleConfig.self, forKey: .throttle) ?? RelayThrottleConfig()
   }
 }
 

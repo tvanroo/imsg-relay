@@ -44,7 +44,7 @@ struct SettingsView: View {
       Group {
         switch selection ?? .overview {
         case .overview:
-          OverviewDashboardView(vm: vm)
+          OverviewDashboardView(vm: vm, selection: $selection)
         case .messagesGmail:
           MessagesRelaySectionView(vm: vm)
         case .photosArchive:
@@ -93,6 +93,16 @@ struct SettingsView: View {
               vm.openPhotosSettings()
             }
             .controlSize(.small)
+          } else if err.localizedCaseInsensitiveContains("local network") {
+            Button("Check LAN") {
+              vm.requestLocalNetworkPermission()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            Button("Open LAN Settings") {
+              vm.openLocalNetworkSettings()
+            }
+            .controlSize(.small)
           } else if let url = vm.extractActivationURL(from: err) {
             Button("Enable API in Google Cloud") {
               #if os(macOS)
@@ -130,6 +140,8 @@ struct SettingsView: View {
 
 private struct OverviewDashboardView: View {
   @ObservedObject var vm: RelayViewModel
+  @Binding var selection: SidebarSection?
+  @State private var showThrottleSheet = false
 
   var body: some View {
     RelayPageContainer {
@@ -204,6 +216,15 @@ private struct OverviewDashboardView: View {
             actionLabel: "Open Settings",
             action: { vm.openPhotosSettings() }
           )
+          Divider()
+          PermissionRow(
+            granted: vm.localNetworkStatus == .granted,
+            title: localNetworkPermissionTitle,
+            secondaryLabel: vm.localNetworkStatus == .granted ? nil : "Prompt / Check LAN",
+            secondaryAction: { vm.requestLocalNetworkPermission() },
+            actionLabel: "Open Settings",
+            action: { vm.openLocalNetworkSettings() }
+          )
         }
 
         Divider().padding(.vertical, 2)
@@ -228,60 +249,61 @@ private struct OverviewDashboardView: View {
       }
 
       RelayCard(
-        title: "Supervised Pipeline Health",
+        title: "Rate Limits, Power & Schedule Guardrails",
+        subtitle: "Prevent LAN/NAS saturation and pause heavy backfills on battery or quiet hours.",
+        systemImage: "speedometer",
+        tint: .purple
+      ) {
+        HStack(spacing: 8) {
+          let t = vm.multiConfig.throttle
+          RelayPill(
+            text: t.maxItemsPerMinute > 0 ? "\(t.maxItemsPerMinute) items/min" : "Unlimited Rate",
+            tint: t.maxItemsPerMinute > 0 ? .blue : .secondary
+          )
+          RelayPill(
+            text: t.maxUploadMBPerSecond > 0
+              ? "\(Int(t.maxUploadMBPerSecond)) MB/s Cap" : "Unlimited Speed",
+            tint: t.maxUploadMBPerSecond > 0 ? .blue : .secondary
+          )
+          if t.batchCooldownSeconds > 0 {
+            RelayPill(text: "\(Int(t.batchCooldownSeconds))s Cooldown", tint: .indigo)
+          }
+          if t.pauseOnBatteryPower || t.pauseInLowPowerMode {
+            RelayPill(text: "Power Guard On", tint: .green)
+          }
+          if t.quietHoursEnabled {
+            RelayPill(
+              text: String(format: "Quiet %02d–%02d", t.quietHoursStartHour, t.quietHoursEndHour),
+              tint: .indigo
+            )
+          }
+          Spacer()
+          Button("Configure Limits…") {
+            showThrottleSheet = true
+          }
+          .controlSize(.small)
+        }
+      }
+
+      RelayCard(
+        title: "Configured Relays & Live Progress",
         subtitle:
-          "Each pipeline runs independently — a paused destination never interrupts Messages.",
+          "Live unified status, throughput, pause/resume, and quick edit controls for every configured relay.",
         systemImage: "waveform.path.ecg",
         tint: .teal
       ) {
-        if vm.pipelineSnapshots.isEmpty {
-          Text("Messages -> Gmail: \(vm.statusMessage)")
+        if vm.relayProgressCards.isEmpty {
+          Text("No relays enabled yet. Enable Messages -> Gmail or configure a Photos destination.")
             .font(.callout)
             .foregroundStyle(.secondary)
         } else {
-          LazyVGrid(
-            columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
-            spacing: 12
-          ) {
-            ForEach(vm.pipelineSnapshots) { snap in
-              VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                  Circle()
-                    .fill(snap.state.isHealthy ? .green : .orange)
-                    .frame(width: 8, height: 8)
-                  Text(snap.displayName)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                  Spacer()
-                  RelayPill(
-                    text: snap.state.rawValue,
-                    tint: snap.state.isHealthy ? .green : .orange
-                  )
-                }
-                Text("Pending queue: \(snap.pendingCount)")
-                  .font(.caption)
-                  .foregroundStyle(.secondary)
-                if let delivered = snap.lastVerifiedDeliveryAt {
-                  Text("Last delivery: \(delivered, style: .relative)")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                }
-                if let err = snap.errorMessage {
-                  Text(err)
-                    .font(.caption2)
-                    .foregroundStyle(.red)
-                    .lineLimit(2)
-                }
-              }
-              .padding(12)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                  .fill(Color(nsColor: .windowBackgroundColor).opacity(0.65))
-              )
-              .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                  .stroke(Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 1)
+          VStack(spacing: 12) {
+            ForEach(vm.relayProgressCards) { card in
+              OverviewRelayProgressCard(
+                card: card,
+                onTogglePause: { vm.toggleRelayCardPause(id: card.id) },
+                onRunOrStop: { vm.runRelayCardAction(id: card.id) },
+                onEdit: { selection = card.editSection }
               )
             }
           }
@@ -306,6 +328,123 @@ private struct OverviewDashboardView: View {
         }
       }
     }
+    .sheet(isPresented: $showThrottleSheet) {
+      RelayThrottleSettingsSheet(vm: vm)
+    }
+  }
+
+  private var localNetworkPermissionTitle: String {
+    switch vm.localNetworkStatus {
+    case .granted:
+      return "Local Network (LAN): Authorized (LAN Immich / Bonjour / SMB reachable)"
+    case .denied:
+      return "Local Network (LAN): Denied — enable Mac Relay in System Settings -> Local Network"
+    case .unknown:
+      return "Local Network (LAN): Click Prompt / Check LAN to verify local server access"
+    }
+  }
+}
+
+private struct OverviewRelayProgressCard: View {
+  let card: RelayCardSnapshot
+  let onTogglePause: () -> Void
+  let onRunOrStop: () -> Void
+  let onEdit: () -> Void
+
+  private var stateTint: Color {
+    switch card.state {
+    case .running, .syncing: return card.state == .syncing ? .blue : .green
+    case .paused, .pausedPower, .pausedSchedule, .pausedRateLimit: return .orange
+    case .idle: return .secondary
+    case .pausedDiskFull, .permissionDenied, .destinationOffline, .degraded, .error: return .red
+    }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(alignment: .top, spacing: 12) {
+        RelayIconBadge(systemImage: card.systemImage, tint: card.tint, size: 36)
+
+        VStack(alignment: .leading, spacing: 3) {
+          HStack(spacing: 8) {
+            Text(card.title)
+              .font(.headline)
+            RelayPill(text: card.state.displayLabel, tint: stateTint)
+            if card.isBusy {
+              ProgressView().controlSize(.mini)
+            }
+          }
+          Text(card.destinationSummary)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+        }
+
+        Spacer(minLength: 8)
+
+        HStack(spacing: 6) {
+          Button(card.isPaused ? "Resume" : "Pause") {
+            onTogglePause()
+          }
+          .controlSize(.small)
+
+          Button(card.isBusy ? "Stop" : (card.id == "photos_archive" ? "Backfill" : "Sync Now")) {
+            onRunOrStop()
+          }
+          .controlSize(.small)
+
+          Button("Edit") {
+            onEdit()
+          }
+          .buttonStyle(.borderedProminent)
+          .controlSize(.small)
+        }
+      }
+
+      if let fraction = card.progressFraction {
+        ProgressView(value: fraction)
+          .progressViewStyle(.linear)
+          .tint(card.isPaused ? .orange : card.tint)
+      }
+
+      HStack(spacing: 10) {
+        Text(card.progressSummary)
+          .font(.caption.weight(.medium))
+          .foregroundStyle(.primary)
+        Spacer()
+        if let tp = card.throughputSummary {
+          Text(tp)
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+      }
+
+      if let op = card.activeOperation, !op.isEmpty {
+        Text(op)
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .truncationMode(.middle)
+      }
+
+      if let err = card.errorMessage, !err.isEmpty {
+        Text(err)
+          .font(.caption2)
+          .foregroundStyle(.red)
+          .lineLimit(2)
+      }
+    }
+    .padding(14)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(
+      RoundedRectangle(cornerRadius: 10, style: .continuous)
+        .fill(Color(nsColor: .windowBackgroundColor).opacity(0.65))
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 10, style: .continuous)
+        .stroke(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 1)
+    )
   }
 }
 
@@ -367,6 +506,7 @@ private struct PhotosArchiveView: View {
   @ObservedObject var vm: RelayViewModel
   @State private var newExcludedAlbum = ""
   @State private var editingDestination: DestinationConfig? = nil
+  @State private var showThrottleSheet = false
 
   private var primaryDestination: DestinationConfig? {
     guard let id = vm.multiConfig.photos.primaryDestinationID else { return nil }
@@ -380,9 +520,20 @@ private struct PhotosArchiveView: View {
         subtitle:
           "Sync Apple Photos to Immich Direct API or immutable NAS archives with Live Photos, RAW+JPEG, captions, and faces."
       ) {
-        Toggle("Pipeline Active", isOn: $vm.multiConfig.photos.enabled)
-          .toggleStyle(.switch)
-          .onChange(of: vm.multiConfig.photos.enabled) { _, _ in vm.saveMultiConfig() }
+        HStack(spacing: 10) {
+          RelayPill(
+            text: vm.photosPipelineState.displayLabel,
+            tint: vm.photosPipelineState == .syncing
+              ? .blue : (vm.photosPipelineState.isHealthy ? .green : .red)
+          )
+          Button("Rate Limits…") {
+            showThrottleSheet = true
+          }
+          .controlSize(.small)
+          Toggle("Pipeline Active", isOn: $vm.multiConfig.photos.enabled)
+            .toggleStyle(.switch)
+            .onChange(of: vm.multiConfig.photos.enabled) { _, _ in vm.saveMultiConfig() }
+        }
       }
 
       if !vm.photosAuthorization.canReadAssets {
@@ -510,6 +661,42 @@ private struct PhotosArchiveView: View {
 
           if vm.isRunningPhotosTask {
             ProgressView().controlSize(.small)
+            Button("Pause") { vm.pausePhotosPipeline() }
+              .controlSize(.small)
+            Button("Stop", role: .destructive) { vm.cancelPhotosTask() }
+              .controlSize(.small)
+          } else if vm.isPhotosPaused || vm.photosPipelineState == .paused {
+            Button("Resume") { vm.resumePhotosPipeline() }
+              .buttonStyle(.borderedProminent)
+              .controlSize(.small)
+          }
+        }
+
+        if let counts = vm.photosCounts, counts.totalBaseline > 0 {
+          let fraction = min(1.0, Double(counts.verifiedCount) / Double(counts.totalBaseline))
+          VStack(alignment: .leading, spacing: 4) {
+            ProgressView(value: fraction)
+              .progressViewStyle(.linear)
+            HStack {
+              Text(
+                "\(counts.verifiedCount) / \(counts.totalBaseline) verified (\(Int((fraction * 100).rounded()))%)"
+              )
+              .font(.caption.monospacedDigit())
+              .foregroundStyle(.secondary)
+              Spacer()
+              if let prog = vm.photosProgress {
+                if let ipm = prog.itemsPerMinute, ipm > 0 {
+                  Text(String(format: "%.1f items/min", ipm))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                }
+                if let bps = prog.bytesPerSecond, bps > 0 {
+                  Text(String(format: "%.1f MB/s", bps / 1_048_576.0))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                }
+              }
+            }
           }
         }
 
@@ -643,6 +830,9 @@ private struct PhotosArchiveView: View {
     }
     .sheet(item: $editingDestination) { dest in
       DestinationEditorSheet(vm: vm, existing: dest)
+    }
+    .sheet(isPresented: $showThrottleSheet) {
+      RelayThrottleSettingsSheet(vm: vm)
     }
   }
 }

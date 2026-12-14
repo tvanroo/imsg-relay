@@ -44,6 +44,26 @@ public struct PhotosInventoryCounts: Codable, Sendable, Equatable {
   public let sourceDeletedRetainedCount: Int
   public let lastVerifiedDeliveryAt: Date?
 
+  public init(
+    totalBaseline: Int = 0,
+    discoveredCount: Int = 0,
+    pendingCount: Int = 0,
+    verifiedCount: Int = 0,
+    excludedCount: Int = 0,
+    conflictCount: Int = 0,
+    sourceDeletedRetainedCount: Int = 0,
+    lastVerifiedDeliveryAt: Date? = nil
+  ) {
+    self.totalBaseline = totalBaseline
+    self.discoveredCount = discoveredCount
+    self.pendingCount = pendingCount
+    self.verifiedCount = verifiedCount
+    self.excludedCount = excludedCount
+    self.conflictCount = conflictCount
+    self.sourceDeletedRetainedCount = sourceDeletedRetainedCount
+    self.lastVerifiedDeliveryAt = lastVerifiedDeliveryAt
+  }
+
   public var accountedTotal: Int {
     discoveredCount + pendingCount + verifiedCount + excludedCount + conflictCount
       + sourceDeletedRetainedCount

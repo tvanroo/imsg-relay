@@ -55,7 +55,7 @@ cd imsg-relay
 cp -R "build/Mac Relay.app" "/Applications/Mac Relay.app"
 open "/Applications/Mac Relay.app"
 ```
-*(For distribution, `VERSION=2.2.0 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh` builds a Developer ID–signed, Apple-notarized, stapled `.dmg`.)*
+*(For distribution, `VERSION=2.3.0 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh` builds a Developer ID–signed, Apple-notarized, stapled `.dmg`.)*
 
 ### 2. Configure Google Cloud OAuth (~2 minutes, for Messages → Gmail)
 Follow [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md) to create a **Desktop app** OAuth Client ID with **Gmail API** and **Google People API** enabled:
@@ -64,9 +64,9 @@ Follow [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md) to create a **Desktop app** OA
 
 ### 3. Complete the Proactive Permissions Checklist (`com.mac-relay.app`)
 Click **Mac Relay** in your menu bar → **Open Mac Relay… → Overview → Request & Verify All Permissions**:
-1. **Apple Photos & Apple Contacts:** Whenever macOS status is `.notDetermined`, Mac Relay automatically activates and raises the native macOS permission dialog so `Mac Relay.app` registers immediately in **System Settings → Privacy & Security**.
+1. **Apple Photos, Apple Contacts & Local Network (LAN):** Whenever macOS status is `.notDetermined`, Mac Relay automatically activates and raises the native macOS permission dialogs so `Mac Relay.app` registers in **System Settings → Privacy & Security → Photos / Contacts / Local Network** (allowing Bonjour & LAN Immich/NAS connections).
 2. **Full Disk Access:** Add `/Applications/Mac Relay.app` (required for read-only `chat.db`, `Photos.sqlite`, and `NoteStore.sqlite`). Use **Reveal App** and **Relaunch App** right from Overview if needed.
-3. **Persistent Health Monitoring:** A built-in health check runs on app activation and every 30 seconds — as soon as a missing permission is granted (or an NFS/SMB endpoint recovers), paused pipelines resume automatically.
+3. **Unified Relay Progress, Rate Limits & Health Monitor:** Overview displays one unified live progress card per configured relay (Pause/Resume, Backfill/Stop, throughput & ETA, Edit) alongside configurable Rate Limits, Power/Battery guards, and Quiet Hours scheduling. A persistent health check runs on app activation and every 30 seconds — resuming paused pipelines once permissions or share endpoints recover.
 
 *(Upgrading from `iMsg Relay.app`? Your existing Messages state DB, config, and OAuth Keychain tokens are preserved automatically — just enable the macOS permissions above for `Mac Relay.app`.)*
 
