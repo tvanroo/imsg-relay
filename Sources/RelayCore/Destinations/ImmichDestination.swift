@@ -653,13 +653,22 @@ public actor ImmichDestination: ArchiveDestination {
       appendFormField(&body, boundary: boundary, name: "livePhotoVideoId", value: livePhotoVideoID)
     }
 
+    let uploadFilename =
+      manifest?.components
+      .first(where: { $0.filename == item.filename })?
+      .originalFilename
+      .flatMap {
+        let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+      } ?? item.filename
+
     let mediaBytes = try Data(contentsOf: item.url)
     appendFormFile(
       &body,
       boundary: boundary,
       name: "assetData",
-      filename: item.filename,
-      contentType: Self.mimeType(forFilename: item.filename),
+      filename: uploadFilename,
+      contentType: Self.mimeType(forFilename: uploadFilename),
       data: mediaBytes
     )
 
@@ -668,7 +677,7 @@ public actor ImmichDestination: ArchiveDestination {
         &body,
         boundary: boundary,
         name: "sidecarData",
-        filename: "\(item.filename).xmp",
+        filename: "\(uploadFilename).xmp",
         contentType: "application/rdf+xml",
         data: sidecarXMP
       )

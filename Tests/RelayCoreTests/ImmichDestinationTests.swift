@@ -444,10 +444,10 @@ struct ImmichDestinationTests {
     let comps = [
       ManifestComponent(
         role: "original_photo", filename: "original.heic", byteSize: Int64(heicBytes.count),
-        sha256: DigestUtils.sha256Hex(data: heicBytes)),
+        sha256: DigestUtils.sha256Hex(data: heicBytes), originalFilename: "IMG_5643.HEIC"),
       ManifestComponent(
         role: "paired_live_video", filename: "original_live.mov", byteSize: Int64(movBytes.count),
-        sha256: DigestUtils.sha256Hex(data: movBytes)),
+        sha256: DigestUtils.sha256Hex(data: movBytes), originalFilename: "IMG_5643.MOV"),
       ManifestComponent(
         role: "alternate_raw_or_jpeg", filename: "alternate.dng", byteSize: Int64(rawBytes.count),
         sha256: DigestUtils.sha256Hex(data: rawBytes)),
@@ -496,8 +496,8 @@ struct ImmichDestinationTests {
 
     let uploads = await server.uploadCalls
     #expect(uploads.count == 3)
-    #expect(uploads[0].filename == "original_live.mov")
-    #expect(uploads[1].filename == "original.heic")
+    #expect(uploads[0].filename == "IMG_5643.MOV")
+    #expect(uploads[1].filename == "IMG_5643.HEIC")
     #expect(uploads[1].livePhotoVideoId == "immich-asset-1")
     #expect(uploads[1].hasSidecar == true)
     #expect(uploads[2].filename == "alternate.dng")

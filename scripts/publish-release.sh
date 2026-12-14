@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-VERSION="${1:-${VERSION:-2.1.0}}"
+VERSION="${1:-${VERSION:-2.1.1}}"
 TAG="v${VERSION}"
 REPO="${GITHUB_REPO:-tvanroo/imsg-relay}"
 DMG_PATH="$ROOT_DIR/dist/Mac-Relay-${VERSION}-arm64.dmg"

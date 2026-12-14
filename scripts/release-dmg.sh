@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-VERSION="${VERSION:-2.1.0}"
+VERSION="${VERSION:-2.1.1}"
 APP_NAME="${APP_NAME:-Mac Relay}"
 APP_BUNDLE="$ROOT_DIR/build/${APP_NAME}.app"
 DMG_NAME="Mac-Relay-${VERSION}-arm64.dmg"
