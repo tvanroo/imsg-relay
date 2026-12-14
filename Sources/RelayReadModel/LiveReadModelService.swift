@@ -120,7 +120,8 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
     )
 
     let snapshotTime = decodedCursor?.snapshotTime ?? now()
-    let snapshotMicros = decodedCursor?.snapshotTimeMicros ?? MCPTokenCodec.timestampMicros(snapshotTime)
+    let snapshotMicros =
+      decodedCursor?.snapshotTimeMicros ?? MCPTokenCodec.timestampMicros(snapshotTime)
     let limitHint = decodedCursor == nil ? clampedLimit * 2 : 250
 
     let records = try await fetchRecords(source: source, query: nil, limitHint: limitHint)
@@ -136,7 +137,8 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
       policy: policy
     )
 
-    try await reverifyAccess(source: source, caller: caller, expectedVersion: policy.policyVersion, requirePreview: false)
+    try await reverifyAccess(
+      source: source, caller: caller, expectedVersion: policy.policyVersion, requirePreview: false)
     return page
   }
 
@@ -163,7 +165,8 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
     )
 
     let snapshotTime = decodedCursor?.snapshotTime ?? now()
-    let snapshotMicros = decodedCursor?.snapshotTimeMicros ?? MCPTokenCodec.timestampMicros(snapshotTime)
+    let snapshotMicros =
+      decodedCursor?.snapshotTimeMicros ?? MCPTokenCodec.timestampMicros(snapshotTime)
     let limitHint = decodedCursor == nil ? clampedLimit * 2 : 250
 
     let records = try await fetchRecords(source: source, query: query, limitHint: limitHint)
@@ -182,7 +185,8 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
       policy: policy
     )
 
-    try await reverifyAccess(source: source, caller: caller, expectedVersion: policy.policyVersion, requirePreview: false)
+    try await reverifyAccess(
+      source: source, caller: caller, expectedVersion: policy.policyVersion, requirePreview: false)
     return page
   }
 
@@ -226,7 +230,8 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
       throw MCPErrorPayload.resultTooLarge()
     }
 
-    try await reverifyAccess(source: source, caller: caller, expectedVersion: policy.policyVersion, requirePreview: false)
+    try await reverifyAccess(
+      source: source, caller: caller, expectedVersion: policy.policyVersion, requirePreview: false)
     return detail
   }
 
@@ -245,7 +250,8 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
     let rawImageData = try await photos.loadLocalStillImageData(matching: decodedID.keyMatch)
     let sanitized = try PhotoPreviewSanitizer.sanitizeStillImage(data: rawImageData)
 
-    try await reverifyAccess(source: .photos, caller: caller, expectedVersion: policy.policyVersion, requirePreview: true)
+    try await reverifyAccess(
+      source: .photos, caller: caller, expectedVersion: policy.policyVersion, requirePreview: true)
 
     return MCPPhotoPreview(
       id: id,
@@ -261,7 +267,9 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
 extension LiveReadModelService {
   // MARK: - Internal Helpers
 
-  private func enforceSourceAccess(source: MCPSource, caller: MCPCallerKind) async throws -> MCPPolicySnapshot {
+  private func enforceSourceAccess(source: MCPSource, caller: MCPCallerKind) async throws
+    -> MCPPolicySnapshot
+  {
     let policy = policyStore.snapshot()
     guard policy.isAllowed(source: source, for: caller) else {
       throw MCPErrorPayload.sourceDenied()
@@ -377,7 +385,8 @@ extension LiveReadModelService {
     policy: MCPPolicySnapshot
   ) throws -> MCPItemsPage {
     let previewPermitted = policy.isPhotoPreviewAllowed(for: caller)
-    let sorted = records
+    let sorted =
+      records
       .filter { $0.timestampMicros.map { $0 <= snapshotMicros } ?? true }
       .sorted(by: NormalizedSourceRecord.newestFirstOrder)
 

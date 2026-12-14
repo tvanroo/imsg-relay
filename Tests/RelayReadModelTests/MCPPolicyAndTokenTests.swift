@@ -120,7 +120,8 @@ struct MCPPolicyAndTokenTests {
   func cursorLifecycleAndSecurity() throws {
     let clock = TestClock(Date(timeIntervalSince1970: 1_765_740_000))
     let codec = MCPTokenCodec(key: SymmetricKey(size: .bits256), now: { clock.now() })
-    let caller = MCPCallerKind.remote(grantID: "grant-1", approvedSources: [.messages], previewAllowed: false)
+    let caller = MCPCallerKind.remote(
+      grantID: "grant-1", approvedSources: [.messages], previewAllowed: false)
 
     let cursor = try codec.encodeCursor(
       source: .messages,
@@ -223,35 +224,43 @@ struct MCPPolicyAndTokenTests {
   func itemIDLifecycleAndBounds() throws {
     let clock = TestClock(Date(timeIntervalSince1970: 1_765_740_000))
     let codec = MCPTokenCodec(key: SymmetricKey(size: .bits256), now: { clock.now() })
-    let callerA = MCPCallerKind.remote(grantID: "grant-A", approvedSources: [.photos, .voiceMemos], previewAllowed: true)
-    let callerB = MCPCallerKind.remote(grantID: "grant-B", approvedSources: [.photos, .voiceMemos], previewAllowed: true)
+    let callerA = MCPCallerKind.remote(
+      grantID: "grant-A", approvedSources: [.photos, .voiceMemos], previewAllowed: true)
+    let callerB = MCPCallerKind.remote(
+      grantID: "grant-B", approvedSources: [.photos, .voiceMemos], previewAllowed: true)
 
     let rawRowKey = "secret-rowid-987654"
-    let idShort = try codec.encodeItemID(source: .messages, rawRecordKey: rawRowKey, caller: callerA, policyVersion: 2)
+    let idShort = try codec.encodeItemID(
+      source: .messages, rawRecordKey: rawRowKey, caller: callerA, policyVersion: 2)
     #expect(idShort.count >= 22 && idShort.count <= 160)
     #expect(!idShort.contains("987654"))
     #expect(idShort.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" })
 
-    let decodedShort = try codec.decodeItemID(idShort, expectedSource: .messages, expectedCaller: callerA, expectedPolicyVersion: 2)
+    let decodedShort = try codec.decodeItemID(
+      idShort, expectedSource: .messages, expectedCaller: callerA, expectedPolicyVersion: 2)
     #expect(decodedShort.keyMatch.matches(rawRowKey))
     #expect(!decodedShort.keyMatch.matches("other"))
 
     // Long record key (> 58 UTF-8 bytes) stays <= 160 chars and still matches by SHA-256 digest.
     let longKey = String(repeating: "voice-memo-conference-recording-", count: 4) + ".m4a"
-    let idLong = try codec.encodeItemID(source: .voiceMemos, rawRecordKey: longKey, caller: callerA, policyVersion: 2)
+    let idLong = try codec.encodeItemID(
+      source: .voiceMemos, rawRecordKey: longKey, caller: callerA, policyVersion: 2)
     #expect(idLong.count >= 22 && idLong.count <= 160)
-    let decodedLong = try codec.decodeItemID(idLong, expectedSource: .voiceMemos, expectedCaller: callerA, expectedPolicyVersion: 2)
+    let decodedLong = try codec.decodeItemID(
+      idLong, expectedSource: .voiceMemos, expectedCaller: callerA, expectedPolicyVersion: 2)
     #expect(decodedLong.keyMatch.matches(longKey))
 
     // Caller mismatch rejected.
     #expect(throws: MCPTokenError.callerMismatch) {
-      _ = try codec.decodeItemID(idShort, expectedSource: .messages, expectedCaller: callerB, expectedPolicyVersion: 2)
+      _ = try codec.decodeItemID(
+        idShort, expectedSource: .messages, expectedCaller: callerB, expectedPolicyVersion: 2)
     }
 
     // Expiration after 900s.
     clock.advance(by: 901)
     #expect(throws: MCPTokenError.expired) {
-      _ = try codec.decodeItemID(idShort, expectedSource: .messages, expectedCaller: callerA, expectedPolicyVersion: 2)
+      _ = try codec.decodeItemID(
+        idShort, expectedSource: .messages, expectedCaller: callerA, expectedPolicyVersion: 2)
     }
   }
 

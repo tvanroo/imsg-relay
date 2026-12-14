@@ -169,14 +169,20 @@ public struct NormalizedSourceRecord: Sendable, Equatable {
 
   public func matchesLiteralQuery(_ normalizedQuery: String) -> Bool {
     guard !normalizedQuery.isEmpty else { return false }
-    if title.precomposedStringWithCanonicalMapping.range(of: normalizedQuery, options: [.caseInsensitive]) != nil {
+    if title.precomposedStringWithCanonicalMapping.range(
+      of: normalizedQuery, options: [.caseInsensitive]) != nil
+    {
       return true
     }
-    if snippet.precomposedStringWithCanonicalMapping.range(of: normalizedQuery, options: [.caseInsensitive]) != nil {
+    if snippet.precomposedStringWithCanonicalMapping.range(
+      of: normalizedQuery, options: [.caseInsensitive]) != nil
+    {
       return true
     }
     for field in searchableFields {
-      if field.precomposedStringWithCanonicalMapping.range(of: normalizedQuery, options: [.caseInsensitive]) != nil {
+      if field.precomposedStringWithCanonicalMapping.range(
+        of: normalizedQuery, options: [.caseInsensitive]) != nil
+      {
         return true
       }
     }
@@ -266,7 +272,9 @@ public struct NormalizedSourceRecord: Sendable, Equatable {
     }
   }
 
-  public static func newestFirstOrder(_ lhs: NormalizedSourceRecord, _ rhs: NormalizedSourceRecord) -> Bool {
+  public static func newestFirstOrder(_ lhs: NormalizedSourceRecord, _ rhs: NormalizedSourceRecord)
+    -> Bool
+  {
     switch (lhs.timestampMicros, rhs.timestampMicros) {
     case (.some(let lts), .some(let rts)):
       if lts != rts { return lts > rts }
@@ -285,8 +293,10 @@ public struct NormalizedSourceRecord: Sendable, Equatable {
 
 public protocol MessagesSourceReading: Sendable {
   func listEligibleMessages(limitHint: Int) async throws -> [NormalizedSourceRecord]
-  func searchEligibleMessages(query: String, limitHint: Int) async throws -> [NormalizedSourceRecord]
-  func readEligibleMessage(matching keyMatch: MCPRecordKeyMatch) async throws -> NormalizedSourceRecord?
+  func searchEligibleMessages(query: String, limitHint: Int) async throws
+    -> [NormalizedSourceRecord]
+  func readEligibleMessage(matching keyMatch: MCPRecordKeyMatch) async throws
+    -> NormalizedSourceRecord?
 }
 
 public protocol PhotosSourceReading: Sendable {

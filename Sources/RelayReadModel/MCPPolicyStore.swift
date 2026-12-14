@@ -1,10 +1,11 @@
+import Foundation
+import RelayCore
+
 #if canImport(Darwin)
   import Darwin
 #elseif canImport(Glibc)
   import Glibc
 #endif
-import Foundation
-import RelayCore
 
 public struct MCPPolicySnapshot: Codable, Equatable, Sendable {
   public var policyVersion: Int
@@ -55,7 +56,8 @@ public struct MCPPolicySnapshot: Codable, Equatable, Sendable {
     let decodedRemote = try container.decode(Set<MCPSource>.self, forKey: .remote)
     let previewAllowed = try container.decode(Bool.self, forKey: .photoPreviewAllowed)
     let versions = try container.decode([String: Int].self, forKey: .sourceVersions)
-    let gmailFallback = try container.decodeIfPresent(Bool.self, forKey: .gmailFallbackActive) ?? false
+    let gmailFallback =
+      try container.decodeIfPresent(Bool.self, forKey: .gmailFallbackActive) ?? false
 
     self.policyVersion = version
     self.local = decodedLocal
@@ -193,7 +195,9 @@ public final class MCPPolicyStore: MCPPolicyProviding, @unchecked Sendable {
         }
       }
 
-      if next == previous && FileManager.default.fileExists(atPath: fileURL.path) && !corruptOnLastLoad {
+      if next == previous && FileManager.default.fileExists(atPath: fileURL.path)
+        && !corruptOnLastLoad
+      {
         return current
       }
 
@@ -204,7 +208,8 @@ public final class MCPPolicyStore: MCPPolicyProviding, @unchecked Sendable {
     }
   }
 
-  private static func loadFromDisk(fileURL: URL) -> (snapshot: MCPPolicySnapshot, wasCorrupt: Bool) {
+  private static func loadFromDisk(fileURL: URL) -> (snapshot: MCPPolicySnapshot, wasCorrupt: Bool)
+  {
     guard FileManager.default.fileExists(atPath: fileURL.path) else {
       return (.empty, false)
     }
@@ -229,7 +234,8 @@ public final class MCPPolicyStore: MCPPolicyProviding, @unchecked Sendable {
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     let data = try encoder.encode(snapshot)
 
-    let tempURL = dir.appendingPathComponent(".\(fileURL.lastPathComponent).tmp.\(UUID().uuidString)")
+    let tempURL = dir.appendingPathComponent(
+      ".\(fileURL.lastPathComponent).tmp.\(UUID().uuidString)")
     let tempPath = tempURL.path
     let mode: mode_t = S_IRUSR | S_IWUSR  // 0600
 
@@ -238,7 +244,10 @@ public final class MCPPolicyStore: MCPPolicyProviding, @unchecked Sendable {
       throw NSError(
         domain: NSPOSIXErrorDomain,
         code: Int(errno),
-        userInfo: [NSLocalizedDescriptionKey: "Failed to open policy temp file: \(String(cString: strerror(errno)))"]
+        userInfo: [
+          NSLocalizedDescriptionKey:
+            "Failed to open policy temp file: \(String(cString: strerror(errno)))"
+        ]
       )
     }
 

@@ -33,7 +33,9 @@ struct ReadModelServiceTests {
     return (store, dir)
   }
 
-  @Test("OTP/2FA messages, short codes, and RelayConfig exclusions are filtered BEFORE listing/search/read")
+  @Test(
+    "OTP/2FA messages, short codes, and RelayConfig exclusions are filtered BEFORE listing/search/read"
+  )
   func otpShortCodeAndConfigExclusions() async throws {
     let (policyStore, tempDir) = try makeTempPolicyStore()
     defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -112,7 +114,8 @@ struct ReadModelServiceTests {
       fixtureBackend: backend
     )
 
-    let page = try await service.listItems(source: .messages, limit: 10, cursor: nil, caller: .local)
+    let page = try await service.listItems(
+      source: .messages, limit: 10, cursor: nil, caller: .local)
     #expect(page.items.count == 2)
     #expect(page.nextCursor == nil)
     #expect(page.items[0].snippet == "Sounds great!")
@@ -145,7 +148,9 @@ struct ReadModelServiceTests {
     #expect(msgDetail.truncated == false)
   }
 
-  @Test("Descending timestamp ordering, stable tie-break, null timestamps last, and snapshot cursor pagination")
+  @Test(
+    "Descending timestamp ordering, stable tie-break, null timestamps last, and snapshot cursor pagination"
+  )
   func orderingAndPagination() async throws {
     let (policyStore, tempDir) = try makeTempPolicyStore()
     defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -156,9 +161,12 @@ struct ReadModelServiceTests {
     let memos = [
       VoiceMemoRecord(recordingID: "memo-a.m4a", title: "Alpha", recordedAt: t1, durationMs: 1000),
       VoiceMemoRecord(recordingID: "memo-b.m4a", title: "Bravo", recordedAt: t2, durationMs: 2000),
-      VoiceMemoRecord(recordingID: "memo-c.m4a", title: "Charlie", recordedAt: t2, durationMs: 3000),
-      VoiceMemoRecord(recordingID: "memo-nil-1.m4a", title: "Undated 1", recordedAt: nil, durationMs: 4000),
-      VoiceMemoRecord(recordingID: "memo-nil-2.m4a", title: "Undated 2", recordedAt: nil, durationMs: 5000),
+      VoiceMemoRecord(
+        recordingID: "memo-c.m4a", title: "Charlie", recordedAt: t2, durationMs: 3000),
+      VoiceMemoRecord(
+        recordingID: "memo-nil-1.m4a", title: "Undated 1", recordedAt: nil, durationMs: 4000),
+      VoiceMemoRecord(
+        recordingID: "memo-nil-2.m4a", title: "Undated 2", recordedAt: nil, durationMs: 5000),
     ]
 
     let backend = InMemoryFixtureReadBackend(voiceMemos: memos)
@@ -172,7 +180,8 @@ struct ReadModelServiceTests {
       now: { clock.now() }
     )
 
-    let full = try await service.listItems(source: .voiceMemos, limit: 10, cursor: nil, caller: .local)
+    let full = try await service.listItems(
+      source: .voiceMemos, limit: 10, cursor: nil, caller: .local)
     #expect(full.items.count == 5)
     // First two must be t2 (Bravo/Charlie), then Alpha (t1), then the two nil-timestamp items last.
     #expect(Set(full.items[0...1].map(\.title)) == ["Bravo", "Charlie"])
@@ -203,7 +212,9 @@ struct ReadModelServiceTests {
     }
   }
 
-  @Test("Policy revocation invalidates cursors/IDs with CONSENT_CHANGED and TCC/remote gates enforce access")
+  @Test(
+    "Policy revocation invalidates cursors/IDs with CONSENT_CHANGED and TCC/remote gates enforce access"
+  )
   func accessControlAndRevocation() async throws {
     let (policyStore, tempDir) = try makeTempPolicyStore()
     defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -268,7 +279,8 @@ struct ReadModelServiceTests {
     #expect(Set(localSources.map(\MCPApprovedSourceEntry.source)) == Set([.notes, .contacts]))
 
     // List page 1 (limit 1) to get an item ID and cursor for remoteNotesCaller.
-    let page1 = try await service.listItems(source: .notes, limit: 1, cursor: nil, caller: remoteNotesCaller)
+    let page1 = try await service.listItems(
+      source: .notes, limit: 1, cursor: nil, caller: remoteNotesCaller)
     let itemID = try #require(page1.items.first?.id)
     let cursor = try #require(page1.nextCursor)
 
@@ -294,7 +306,8 @@ struct ReadModelServiceTests {
     // Bumping policyVersion (e.g. toggling contacts) invalidates old cursors and IDs with CONSENT_CHANGED.
     try policyStore.setLocalEnabled(.contacts, enabled: false)
     do {
-      _ = try await service.listItems(source: .notes, limit: 1, cursor: cursor, caller: remoteNotesCaller)
+      _ = try await service.listItems(
+        source: .notes, limit: 1, cursor: cursor, caller: remoteNotesCaller)
       Issue.record("Expected CONSENT_CHANGED for old cursor")
     } catch let err as MCPErrorPayload {
       #expect(err.code == .consentChanged)
@@ -310,7 +323,8 @@ struct ReadModelServiceTests {
     // Disabling .notes in local cascades to remote -> SOURCE_DENIED.
     try policyStore.setLocalEnabled(.notes, enabled: false)
     do {
-      _ = try await service.listItems(source: .notes, limit: 10, cursor: nil, caller: remoteNotesCaller)
+      _ = try await service.listItems(
+        source: .notes, limit: 10, cursor: nil, caller: remoteNotesCaller)
       Issue.record("Expected SOURCE_DENIED")
     } catch let err as MCPErrorPayload {
       #expect(err.code == .sourceDenied)

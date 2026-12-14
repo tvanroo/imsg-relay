@@ -109,11 +109,13 @@ public struct MCPErrorPayload: Error, Codable, Equatable, Sendable {
   }
 
   public static func consentChanged() -> MCPErrorPayload {
-    MCPErrorPayload(code: .consentChanged, retryable: true, retryAfterSeconds: nil, hint: .reconnect)
+    MCPErrorPayload(
+      code: .consentChanged, retryable: true, retryAfterSeconds: nil, hint: .reconnect)
   }
 
   public static func tccRequired() -> MCPErrorPayload {
-    MCPErrorPayload(code: .tccRequired, retryable: false, retryAfterSeconds: nil, hint: .openPermissions)
+    MCPErrorPayload(
+      code: .tccRequired, retryable: false, retryAfterSeconds: nil, hint: .openPermissions)
   }
 
   public static func itemUnavailable() -> MCPErrorPayload {
@@ -129,11 +131,14 @@ public struct MCPErrorPayload: Error, Codable, Equatable, Sendable {
   }
 
   public static func rateLimited(retryAfterSeconds: Int = 5) -> MCPErrorPayload {
-    MCPErrorPayload(code: .rateLimited, retryable: true, retryAfterSeconds: retryAfterSeconds, hint: .retry)
+    MCPErrorPayload(
+      code: .rateLimited, retryable: true, retryAfterSeconds: retryAfterSeconds, hint: .retry)
   }
 
   public static func serviceUnavailable(retryAfterSeconds: Int = 10) -> MCPErrorPayload {
-    MCPErrorPayload(code: .serviceUnavailable, retryable: true, retryAfterSeconds: retryAfterSeconds, hint: .retry)
+    MCPErrorPayload(
+      code: .serviceUnavailable, retryable: true, retryAfterSeconds: retryAfterSeconds, hint: .retry
+    )
   }
 
   public static func resultTooLarge() -> MCPErrorPayload {
@@ -195,10 +200,13 @@ public enum MCPDateFormatting {
   }
 
   public static func parseISO8601(_ value: String) -> Date? {
-    if let parsed = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true, timeZone: .gmt).parse(value) {
+    if let parsed = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true, timeZone: .gmt)
+      .parse(value)
+    {
       return parsed
     }
-    return try? Date.ISO8601FormatStyle(includingFractionalSeconds: false, timeZone: .gmt).parse(value)
+    return try? Date.ISO8601FormatStyle(includingFractionalSeconds: false, timeZone: .gmt).parse(
+      value)
   }
 }
 

@@ -55,8 +55,10 @@ public enum MessageProjectionHelper {
 
     let titleCandidate = !chatName.isEmpty ? chatName : resolvedName
     let title = titleCandidate.isEmpty ? "Message" : titleCandidate
-    let participant = resolvedName.isEmpty ? (chatIdentifier.isEmpty ? "Unknown" : chatIdentifier) : resolvedName
-    let snippetSource = message.text.isEmpty
+    let participant =
+      resolvedName.isEmpty ? (chatIdentifier.isEmpty ? "Unknown" : chatIdentifier) : resolvedName
+    let snippetSource =
+      message.text.isEmpty
       ? (message.attachmentsCount > 0 ? "[\(message.attachmentsCount) attachment(s)]" : "")
       : message.text
 
@@ -124,14 +126,16 @@ public final class MessagesSourceAdapter: MessagesSourceReading, @unchecked Send
       let participants = (try? store.participants(chatID: chat.id)) ?? []
       let msgs = try store.messages(chatID: chat.id, limit: perChatBatch)
       for msg in msgs where seenRowIDs.insert(msg.rowID).inserted {
-        guard MessageProjectionHelper.isEligible(
-          message: msg,
-          chatIdentifier: chat.identifier,
-          participants: participants,
-          config: config,
-          filter: filter,
-          normalizer: normalizer
-        ) else {
+        guard
+          MessageProjectionHelper.isEligible(
+            message: msg,
+            chatIdentifier: chat.identifier,
+            participants: participants,
+            config: config,
+            filter: filter,
+            normalizer: normalizer
+          )
+        else {
           continue
         }
         collected.append(
@@ -149,7 +153,9 @@ public final class MessagesSourceAdapter: MessagesSourceReading, @unchecked Send
     return collected.sorted(by: NormalizedSourceRecord.newestFirstOrder)
   }
 
-  public func searchEligibleMessages(query: String, limitHint: Int) async throws -> [NormalizedSourceRecord] {
+  public func searchEligibleMessages(query: String, limitHint: Int) async throws
+    -> [NormalizedSourceRecord]
+  {
     let store = try storeProvider()
     let config = configProvider()
     let searchLimit = max(100, limitHint * 4)
@@ -176,14 +182,16 @@ public final class MessagesSourceAdapter: MessagesSourceReading, @unchecked Send
         participantsCache[msg.chatID] = participants
       }
       let chatIdentifier = info?.identifier ?? ""
-      guard MessageProjectionHelper.isEligible(
-        message: msg,
-        chatIdentifier: chatIdentifier,
-        participants: participants,
-        config: config,
-        filter: filter,
-        normalizer: normalizer
-      ) else {
+      guard
+        MessageProjectionHelper.isEligible(
+          message: msg,
+          chatIdentifier: chatIdentifier,
+          participants: participants,
+          config: config,
+          filter: filter,
+          normalizer: normalizer
+        )
+      else {
         return
       }
       recordsByRowID[msg.rowID] = MessageProjectionHelper.normalize(
@@ -213,7 +221,9 @@ public final class MessagesSourceAdapter: MessagesSourceReading, @unchecked Send
     return combined.sorted(by: NormalizedSourceRecord.newestFirstOrder)
   }
 
-  public func readEligibleMessage(matching keyMatch: MCPRecordKeyMatch) async throws -> NormalizedSourceRecord? {
+  public func readEligibleMessage(matching keyMatch: MCPRecordKeyMatch) async throws
+    -> NormalizedSourceRecord?
+  {
     let store = try storeProvider()
     let config = configProvider()
 
@@ -224,14 +234,16 @@ public final class MessagesSourceAdapter: MessagesSourceReading, @unchecked Send
         if let msg = page.messages.first(where: { $0.rowID == rowID }) {
           let info = try? store.chatInfo(chatID: chatID)
           let participants = (try? store.participants(chatID: chatID)) ?? []
-          guard MessageProjectionHelper.isEligible(
-            message: msg,
-            chatIdentifier: info?.identifier ?? "",
-            participants: participants,
-            config: config,
-            filter: filter,
-            normalizer: normalizer
-          ) else {
+          guard
+            MessageProjectionHelper.isEligible(
+              message: msg,
+              chatIdentifier: info?.identifier ?? "",
+              participants: participants,
+              config: config,
+              filter: filter,
+              normalizer: normalizer
+            )
+          else {
             return nil
           }
           return MessageProjectionHelper.normalize(
@@ -254,7 +266,8 @@ public final class MessagesSourceAdapter: MessagesSourceReading, @unchecked Send
 
 public enum PhotosProjectionHelper {
   private static let rawExtensions: Set<String> = [
-    "dng", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "orf", "raf", "rw2", "raw", "pef", "srw", "3fr",
+    "dng", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "orf", "raf", "rw2", "raw", "pef",
+    "srw", "3fr",
   ]
 
   public static func classifyMediaType(for asset: PhotosAssetDescriptor) -> MCPPhotoMediaType? {
@@ -266,7 +279,9 @@ public enum PhotosProjectionHelper {
         return .raw
       }
       if asset.mediaSubtypes.contains(where: { $0 == "live_photo" || $0 == "live" })
-        || asset.resources.contains(where: { $0.kind == .pairedLiveVideo || $0.kind == .editedFullSizePairedVideo })
+        || asset.resources.contains(where: {
+          $0.kind == .pairedLiveVideo || $0.kind == .editedFullSizePairedVideo
+        })
       {
         return .live
       }
@@ -296,7 +311,9 @@ public enum PhotosProjectionHelper {
     return resource.uti.lowercased().contains("raw-image")
   }
 
-  public static func primaryStillResource(for asset: PhotosAssetDescriptor) -> PhotosResourceDescriptor? {
+  public static func primaryStillResource(for asset: PhotosAssetDescriptor)
+    -> PhotosResourceDescriptor?
+  {
     asset.resources.first(where: { $0.kind == .editedFullSizePhoto && $0.isLocallyAvailable })
       ?? asset.resources.first(where: { $0.kind == .originalPhoto && $0.isLocallyAvailable })
       ?? asset.resources.first(where: { $0.kind == .editedFullSizePhoto })
@@ -311,14 +328,25 @@ public enum PhotosProjectionHelper {
     }
     let width = max(1, asset.pixelWidth ?? 1)
     let height = max(1, asset.pixelHeight ?? 1)
-    let cleanTitle = (asset.title?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-      ?? (asset.caption?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+    let cleanTitle =
+      (asset.title?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
+        $0.isEmpty ? nil : $0
+      }
+      ?? (asset.caption?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
+        $0.isEmpty ? nil : $0
+      }
       ?? primaryStillResource(for: asset)?.originalFilename
       ?? asset.resources.first?.originalFilename
       ?? "Photo"
-    let albumSummary = asset.albumNames.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    let snippet = (asset.caption?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-      ?? (albumSummary.isEmpty ? "\(mediaType.rawValue) (\(width)x\(height))" : albumSummary.joined(separator: ", "))
+    let albumSummary = asset.albumNames.filter {
+      !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    let snippet =
+      (asset.caption?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
+        $0.isEmpty ? nil : $0
+      }
+      ?? (albumSummary.isEmpty
+        ? "\(mediaType.rawValue) (\(width)x\(height))" : albumSummary.joined(separator: ", "))
 
     let stillResource = primaryStillResource(for: asset)
     let previewable = (mediaType == .image) && (stillResource?.isLocallyAvailable ?? false)
@@ -362,7 +390,9 @@ public final class PhotosSourceAdapter: PhotosSourceReading, @unchecked Sendable
       .sorted(by: NormalizedSourceRecord.newestFirstOrder)
   }
 
-  public func readPhoto(matching keyMatch: MCPRecordKeyMatch) async throws -> NormalizedSourceRecord? {
+  public func readPhoto(matching keyMatch: MCPRecordKeyMatch) async throws
+    -> NormalizedSourceRecord?
+  {
     let assets = try await fetchAuthorizedAssets()
     guard let matched = assets.first(where: { keyMatch.matches($0.localIdentifier) }) else {
       return nil

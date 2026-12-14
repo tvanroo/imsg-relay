@@ -70,11 +70,13 @@ public struct MCPMessageDetail: Codable, Equatable, Sendable {
     self.service = service
     self.participant = participantRes.text
     self.text = textRes.text
-    self.truncated = truncated || titleRes.truncated || participantRes.truncated || textRes.truncated
+    self.truncated =
+      truncated || titleRes.truncated || participantRes.truncated || textRes.truncated
   }
 
   private enum CodingKeys: String, CodingKey {
-    case source, id, when, title, snippet, hasPreview, direction, service, participant, text, truncated
+    case source, id, when, title, snippet, hasPreview, direction, service, participant, text,
+      truncated
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -130,7 +132,8 @@ public struct MCPPhotoDetail: Codable, Equatable, Sendable {
     self.width = max(1, width)
     self.height = max(1, height)
 
-    let nonEmptyAlbums = albumNames
+    let nonEmptyAlbums =
+      albumNames
       .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
       .filter { !$0.isEmpty }
     var albumsTruncated = nonEmptyAlbums.count > 10
@@ -143,7 +146,8 @@ public struct MCPPhotoDetail: Codable, Equatable, Sendable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case source, id, when, title, snippet, hasPreview, mediaType, width, height, albumNames, truncated
+    case source, id, when, title, snippet, hasPreview, mediaType, width, height, albumNames,
+      truncated
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -305,8 +309,12 @@ public struct MCPContactDetail: Codable, Equatable, Sendable {
     self.hasPreview = false
     self.displayName = nameRes.text
 
-    let cleanPhones = phones.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-    let cleanEmails = emails.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    let cleanPhones = phones.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter {
+      !$0.isEmpty
+    }
+    let cleanEmails = emails.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter {
+      !$0.isEmpty
+    }
     var listTruncated = cleanPhones.count > 5 || cleanEmails.count > 5
     self.phones = cleanPhones.prefix(5).map { phone in
       let res = truncateUTF8OrChars(phone, maxCharacters: 64)

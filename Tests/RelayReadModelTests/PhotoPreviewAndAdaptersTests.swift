@@ -2,9 +2,9 @@ import AdditionalSourcesCore
 import CoreGraphics
 import CryptoKit
 import Foundation
-import ImageIO
 import IMsgCore
 import IMsgRelayCore
+import ImageIO
 import PhotosRelayCore
 import SQLite
 import Testing
@@ -86,7 +86,9 @@ struct PhotoPreviewAndAdaptersTests {
     return false
   }
 
-  @Test("photo_preview orients, downsamples <= 1024px, caps <= 500_000B, strips EXIF/GPS/ICC/thumbnail, and blocks RAW/video/live/cloud")
+  @Test(
+    "photo_preview orients, downsamples <= 1024px, caps <= 500_000B, strips EXIF/GPS/ICC/thumbnail, and blocks RAW/video/live/cloud"
+  )
   func photoPreviewSanitizationAndBlocking() async throws {
     let dir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -183,7 +185,8 @@ struct PhotoPreviewAndAdaptersTests {
         )
       ]
     )
-    photosProvider.upsertAsset(videoAsset, componentPayloads: ["original_video.mov": Data("MOV".utf8)])
+    photosProvider.upsertAsset(
+      videoAsset, componentPayloads: ["original_video.mov": Data("MOV".utf8)])
 
     let cloudAsset = PhotosAssetDescriptor(
       localIdentifier: "CLOUD-UUID-005/L0/001",
@@ -215,7 +218,8 @@ struct PhotoPreviewAndAdaptersTests {
       contacts: InMemoryFixtureReadBackend()
     )
 
-    let caller = MCPCallerKind.remote(grantID: "g-photo", approvedSources: [.photos], previewAllowed: true)
+    let caller = MCPCallerKind.remote(
+      grantID: "g-photo", approvedSources: [.photos], previewAllowed: true)
     let page = try await service.listItems(source: .photos, limit: 10, cursor: nil, caller: caller)
     #expect(page.items.count == 5)
     // Only the local still image should advertise hasPreview == true.
@@ -265,8 +269,10 @@ struct PhotoPreviewAndAdaptersTests {
     }
 
     // Remote caller without previewAllowed is rejected with PREVIEW_BLOCKED.
-    let noPreviewCaller = MCPCallerKind.remote(grantID: "g-no-prev", approvedSources: [.photos], previewAllowed: false)
-    let noPreviewPage = try await service.listItems(source: .photos, limit: 1, cursor: nil, caller: noPreviewCaller)
+    let noPreviewCaller = MCPCallerKind.remote(
+      grantID: "g-no-prev", approvedSources: [.photos], previewAllowed: false)
+    let noPreviewPage = try await service.listItems(
+      source: .photos, limit: 1, cursor: nil, caller: noPreviewCaller)
     #expect(noPreviewPage.items[0].hasPreview == false)
     do {
       _ = try await service.previewPhoto(id: noPreviewPage.items[0].id, caller: noPreviewCaller)

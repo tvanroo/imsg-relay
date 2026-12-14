@@ -169,9 +169,11 @@ public struct FixtureNote: Codable, Sendable, Equatable {
 
   public func toNormalizedRecord() -> NormalizedSourceRecord {
     let timestamp = modifiedAt.timeIntervalSince1970 > 0 ? modifiedAt : createdAt
-    let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let cleanTitle =
+      title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       ? "Untitled Note" : title
-    let snippetSource = snippet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let snippetSource =
+      snippet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       ? bodyText : snippet
     let folder = folderName ?? ""
     return NormalizedSourceRecord(
@@ -275,14 +277,16 @@ public final class InMemoryFixtureReadBackend:
     let (snapshot, config) = lock.withLock { (messages, relayConfig) }
     return snapshot.compactMap { item in
       let msg = item.toMessage()
-      guard MessageProjectionHelper.isEligible(
-        message: msg,
-        chatIdentifier: item.chatIdentifier,
-        participants: item.participants,
-        config: config,
-        filter: filter,
-        normalizer: normalizer
-      ) else {
+      guard
+        MessageProjectionHelper.isEligible(
+          message: msg,
+          chatIdentifier: item.chatIdentifier,
+          participants: item.participants,
+          config: config,
+          filter: filter,
+          normalizer: normalizer
+        )
+      else {
         return nil
       }
       return MessageProjectionHelper.normalize(
@@ -296,13 +300,17 @@ public final class InMemoryFixtureReadBackend:
     .sorted(by: NormalizedSourceRecord.newestFirstOrder)
   }
 
-  public func searchEligibleMessages(query: String, limitHint: Int) async throws -> [NormalizedSourceRecord] {
+  public func searchEligibleMessages(query: String, limitHint: Int) async throws
+    -> [NormalizedSourceRecord]
+  {
     let normalizedQuery = query.precomposedStringWithCanonicalMapping
     return try await listEligibleMessages(limitHint: limitHint)
       .filter { $0.matchesLiteralQuery(normalizedQuery) }
   }
 
-  public func readEligibleMessage(matching keyMatch: MCPRecordKeyMatch) async throws -> NormalizedSourceRecord? {
+  public func readEligibleMessage(matching keyMatch: MCPRecordKeyMatch) async throws
+    -> NormalizedSourceRecord?
+  {
     let all = try await listEligibleMessages(limitHint: Int.max)
     return all.first { keyMatch.matches($0.rawRecordKey) }
   }
@@ -315,7 +323,9 @@ public final class InMemoryFixtureReadBackend:
       .sorted(by: NormalizedSourceRecord.newestFirstOrder)
   }
 
-  public func readPhoto(matching keyMatch: MCPRecordKeyMatch) async throws -> NormalizedSourceRecord? {
+  public func readPhoto(matching keyMatch: MCPRecordKeyMatch) async throws
+    -> NormalizedSourceRecord?
+  {
     let snapshot = lock.withLock { photos }
     guard let match = snapshot.first(where: { keyMatch.matches($0.localIdentifier) }) else {
       return nil
@@ -356,7 +366,8 @@ public final class InMemoryFixtureReadBackend:
       .sorted(by: NormalizedSourceRecord.newestFirstOrder)
   }
 
-  public func readNote(matching keyMatch: MCPRecordKeyMatch) async throws -> NormalizedSourceRecord? {
+  public func readNote(matching keyMatch: MCPRecordKeyMatch) async throws -> NormalizedSourceRecord?
+  {
     let snapshot = lock.withLock { notes }
     guard let match = snapshot.first(where: { keyMatch.matches($0.noteID) }) else {
       return nil
@@ -372,7 +383,9 @@ public final class InMemoryFixtureReadBackend:
       .sorted(by: NormalizedSourceRecord.newestFirstOrder)
   }
 
-  public func readVoiceMemo(matching keyMatch: MCPRecordKeyMatch) async throws -> NormalizedSourceRecord? {
+  public func readVoiceMemo(matching keyMatch: MCPRecordKeyMatch) async throws
+    -> NormalizedSourceRecord?
+  {
     let snapshot = lock.withLock { voiceMemos }
     guard let match = snapshot.first(where: { keyMatch.matches($0.recordingID) }) else {
       return nil
@@ -388,7 +401,9 @@ public final class InMemoryFixtureReadBackend:
       .sorted(by: NormalizedSourceRecord.newestFirstOrder)
   }
 
-  public func readContact(matching keyMatch: MCPRecordKeyMatch) async throws -> NormalizedSourceRecord? {
+  public func readContact(matching keyMatch: MCPRecordKeyMatch) async throws
+    -> NormalizedSourceRecord?
+  {
     let snapshot = lock.withLock { contacts }
     guard let match = snapshot.first(where: { keyMatch.matches($0.identifier) }) else {
       return nil
@@ -404,12 +419,18 @@ public enum FixtureDirectoryLoader {
     let decoder = JSONDecoder()
     decoder.dateDecodingStrategy = .iso8601
 
-    let messages: [FixtureMessage] = try loadOptional("messages.json", in: directoryURL, decoder: decoder) ?? []
-    let photos: [FixturePhoto] = try loadOptional("photos.json", in: directoryURL, decoder: decoder) ?? []
-    let notes: [FixtureNote] = try loadOptional("notes.json", in: directoryURL, decoder: decoder) ?? []
-    let voiceMemos: [VoiceMemoRecord] = try loadOptional("voice_memos.json", in: directoryURL, decoder: decoder) ?? []
-    let fixtureContacts: [FixtureContact] = try loadOptional("contacts.json", in: directoryURL, decoder: decoder) ?? []
-    let relayConfig: RelayConfig = try loadOptional("relay-config.json", in: directoryURL, decoder: decoder) ?? RelayConfig()
+    let messages: [FixtureMessage] =
+      try loadOptional("messages.json", in: directoryURL, decoder: decoder) ?? []
+    let photos: [FixturePhoto] =
+      try loadOptional("photos.json", in: directoryURL, decoder: decoder) ?? []
+    let notes: [FixtureNote] =
+      try loadOptional("notes.json", in: directoryURL, decoder: decoder) ?? []
+    let voiceMemos: [VoiceMemoRecord] =
+      try loadOptional("voice_memos.json", in: directoryURL, decoder: decoder) ?? []
+    let fixtureContacts: [FixtureContact] =
+      try loadOptional("contacts.json", in: directoryURL, decoder: decoder) ?? []
+    let relayConfig: RelayConfig =
+      try loadOptional("relay-config.json", in: directoryURL, decoder: decoder) ?? RelayConfig()
 
     let basePath = directoryURL.standardizedFileURL.path
     var photoPayloads: [String: Data] = [:]

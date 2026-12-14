@@ -32,7 +32,9 @@ public enum PhotoPreviewSanitizer {
       let sourceOptions: [CFString: Any] = [
         kCGImageSourceShouldCache: false
       ]
-      guard let imageSource = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
+      guard
+        let imageSource = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary)
+      else {
         throw MCPErrorPayload.previewBlocked()
       }
 
@@ -52,7 +54,10 @@ public enum PhotoPreviewSanitizer {
         kCGImageSourceShouldCache: false,
         kCGImageSourceShouldCacheImmediately: true,
       ]
-      guard let orientedImage = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, thumbOptions as CFDictionary) else {
+      guard
+        let orientedImage = CGImageSourceCreateThumbnailAtIndex(
+          imageSource, 0, thumbOptions as CFDictionary)
+      else {
         throw MCPErrorPayload.previewBlocked()
       }
 
@@ -63,7 +68,9 @@ public enum PhotoPreviewSanitizer {
       }
 
       // Redraw into uncalibrated DeviceRGB CGContext to drop any embedded ICC profile and alpha channel.
-      guard let strippedImage = redrawWithoutColorProfile(orientedImage, width: width, height: height) else {
+      guard
+        let strippedImage = redrawWithoutColorProfile(orientedImage, width: width, height: height)
+      else {
         throw MCPErrorPayload.previewBlocked()
       }
 
@@ -104,7 +111,9 @@ public enum PhotoPreviewSanitizer {
   }
 
   #if os(macOS)
-    private static func redrawWithoutColorProfile(_ image: CGImage, width: Int, height: Int) -> CGImage? {
+    private static func redrawWithoutColorProfile(_ image: CGImage, width: Int, height: Int)
+      -> CGImage?
+    {
       let colorSpace = CGColorSpaceCreateDeviceRGB()
       let bitmapInfo = CGImageAlphaInfo.noneSkipLast.rawValue
       guard

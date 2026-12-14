@@ -9,9 +9,11 @@ import SQLite
 public enum NotesProjectionHelper {
   public static func normalize(note: AppleNoteRecord) -> NormalizedSourceRecord {
     let timestamp = note.modifiedAt.timeIntervalSince1970 > 0 ? note.modifiedAt : note.createdAt
-    let title = note.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let title =
+      note.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       ? "Untitled Note" : note.title
-    let snippetSource = note.snippet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let snippetSource =
+      note.snippet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       ? note.bodyText : note.snippet
     let folder = note.folderName ?? ""
 
@@ -41,7 +43,8 @@ public final class NotesSourceAdapter: NotesSourceReading, @unchecked Sendable {
       .sorted(by: NormalizedSourceRecord.newestFirstOrder)
   }
 
-  public func readNote(matching keyMatch: MCPRecordKeyMatch) async throws -> NormalizedSourceRecord? {
+  public func readNote(matching keyMatch: MCPRecordKeyMatch) async throws -> NormalizedSourceRecord?
+  {
     let notes = try AppleNotesSource.readNotesReadOnly(databasePath: databasePath)
     guard let match = notes.first(where: { keyMatch.matches($0.noteID) }) else {
       return nil
@@ -76,9 +79,11 @@ public struct VoiceMemoRecord: Equatable, Sendable, Codable {
 
 public enum VoiceMemosProjectionHelper {
   public static func normalize(memo: VoiceMemoRecord) -> NormalizedSourceRecord {
-    let title = memo.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let title =
+      memo.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       ? "Voice Memo" : memo.title
-    let snippet = memo.transcript?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let snippet =
+      memo.transcript?.trimmingCharacters(in: .whitespacesAndNewlines)
       .nilIfEmpty ?? "Duration: \(memo.durationMs / 1000)s"
 
     var searchFields = [title]
@@ -103,7 +108,9 @@ public final class VoiceMemosSourceAdapter: VoiceMemosSourceReading, @unchecked 
   private static let allowedExtensions: Set<String> = ["m4a", "mp4", "aac", "wav", "caf"]
   private let recordingsDirectory: URL
 
-  public init(recordingsDirectory: URL = URL(fileURLWithPath: AdditionalSourcesConfig.defaultVoiceMemosPath)) {
+  public init(
+    recordingsDirectory: URL = URL(fileURLWithPath: AdditionalSourcesConfig.defaultVoiceMemosPath)
+  ) {
     self.recordingsDirectory = recordingsDirectory
   }
 
@@ -113,7 +120,9 @@ public final class VoiceMemosSourceAdapter: VoiceMemosSourceReading, @unchecked 
       .sorted(by: NormalizedSourceRecord.newestFirstOrder)
   }
 
-  public func readVoiceMemo(matching keyMatch: MCPRecordKeyMatch) async throws -> NormalizedSourceRecord? {
+  public func readVoiceMemo(matching keyMatch: MCPRecordKeyMatch) async throws
+    -> NormalizedSourceRecord?
+  {
     let records = try readMetadataOnly()
     guard let match = records.first(where: { keyMatch.matches($0.recordingID) }) else {
       return nil
@@ -130,11 +139,14 @@ public final class VoiceMemosSourceAdapter: VoiceMemosSourceReading, @unchecked 
     }
 
     let dbMeta = loadSQLiteMetadata()
-    let dirEntries = (try? fm.contentsOfDirectory(
-      at: recordingsDirectory,
-      includingPropertiesForKeys: [.isRegularFileKey, .creationDateKey, .contentModificationDateKey],
-      options: [.skipsHiddenFiles]
-    )) ?? []
+    let dirEntries =
+      (try? fm.contentsOfDirectory(
+        at: recordingsDirectory,
+        includingPropertiesForKeys: [
+          .isRegularFileKey, .creationDateKey, .contentModificationDateKey,
+        ],
+        options: [.skipsHiddenFiles]
+      )) ?? []
 
     var byID: [String: VoiceMemoRecord] = [:]
 
@@ -156,7 +168,8 @@ public final class VoiceMemosSourceAdapter: VoiceMemosSourceReading, @unchecked 
     }
 
     for (filename, meta) in dbMeta where byID[filename] == nil {
-      let title = meta.title ?? URL(fileURLWithPath: filename).deletingPathExtension().lastPathComponent
+      let title =
+        meta.title ?? URL(fileURLWithPath: filename).deletingPathExtension().lastPathComponent
       let durationMs = max(0, Int(((meta.durationSeconds ?? 0) * 1000.0).rounded()))
       byID[filename] = VoiceMemoRecord(
         recordingID: filename,
@@ -255,9 +268,10 @@ public enum ContactsProjectionHelper {
       .filter { !$0.isEmpty }
       .joined(separator: " ")
 
-    let displayName = (record.fullName?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
-      $0.isEmpty ? nil : $0
-    } ?? (assembled.isEmpty ? nil : assembled)
+    let displayName =
+      (record.fullName?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
+        $0.isEmpty ? nil : $0
+      } ?? (assembled.isEmpty ? nil : assembled)
       ?? record.phones.first
       ?? record.emails.first
       ?? "Unnamed Contact"
@@ -304,7 +318,9 @@ public final class ContactsSourceAdapter: ContactsSourceReading, @unchecked Send
       .sorted(by: NormalizedSourceRecord.newestFirstOrder)
   }
 
-  public func readContact(matching keyMatch: MCPRecordKeyMatch) async throws -> NormalizedSourceRecord? {
+  public func readContact(matching keyMatch: MCPRecordKeyMatch) async throws
+    -> NormalizedSourceRecord?
+  {
     guard provider.authorizationGranted() else {
       throw MCPErrorPayload.tccRequired()
     }

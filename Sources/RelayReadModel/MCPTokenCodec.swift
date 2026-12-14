@@ -183,7 +183,7 @@ public struct MCPTokenCodec: Sendable {
       let policyVerRaw = cursor.readUInt32(),
       let snapshotMicros = cursor.readInt64(),
       let issuedMicros = cursor.readInt64(),
-      let hasLastTs = cursor.readUInt8(), (hasLastTs == 0 || hasLastTs == 1)
+      let hasLastTs = cursor.readUInt8(), hasLastTs == 0 || hasLastTs == 1
     else {
       throw MCPTokenError.malformed
     }
@@ -365,7 +365,8 @@ public struct MCPTokenCodec: Sendable {
         || scalar.value == 95  // _
       if !valid { return nil }
     }
-    var base64 = string
+    var base64 =
+      string
       .replacingOccurrences(of: "-", with: "+")
       .replacingOccurrences(of: "_", with: "/")
     let remainder = base64.count % 4

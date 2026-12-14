@@ -44,6 +44,15 @@ cat > "$PLIST_OUTPUT" <<PLIST
   <string>Send messages via Messages.app.</string>
   <key>NSContactsUsageDescription</key>
   <string>Resolve contact names for Messages conversations.</string>
+  <key>NSPhotoLibraryUsageDescription</key>
+  <string>Mac Relay reads your Apple Photos library to archive bit-exact originals, edits, and metadata sidecars to your configured destinations.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Mac Relay connects to local LAN servers and NAS shares (such as Immich or NFS/SMB destinations) to archive and sync your photos and backups.</string>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsArbitraryLoads</key>
+    <true/>
+  </dict>
 </dict>
 </plist>
 PLIST
