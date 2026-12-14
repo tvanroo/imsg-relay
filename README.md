@@ -1,19 +1,21 @@
 # Mac Relay (formerly iMsg Relay)
 
-**Give any AI agent unified read access to your iMessage/SMS history via Gmail, and archive your Apple Photos, Voice Memos, Notes, and Contacts to immutable, Apple-independent storage on NAS, local drives, S3/B2, or Restic.**
+**Your local macOS hub for unlocking Apple data — bridge iMessage/SMS to Gmail for unified AI agent access and archive Apple Photos, Voice Memos, Notes, and Contacts to Immich, NAS, S3, or Restic.**
 
-`Mac Relay` (`com.mac-relay.app`, v2.1+) expands `iMsg Relay` (fork of [`openclaw/imsg`](https://github.com/openclaw/imsg)) into a fault-isolated multi-source / multi-destination local macOS archive & relay hub:
+`Mac Relay` (`com.mac-relay.app`, v2.2+) expands `iMsg Relay` (fork of [`openclaw/imsg`](https://github.com/openclaw/imsg)) into a fault-isolated multi-source / multi-destination local macOS archive & relay hub:
 
 1. **Messages → Gmail:** Watches `~/Library/Messages/chat.db` read-only, resolves contacts, batches same-sender bursts, rolls over long threads cleanly under Gmail's 100-message cap, and inserts read-only email threads under a fixed label (default: `iMessage`) so any AI assistant with Gmail access searches emails and texts in a single API call.
 2. **Apple Photos → Immich (Direct API) or SMB/NFS & Backups:**
-   - **Direct Immich REST API Primary Destination:** Skips SMB/NFS mounting completely on macOS with sticky LAN + Tailscale URL failover, Keychain API key storage, SHA-1 bulk deduplication, Live Photo pairing (`livePhotoVideoId`), RAW+JPEG & edit Stacks, Albums, Tags, **Apple Photos People/Faces → Immich IoU matching**, and opt-in non-destructive two-way sync (import new Immich uploads, Favorites, Albums, Dates/GPS).
+   - **Direct Immich REST API Primary Destination:** Skips SMB/NFS mounting completely on macOS with pluggable LAN / Bonjour / Tailscale service discovery, smart `http`/`https` & custom-port endpoint probing (`:2283`, `:3001`, `:8443`, reverse proxies), sticky URL failover, Keychain API key storage, SHA-1 bulk deduplication, Live Photo pairing (`livePhotoVideoId`), RAW+JPEG & edit Stacks, Albums, Tags, **Apple Photos People/Faces → Immich IoU matching**, and opt-in non-destructive two-way sync (import new Immich uploads, Favorites, Albums, Dates/GPS).
    - **Immutable Filesystem Archive:** Bit-exact originals (HEIC, Video, Live Photo `.heic`+`.mov`, RAW+JPEG), rendered edits + `.aae` adjustments, backdated creation dates, GPS coordinates, captions, titles, keywords, and MWG-RS face regions (via read-only `Photos.sqlite` enrichment) into `YYYY/MM/YYYY-MM-DD_<assetID>/rev-NNNN_<hash>/` folders with Adobe/IPTC `.xmp` sidecars and canonical SHA-256 `manifest.json` files.
-3. **Independent Secondary Destinations:** Fan out independently to UUID-verified local/external APFS volumes, S3 / Backblaze B2 / Cloudflare R2 (native AWS SigV4 with Keychain secrets), or Restic repositories (env-injected passphrase).
+3. **Independent Secondary Destinations:** Fan out independently to UUID-verified local/external APFS volumes, S3 / Backblaze B2 / Cloudflare R2 / MinIO (native AWS SigV4 with Keychain secrets), or Restic repositories (env-injected passphrase).
 4. **Additional Apple Sources:** Read-only immutable archival for **Voice Memos**, **Apple Notes** (Markdown + metadata), and **Apple Contacts** (`.vcf` + `.json`).
 
 - **Fault Isolation:** Each pipeline runs in its own supervised actor + dedicated SQLite state DB. A disconnected SMB mount, full staging volume, or Photos TCC denial never interrupts `Messages → Gmail`.
 - **Non-Destructive Guarantee:** Source deletions never delete archived revisions (`source_deleted_retained`), destination conflicts never overwrite (`conflict`), and cloud-only missing originals stay `pending` (never falsely reported as backed up).
 - **100% Backwards-Compatible CLI & Live Upgrade:** Existing `imsg relay ...` commands, `~/.config/imsg-relay/config.json`, `~/Library/Application Support/imsg-relay/state.sqlite`, and Keychain `com.imsg-relay.google-oauth` credentials carry over seamlessly on first launch.
+
+*(For reusable executive summary, value statements, and full technical specification blocks for websites, app listings, and help docs, see [docs/PRODUCT_OVERVIEW.md](docs/PRODUCT_OVERVIEW.md).)*
 
 ---
 
