@@ -320,7 +320,7 @@ struct NetworkMountFailoverTests {
 
     let dest = AtomicFilesystemDestination(
       id: "nas-main",
-      name: "PVE Shared",
+      name: "NAS Shared",
       kind: .smbNAS,
       rootURL: temp.appendingPathComponent("unmounted-fallback"),
       shareEndpoints: sampleEndpoints(),
@@ -366,7 +366,7 @@ struct NetworkMountFailoverTests {
     let faultInjector = FaultInjector()
     let dest = AtomicFilesystemDestination(
       id: "nas-main",
-      name: "PVE Shared",
+      name: "NAS Shared",
       kind: .smbNAS,
       rootURL: temp.appendingPathComponent("fallback"),
       shareEndpoints: sampleEndpoints(),
