@@ -55,7 +55,7 @@ cd imsg-relay
 cp -R "build/Mac Relay.app" "/Applications/Mac Relay.app"
 open "/Applications/Mac Relay.app"
 ```
-*(For distribution, `VERSION=2.3.0 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh` builds a Developer ID–signed, Apple-notarized, stapled `.dmg`.)*
+*(For distribution, `VERSION=2.3.1 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh` builds a Developer ID–signed, Apple-notarized, stapled `.dmg`.)*
 
 ### 2. Configure Google Cloud OAuth (~2 minutes, for Messages → Gmail)
 Follow [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md) to create a **Desktop app** OAuth Client ID with **Gmail API** and **Google People API** enabled:

@@ -1087,7 +1087,7 @@ final class RelayViewModel: ObservableObject {
   }
 
   func hasDestinationSecret(account: String) -> Bool {
-    (try? DestinationSecretStore().loadSecret(account: account)) != nil
+    DestinationSecretStore().hasSecret(account: account)
   }
 
   func testDraftDestination(
@@ -1162,17 +1162,20 @@ final class RelayViewModel: ObservableObject {
         summary: "Set Photos primary destination to \(destinationID)"))
   }
 
-  func saveImmichAPIKey(account: String, apiKey: String) {
+  @discardableResult
+  func saveImmichAPIKey(account: String, apiKey: String) -> Bool {
     let clean = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !clean.isEmpty else { return }
+    guard !clean.isEmpty else { return true }
     do {
       try DestinationSecretStore().saveSecret(Data(clean.utf8), account: account)
       appendUnifiedEvent(
         PipelineEvent(
           pipelineID: "destinations", level: .info,
           summary: "Saved Immich API Key to Keychain for '\(account)'"))
+      return true
     } catch {
       lastError = error.localizedDescription
+      return false
     }
   }
 
@@ -1308,7 +1311,8 @@ final class RelayViewModel: ObservableObject {
     AtomicFilesystemDestination.defaultVolumeUUID(for: URL(fileURLWithPath: path))
   }
 
-  func saveS3Credentials(account: String, accessKeyID: String, secretKey: String) {
+  @discardableResult
+  func saveS3Credentials(account: String, accessKeyID: String, secretKey: String) -> Bool {
     do {
       let creds = S3Credentials(accessKeyID: accessKeyID, secretAccessKey: secretKey)
       let data = try JSONEncoder().encode(creds)
@@ -1317,20 +1321,25 @@ final class RelayViewModel: ObservableObject {
         PipelineEvent(
           pipelineID: "destinations", level: .info,
           summary: "Saved S3 credentials to Keychain for '\(account)'"))
+      return true
     } catch {
       lastError = error.localizedDescription
+      return false
     }
   }
 
-  func saveResticPassword(account: String, password: String) {
+  @discardableResult
+  func saveResticPassword(account: String, password: String) -> Bool {
     do {
       try DestinationSecretStore().saveSecret(Data(password.utf8), account: account)
       appendUnifiedEvent(
         PipelineEvent(
           pipelineID: "destinations", level: .info,
           summary: "Saved Restic passphrase to Keychain for '\(account)'"))
+      return true
     } catch {
       lastError = error.localizedDescription
+      return false
     }
   }
 

@@ -466,8 +466,8 @@ public actor PhotosRelayPipeline: ManagedPipeline {
       _ = try await primaryDestination.ensureArchiveIdentity()
     } catch let err as DestinationError {
       applyDestinationError(err)
-      activeOperation = nil
-      emitProgress(phase: "Destination offline", processedInRun: 0, bytesTransferredInRun: 0)
+      let phase = activeOperation ?? "Destination error"
+      emitProgress(phase: phase, processedInRun: 0, bytesTransferredInRun: 0)
       throw err
     }
 
@@ -1338,7 +1338,17 @@ public actor PhotosRelayPipeline: ManagedPipeline {
   }
 
   private func applyDestinationError(_ err: DestinationError) {
-    state = .destinationOffline
+    switch err {
+    case .httpError(let code, _) where code == 401 || code == 403:
+      state = .error
+      activeOperation = "Authentication failed (HTTP \(code))"
+    case .invalidConfiguration:
+      state = .error
+      activeOperation = "Destination configuration error"
+    default:
+      state = .destinationOffline
+      activeOperation = "Destination offline"
+    }
     lastError = err.localizedDescription
     emit(.error, err.localizedDescription)
   }

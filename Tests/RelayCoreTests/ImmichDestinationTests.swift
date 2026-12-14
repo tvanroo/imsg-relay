@@ -73,7 +73,12 @@ private actor MockImmichServer: HTTPTransport {
       return HTTPResponseData(statusCode: 503, body: Data("Service Unavailable".utf8))
     }
     if forceUnauthorized || request.value(forHTTPHeaderField: "x-api-key") != validAPIKey {
-      return HTTPResponseData(statusCode: 401, body: Data("Unauthorized".utf8))
+      return HTTPResponseData(
+        statusCode: 401,
+        body: Data(
+          #"{"message":"Missing required permission: asset.upload","error":"Unauthorized"}"#.utf8
+        )
+      )
     }
 
     let method = (request.httpMethod ?? "GET").uppercased()
@@ -374,16 +379,21 @@ struct ImmichDestinationTests {
     }
     #expect(offlineThrown)
 
-    // Unauthorized 401 fails immediately with .httpError
+    // Unauthorized 401 fails immediately with .httpError and preserves server JSON message
     await server.setUnavailableHosts([])
     await server.setForceUnauthorized(true)
     var authThrown = false
+    var authMessage = ""
     do {
       _ = try await dest.checkHealth()
     } catch let err as DestinationError {
-      if case .httpError(let code, _) = err, code == 401 { authThrown = true }
+      if case .httpError(let code, let message) = err, code == 401 {
+        authThrown = true
+        authMessage = message
+      }
     }
     #expect(authThrown)
+    #expect(authMessage.contains("Missing required permission: asset.upload"))
   }
 
   @Test("3. Server URL normalization handles bare IPs, ports, local hostnames, and HTTPS domains")

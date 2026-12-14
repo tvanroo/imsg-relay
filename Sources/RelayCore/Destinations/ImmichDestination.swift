@@ -950,7 +950,10 @@ public actor ImmichDestination: ArchiveDestination {
           endpoint: current, method: method, apiPath: apiPath, contentType: contentType,
           body: body, apiKey: apiKey, timeoutSeconds: timeoutSeconds)
         if resp.statusCode == 401 || resp.statusCode == 403 {
-          throw DestinationError.httpError(resp.statusCode, "Immich rejected API key")
+          let detail = Self.extractServerErrorMessage(from: resp.body)
+          let msg = detail.map { "Immich rejected API key (\($0))" }
+            ?? "Immich rejected API key — verify key & API permissions"
+          throw DestinationError.httpError(resp.statusCode, msg)
         }
         if ![502, 503, 504].contains(resp.statusCode) {
           lastFailedEndpointID = nil
@@ -986,7 +989,10 @@ public actor ImmichDestination: ArchiveDestination {
           endpoint: candidate, method: method, apiPath: apiPath, contentType: contentType,
           body: body, apiKey: apiKey, timeoutSeconds: timeoutSeconds)
         if resp.statusCode == 401 || resp.statusCode == 403 {
-          throw DestinationError.httpError(resp.statusCode, "Immich rejected API key")
+          let detail = Self.extractServerErrorMessage(from: resp.body)
+          let msg = detail.map { "Immich rejected API key (\($0))" }
+            ?? "Immich rejected API key — verify key & API permissions"
+          throw DestinationError.httpError(resp.statusCode, msg)
         }
         if [502, 503, 504].contains(resp.statusCode) {
           attemptErrors.append("[\(candidate.label)] HTTP \(resp.statusCode)")
@@ -1034,6 +1040,27 @@ public actor ImmichDestination: ArchiveDestination {
   }
 
   // MARK: - Helpers & Persistence
+
+  public static func extractServerErrorMessage(from body: Data) -> String? {
+    guard !body.isEmpty,
+      let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+    else {
+      return nil
+    }
+    if let s = obj["message"] as? String {
+      let clean = s.trimmingCharacters(in: .whitespacesAndNewlines)
+      return clean.isEmpty ? nil : clean
+    }
+    if let arr = obj["message"] as? [String], !arr.isEmpty {
+      let joined = arr.joined(separator: "; ").trimmingCharacters(in: .whitespacesAndNewlines)
+      return joined.isEmpty ? nil : joined
+    }
+    if let err = obj["error"] as? String {
+      let clean = err.trimmingCharacters(in: .whitespacesAndNewlines)
+      return clean.isEmpty ? nil : clean
+    }
+    return nil
+  }
 
   public static func normalizeServerURL(_ raw: String) -> String {
     var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)

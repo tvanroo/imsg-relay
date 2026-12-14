@@ -1090,12 +1090,13 @@ struct DestinationEditorSheet: View {
 
   private func saveDestination() {
     let draft = buildDraftConfig(absorbingPendingEndpoint: true)
+    var savedSecretOK = true
     if kind == .immich && !immichAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-      vm.saveImmichAPIKey(account: keychainAccount, apiKey: immichAPIKey)
+      savedSecretOK = vm.saveImmichAPIKey(account: keychainAccount, apiKey: immichAPIKey)
     } else if kind == .s3Compatible
       && !s3AccessKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     {
-      vm.saveS3Credentials(
+      savedSecretOK = vm.saveS3Credentials(
         account: keychainAccount,
         accessKeyID: s3AccessKey.trimmingCharacters(in: .whitespacesAndNewlines),
         secretKey: s3SecretKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1103,7 +1104,13 @@ struct DestinationEditorSheet: View {
     } else if kind == .restic
       && !resticPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     {
-      vm.saveResticPassword(account: keychainAccount, password: resticPassword)
+      savedSecretOK = vm.saveResticPassword(account: keychainAccount, password: resticPassword)
+    }
+
+    guard savedSecretOK else {
+      testSucceeded = false
+      testStatusMessage = vm.lastError ?? "Failed to save credentials to macOS Keychain."
+      return
     }
 
     vm.upsertDestination(draft, makePhotosPrimary: setAsPhotosPrimary)

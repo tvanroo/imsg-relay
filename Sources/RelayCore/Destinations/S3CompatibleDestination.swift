@@ -135,6 +135,37 @@ public struct DestinationSecretStore: Sendable {
     self.service = service
   }
 
+  public func hasSecret(account: String) -> Bool {
+    #if os(macOS)
+      let query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: service,
+        kSecAttrAccount as String: account,
+        kSecReturnAttributes as String: true,
+        kSecMatchLimit as String: kSecMatchLimitOne,
+      ]
+      var item: CFTypeRef?
+      let status = SecItemCopyMatching(query as CFDictionary, &item)
+      return status == errSecSuccess
+    #else
+      return false
+    #endif
+  }
+
+  public func deleteSecret(account: String) throws {
+    #if os(macOS)
+      let query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: service,
+        kSecAttrAccount as String: account,
+      ]
+      let status = SecItemDelete(query as CFDictionary)
+      guard status == errSecSuccess || status == errSecItemNotFound else {
+        throw DestinationError.invalidConfiguration("Keychain delete failed (OSStatus \(status))")
+      }
+    #endif
+  }
+
   public func saveSecret(_ data: Data, account: String) throws {
     #if os(macOS)
       let query: [String: Any] = [
@@ -148,18 +179,22 @@ public struct DestinationSecretStore: Sendable {
       ]
       let status = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
       if status == errSecSuccess { return }
-      if status == errSecItemNotFound {
-        var add = query
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        let addStatus = SecItemAdd(add as CFDictionary, nil)
-        guard addStatus == errSecSuccess else {
-          throw DestinationError.invalidConfiguration(
-            "Keychain save failed (OSStatus \(addStatus))")
-        }
-        return
+
+      // If missing OR existing item ACL rejects in-place update (e.g. -25293/-25308 across app re-signs),
+      // remove any stale entry cleanly and insert a fresh Keychain item owned by the current binary.
+      if status != errSecItemNotFound {
+        _ = SecItemDelete(query as CFDictionary)
       }
-      throw DestinationError.invalidConfiguration("Keychain update failed (OSStatus \(status))")
+
+      var add = query
+      add[kSecValueData as String] = data
+      add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+      let addStatus = SecItemAdd(add as CFDictionary, nil)
+      guard addStatus == errSecSuccess else {
+        throw DestinationError.invalidConfiguration(
+          "Keychain save failed (update OSStatus \(status), add OSStatus \(addStatus))"
+        )
+      }
     #else
       throw DestinationError.invalidConfiguration("Keychain not supported on this platform")
     #endif

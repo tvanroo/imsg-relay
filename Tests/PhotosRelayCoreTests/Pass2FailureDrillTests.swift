@@ -530,4 +530,66 @@ struct Pass2FailureDrillTests {
     #expect(summary.pendingAssets == 0)
     #expect(await lib.authorizationStatus() == .authorized)
   }
+
+  @Test("Drill 9: HTTP 401 auth failure maps to .error (never .destinationOffline) with API detail")
+  func authErrorMapsToErrorNotOffline() async throws {
+    actor RejectingImmichTransport: HTTPTransport {
+      func send(_ request: URLRequest) async throws -> HTTPResponseData {
+        if request.url?.path.hasSuffix("/api/server/ping") == true {
+          return HTTPResponseData(statusCode: 200, body: Data(#"{"res":"pong"}"#.utf8))
+        }
+        return HTTPResponseData(
+          statusCode: 401,
+          body: Data(#"{"message":"Invalid API key token","error":"Unauthorized"}"#.utf8)
+        )
+      }
+    }
+
+    let temp = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: temp) }
+
+    let lib = MockPhotosLibraryProvider(authState: .authorized)
+    let (a1, p1) = sampleAsset(id: "EEEEEEEE-1111-2222-3333-444444444444/L0/001")
+    lib.upsertAsset(a1, componentPayloads: p1)
+
+    let immich = ImmichDestination(
+      id: "immich-401",
+      name: "Immich 401",
+      endpoints: [NetworkShareEndpoint(label: "LAN", shareURL: "http://192.0.2.10:2283")],
+      credentialProvider: StaticImmichCredentialProvider("bad-key"),
+      transport: RejectingImmichTransport(),
+      indexFileURL: temp.appendingPathComponent("idx.json")
+    )
+
+    let pipeline = PhotosRelayPipeline(
+      library: lib,
+      inventoryStore: try PhotosInventoryStore(path: ":memory:"),
+      journal: try PublicationJournal(path: ":memory:"),
+      stagingManager: StagingManager(
+        rootURL: temp.appendingPathComponent("Staging"),
+        minFreeBytes: 1_000_000,
+        maxUsageBytes: 100_000_000,
+        freeBytesProvider: { _ in 50_000_000_000 }
+      ),
+      primaryDestination: immich,
+      config: PhotosPipelineConfig(enabled: true)
+    )
+
+    do {
+      _ = try await pipeline.runBoundedBackfill(batchSize: 5)
+      Issue.record("Expected HTTP 401 error to be thrown")
+    } catch let err as DestinationError {
+      if case .httpError(let code, let detail) = err {
+        #expect(code == 401)
+        #expect(detail.contains("Invalid API key token"))
+      } else {
+        Issue.record("Expected DestinationError.httpError, got \(err)")
+      }
+    }
+
+    let snap = await pipeline.healthSnapshot()
+    #expect(snap.state == .error)
+    #expect(snap.state != .destinationOffline)
+    #expect(snap.activeOperation == "Authentication failed (HTTP 401)")
+  }
 }

@@ -1,6 +1,6 @@
 # Mac Relay — Standard Application Summary & Technical Overview
 
-Canonical product positioning, value statements, feature matrix, and technical specifications for **Mac Relay (`v2.3.0`)**. Reuse these sections directly across websites, release notes, app listings, README files, help guides, and AI discovery manifests.
+Canonical product positioning, value statements, feature matrix, and technical specifications for **Mac Relay (`v2.3.1`)**. Reuse these sections directly across websites, release notes, app listings, README files, help guides, and AI discovery manifests.
 
 ---
 
@@ -41,7 +41,7 @@ Personal and professional context on macOS is fragmented across proprietary loca
 
 ---
 
-## 3. Capabilities & Supported Stack (`v2.3.0`)
+## 3. Capabilities & Supported Stack (`v2.3.1`)
 
 ### Supported Sources (Read-Only Local Access)
 | Source | What Is Captured | Key Highlights |
