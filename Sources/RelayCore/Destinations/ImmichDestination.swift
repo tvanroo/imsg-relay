@@ -1050,7 +1050,11 @@ public actor ImmichDestination: ArchiveDestination {
     let hostPort = firstSlash.map { String(trimmed[..<$0]) } ?? trimmed
     let pathSuffix = firstSlash.map { String(trimmed[$0...]) } ?? ""
 
-    if hostPort.contains(":") {
+    if let colonIdx = hostPort.lastIndex(of: ":") {
+      let portStr = String(hostPort[hostPort.index(after: colonIdx)...])
+      if portStr == "443" || portStr == "8443" || portStr == "9443" {
+        return "https://\(hostPort)\(pathSuffix)"
+      }
       return "http://\(hostPort)\(pathSuffix)"
     }
 

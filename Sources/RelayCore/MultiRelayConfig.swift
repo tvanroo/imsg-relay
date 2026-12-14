@@ -63,6 +63,7 @@ public struct DestinationConfig: Codable, Sendable, Equatable, Identifiable {
   public var immichTwoWayFavorites: Bool
   public var immichTwoWayAlbums: Bool
   public var immichTwoWayDatesAndLocations: Bool
+  public var immichAllowSelfSignedTLS: Bool
 
   // S3-compatible options
   public var s3Endpoint: String
@@ -100,6 +101,7 @@ public struct DestinationConfig: Codable, Sendable, Equatable, Identifiable {
     immichTwoWayFavorites: Bool = false,
     immichTwoWayAlbums: Bool = false,
     immichTwoWayDatesAndLocations: Bool = false,
+    immichAllowSelfSignedTLS: Bool = false,
     s3Endpoint: String = "",
     s3Bucket: String = "",
     s3Region: String = "us-east-1",
@@ -130,6 +132,7 @@ public struct DestinationConfig: Codable, Sendable, Equatable, Identifiable {
     self.immichTwoWayFavorites = immichTwoWayFavorites
     self.immichTwoWayAlbums = immichTwoWayAlbums
     self.immichTwoWayDatesAndLocations = immichTwoWayDatesAndLocations
+    self.immichAllowSelfSignedTLS = immichAllowSelfSignedTLS
     self.s3Endpoint = s3Endpoint
     self.s3Bucket = s3Bucket
     self.s3Region = s3Region
@@ -173,6 +176,8 @@ public struct DestinationConfig: Codable, Sendable, Equatable, Identifiable {
     self.immichTwoWayAlbums = try c.decodeIfPresent(Bool.self, forKey: .immichTwoWayAlbums) ?? false
     self.immichTwoWayDatesAndLocations =
       try c.decodeIfPresent(Bool.self, forKey: .immichTwoWayDatesAndLocations) ?? false
+    self.immichAllowSelfSignedTLS =
+      try c.decodeIfPresent(Bool.self, forKey: .immichAllowSelfSignedTLS) ?? false
     self.s3Endpoint = try c.decodeIfPresent(String.self, forKey: .s3Endpoint) ?? ""
     self.s3Bucket = try c.decodeIfPresent(String.self, forKey: .s3Bucket) ?? ""
     self.s3Region = try c.decodeIfPresent(String.self, forKey: .s3Region) ?? "us-east-1"

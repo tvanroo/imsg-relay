@@ -28,6 +28,7 @@ struct DestinationEditorSheet: View {
   @State private var immichTwoWayFavorites: Bool
   @State private var immichTwoWayAlbums: Bool
   @State private var immichTwoWayDatesAndLocations: Bool
+  @State private var immichAllowSelfSignedTLS: Bool
 
   // SMB / NFS & Local Volume state
   @State private var rootPath: String
@@ -40,6 +41,14 @@ struct DestinationEditorSheet: View {
   // Shared draft row for adding an endpoint (Immich or SMB/NFS)
   @State private var draftEndpointLabel: String = ""
   @State private var draftEndpointAddress: String = ""
+
+  // Network discovery & smart endpoint probe state
+  @State private var isScanningNetwork = false
+  @State private var includeExtendedPorts = false
+  @State private var discoveredServices: [DiscoveredService] = []
+  @State private var scanSummaryNote: String?
+  @State private var isProbingAddress = false
+  @State private var probeResult: EndpointProbeResult?
 
   // S3 / Restic state
   @State private var s3Endpoint: String
@@ -58,7 +67,7 @@ struct DestinationEditorSheet: View {
   @State private var testStatusMessage: String?
   @State private var testSucceeded = false
 
-  init(vm: RelayViewModel, existing: DestinationConfig?) {
+  init(vm: RelayViewModel, existing: DestinationConfig?, prefill: DiscoveredService? = nil) {
     self.vm = vm
     self.existingDestination = existing
     let resolvedID = existing?.id ?? UUID().uuidString.lowercased()
@@ -66,15 +75,33 @@ struct DestinationEditorSheet: View {
     let resolvedAccount = existing?.keychainAccount ?? resolvedID
     self.keychainAccount = resolvedAccount
 
-    _name = State(initialValue: existing?.name ?? "")
-    _kind = State(initialValue: existing?.kind ?? .immich)
+    let initialKind = existing?.kind ?? prefill?.serviceType.defaultDestinationKind ?? .immich
+    let initialName: String =
+      if let existing {
+        existing.name
+      } else if let prefill {
+        prefill.serviceType == .immich
+          ? "Immich (\(prefill.suggestedLabel))"
+          : prefill.displayName
+      } else {
+        ""
+      }
+
+    _name = State(initialValue: initialName)
+    _kind = State(initialValue: initialKind)
     _enabled = State(initialValue: existing?.enabled ?? true)
     let isCurrentlyPrimary =
       existing.map { vm.multiConfig.photos.primaryDestinationID == $0.id }
       ?? (vm.multiConfig.photos.primaryDestinationID == nil)
     _setAsPhotosPrimary = State(initialValue: isCurrentlyPrimary)
 
-    _immichEndpoints = State(initialValue: existing?.immichEndpoints ?? [])
+    let prefillImmich: [NetworkShareEndpoint] =
+      if existing == nil, let prefill, prefill.serviceType == .immich {
+        [NetworkShareEndpoint(label: prefill.origin.badgeText, shareURL: prefill.canonicalURL)]
+      } else {
+        existing?.immichEndpoints ?? []
+      }
+    _immichEndpoints = State(initialValue: prefillImmich)
     _immichDeviceID = State(initialValue: existing?.immichDeviceID ?? "mac-relay")
     _hasStoredSecret = State(
       initialValue: existing != nil && vm.hasDestinationSecret(account: resolvedAccount))
@@ -87,9 +114,21 @@ struct DestinationEditorSheet: View {
     _immichTwoWayAlbums = State(initialValue: existing?.immichTwoWayAlbums ?? false)
     _immichTwoWayDatesAndLocations = State(
       initialValue: existing?.immichTwoWayDatesAndLocations ?? false)
+    _immichAllowSelfSignedTLS = State(
+      initialValue: existing?.immichAllowSelfSignedTLS
+        ?? (prefill?.metadata["selfSignedTLS"] == "true")
+    )
 
     _rootPath = State(initialValue: existing?.rootPath ?? "")
-    _shareEndpoints = State(initialValue: existing?.shareEndpoints ?? [])
+    let prefillShares: [NetworkShareEndpoint] =
+      if existing == nil, let prefill,
+        prefill.serviceType == .smbShare || prefill.serviceType == .nfsShare
+      {
+        [NetworkShareEndpoint(label: prefill.origin.badgeText, shareURL: prefill.canonicalURL)]
+      } else {
+        existing?.shareEndpoints ?? []
+      }
+    _shareEndpoints = State(initialValue: prefillShares)
     _archiveSubpath = State(
       initialValue: existing?.archiveSubpath.isEmpty == false
         ? existing!.archiveSubpath : "mac-relay-archive")
@@ -97,7 +136,13 @@ struct DestinationEditorSheet: View {
     _requireNetworkFilesystem = State(initialValue: existing?.requireNetworkFilesystem ?? true)
     _expectedVolumeUUID = State(initialValue: existing?.expectedVolumeUUID ?? "")
 
-    _s3Endpoint = State(initialValue: existing?.s3Endpoint ?? "")
+    let prefillS3 =
+      if existing == nil, let prefill, prefill.serviceType == .s3Compatible {
+        prefill.canonicalURL
+      } else {
+        existing?.s3Endpoint ?? ""
+      }
+    _s3Endpoint = State(initialValue: prefillS3)
     _s3Bucket = State(initialValue: existing?.s3Bucket ?? "")
     _s3Region = State(initialValue: existing?.s3Region ?? "us-east-1")
     _s3Prefix = State(initialValue: existing?.s3Prefix ?? "mac-relay")
@@ -291,12 +336,36 @@ struct DestinationEditorSheet: View {
       RelayCard(
         title: "Server Addresses & Failover",
         subtitle:
-          "Add LAN + Tailscale URLs in priority order. Bare IPs default to http://<ip>:2283."
+          "Supports custom ports (e.g. :3001, :8443), smart HTTP/HTTPS detection, and LAN + Tailscale failover."
       ) {
+        HStack(spacing: 10) {
+          Button {
+            scanNetwork(serviceTypes: [.immich])
+          } label: {
+            HStack(spacing: 6) {
+              if isScanningNetwork {
+                ProgressView().controlSize(.small)
+              } else {
+                Image(systemName: "dot.radiowaves.left.and.right")
+              }
+              Text(isScanningNetwork ? "Scanning Network…" : "Scan Network")
+            }
+          }
+          .disabled(isScanningNetwork)
+
+          Toggle("Extended Ports (3001, 8080, 8443)", isOn: $includeExtendedPorts)
+            .font(.caption)
+            .toggleStyle(.checkbox)
+
+          Spacer()
+        }
+
+        discoveryResultsPanel(for: [.immich])
+
         orderedEndpointList(endpoints: $immichEndpoints, isImmich: true)
         addEndpointRow(
           labelPrompt: "Home LAN",
-          addressPrompt: "192.0.2.10 or https://immich.example.ts.net",
+          addressPrompt: "192.0.2.10, 192.0.2.10:3001, or https://immich.example.com",
           isImmich: true
         )
       }
@@ -325,6 +394,11 @@ struct DestinationEditorSheet: View {
         RelayLabeledInput("Device ID (for Immich deduplication)") {
           TextField("", text: $immichDeviceID, prompt: Text("mac-relay"))
         }
+        Toggle(
+          "Allow Self-Signed HTTPS Certificates (LAN / Tailscale)",
+          isOn: $immichAllowSelfSignedTLS
+        )
+        .font(.callout)
       }
 
       RelayCard(
@@ -377,6 +451,25 @@ struct DestinationEditorSheet: View {
         title: "Failover Share URLs",
         subtitle: "Auto-mounts via NetFS without sudo and stays sticky until disconnected."
       ) {
+        HStack {
+          Button {
+            scanNetwork(serviceTypes: [.smbShare, .nfsShare])
+          } label: {
+            HStack(spacing: 6) {
+              if isScanningNetwork {
+                ProgressView().controlSize(.small)
+              } else {
+                Image(systemName: "dot.radiowaves.left.and.right")
+              }
+              Text(isScanningNetwork ? "Scanning Network…" : "Scan Network (SMB / NFS)")
+            }
+          }
+          .disabled(isScanningNetwork)
+          Spacer()
+        }
+
+        discoveryResultsPanel(for: [.smbShare, .nfsShare])
+
         orderedEndpointList(endpoints: $shareEndpoints, isImmich: false)
         addEndpointRow(
           labelPrompt: "Home LAN",
@@ -428,6 +521,25 @@ struct DestinationEditorSheet: View {
   private var s3Section: some View {
     VStack(alignment: .leading, spacing: 14) {
       RelayCard(title: "S3 / Backblaze B2 / Cloudflare R2 Endpoint") {
+        HStack {
+          Button {
+            scanNetwork(serviceTypes: [.s3Compatible])
+          } label: {
+            HStack(spacing: 6) {
+              if isScanningNetwork {
+                ProgressView().controlSize(.small)
+              } else {
+                Image(systemName: "dot.radiowaves.left.and.right")
+              }
+              Text(isScanningNetwork ? "Scanning Network…" : "Scan Local MinIO")
+            }
+          }
+          .disabled(isScanningNetwork)
+          Spacer()
+        }
+
+        discoveryResultsPanel(for: [.s3Compatible])
+
         RelayLabeledInput("Endpoint URL") {
           TextField("", text: $s3Endpoint, prompt: Text("https://s3.us-west-004.backblazeb2.com"))
         }
@@ -552,15 +664,36 @@ struct DestinationEditorSheet: View {
     addressPrompt: String,
     isImmich: Bool
   ) -> some View {
-    VStack(alignment: .leading, spacing: 5) {
+    VStack(alignment: .leading, spacing: 6) {
       HStack(alignment: .bottom, spacing: 8) {
         RelayLabeledInput("Label") {
           TextField("", text: $draftEndpointLabel, prompt: Text(labelPrompt))
         }
-        .frame(width: 130)
+        .frame(width: 120)
 
-        RelayLabeledInput(isImmich ? "Server IP or URL" : "Share URL") {
+        RelayLabeledInput(isImmich ? "Server IP, Host:Port, or URL" : "Share URL") {
           TextField("", text: $draftEndpointAddress, prompt: Text(addressPrompt))
+            .onChange(of: draftEndpointAddress) { _, _ in
+              probeResult = nil
+            }
+        }
+
+        if isImmich {
+          Button {
+            probeAndAddImmichEndpoint()
+          } label: {
+            HStack(spacing: 5) {
+              if isProbingAddress {
+                ProgressView().controlSize(.small)
+              }
+              Text(isProbingAddress ? "Checking…" : "Check & Add")
+            }
+          }
+          .buttonStyle(.borderedProminent)
+          .disabled(
+            isProbingAddress
+              || draftEndpointAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          )
         }
 
         Button("Add") {
@@ -574,12 +707,241 @@ struct DestinationEditorSheet: View {
         if !preview.isEmpty
           && preview != draftEndpointAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         {
-          Text("Normalized URL: \(preview)")
+          Text("Default URL: \(preview) (use 'Check & Add' to auto-probe HTTP/HTTPS)")
             .font(.caption2.monospaced())
             .foregroundStyle(.blue)
         }
+
+        if let res = probeResult {
+          probeFeedbackBanner(res)
+        }
       }
     }
+  }
+
+  @ViewBuilder
+  private func discoveryResultsPanel(for types: Set<DiscoveredServiceType>) -> some View {
+    let filtered = discoveredServices.filter { types.contains($0.serviceType) }
+    if let note = scanSummaryNote {
+      Text(note)
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+    }
+    if !filtered.isEmpty {
+      VStack(alignment: .leading, spacing: 6) {
+        ForEach(filtered) { svc in
+          let alreadyAdded: Bool = {
+            switch svc.serviceType {
+            case .immich:
+              return immichEndpoints.contains {
+                $0.shareURL.caseInsensitiveCompare(svc.canonicalURL) == .orderedSame
+              }
+            case .smbShare, .nfsShare:
+              return shareEndpoints.contains {
+                $0.shareURL.caseInsensitiveCompare(svc.canonicalURL) == .orderedSame
+              }
+            case .s3Compatible:
+              return s3Endpoint.caseInsensitiveCompare(svc.canonicalURL) == .orderedSame
+            }
+          }()
+
+          HStack(spacing: 8) {
+            RelayPill(
+              text: svc.origin.badgeText,
+              tint: svc.origin == .tailscale ? .teal : .blue
+            )
+            if let ver = svc.version {
+              RelayPill(text: ver, tint: .green)
+            } else if svc.metadata["selfSignedTLS"] == "true" {
+              RelayPill(text: "Self-Signed TLS", tint: .orange)
+            } else {
+              RelayPill(text: svc.serviceType.shortTag, tint: .secondary)
+            }
+            Text(svc.canonicalURL)
+              .font(.caption.monospaced())
+              .lineLimit(1)
+              .truncationMode(.middle)
+              .textSelection(.enabled)
+            Spacer()
+            if alreadyAdded {
+              Label("Added", systemImage: "checkmark.circle.fill")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.green)
+            } else {
+              Button(svc.serviceType == .s3Compatible ? "Use" : "+ Add") {
+                applyDiscoveredService(svc)
+              }
+              .controlSize(.small)
+              .buttonStyle(.borderedProminent)
+            }
+          }
+          .padding(.horizontal, 10)
+          .padding(.vertical, 6)
+          .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+              .fill(Color.accentColor.opacity(0.08))
+          )
+        }
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func probeFeedbackBanner(_ res: EndpointProbeResult) -> some View {
+    let tint: Color =
+      switch res.status {
+      case .verified: .green
+      case .suggestedAlternative, .selfSignedTLS: .orange
+      case .unreachable: .red
+      }
+    HStack(spacing: 8) {
+      Image(
+        systemName: res.status == .verified
+          ? "checkmark.circle.fill"
+          : (res.status == .unreachable
+            ? "exclamationmark.triangle.fill" : "exclamationmark.circle.fill")
+      )
+      .foregroundStyle(tint)
+
+      Text(res.detail)
+        .font(.caption)
+        .foregroundStyle(res.status == .unreachable ? Color.red : Color.primary)
+        .textSelection(.enabled)
+
+      Spacer()
+
+      if res.status == .suggestedAlternative, let altURL = res.resolvedURL {
+        Button("Use \(altURL)") {
+          appendImmichEndpoint(url: altURL, labelHint: nil)
+          probeResult = EndpointProbeResult(
+            status: .verified,
+            input: res.input,
+            resolvedURL: altURL,
+            immichVersion: res.immichVersion,
+            detail: "Added \(altURL)"
+          )
+        }
+        .controlSize(.small)
+        .buttonStyle(.borderedProminent)
+      } else if res.status == .selfSignedTLS, let tlsURL = res.resolvedURL {
+        Button("Allow Self-Signed & Use") {
+          immichAllowSelfSignedTLS = true
+          appendImmichEndpoint(url: tlsURL, labelHint: nil)
+          probeResult = EndpointProbeResult(
+            status: .verified,
+            input: res.input,
+            resolvedURL: tlsURL,
+            detail: "Enabled self-signed TLS and added \(tlsURL)"
+          )
+        }
+        .controlSize(.small)
+        .buttonStyle(.borderedProminent)
+      }
+    }
+    .padding(8)
+    .background(
+      RoundedRectangle(cornerRadius: 8, style: .continuous)
+        .fill(tint.opacity(0.09))
+    )
+  }
+
+  private func scanNetwork(serviceTypes: Set<DiscoveredServiceType>) {
+    isScanningNetwork = true
+    scanSummaryNote = "Scanning local LAN, Bonjour, and Tailscale peers…"
+    let allowSSL = immichAllowSelfSignedTLS
+    let ext = includeExtendedPorts
+    Task {
+      let res = await vm.scanNetworkForServices(
+        serviceTypes: serviceTypes,
+        includeExtendedPorts: ext,
+        allowSelfSignedTLS: allowSSL
+      )
+      isScanningNetwork = false
+      discoveredServices = res.services
+      let elapsed = String(format: "%.1fs", res.durationSeconds)
+      scanSummaryNote =
+        res.services.isEmpty
+        ? "Scan finished in \(elapsed) (LAN hosts=\(res.scannedLANHosts), Tailscale peers=\(res.scannedTailscalePeers)) — no matching services found."
+        : "Found \(res.services.count) service(s) in \(elapsed) (LAN hosts=\(res.scannedLANHosts), Tailscale peers=\(res.scannedTailscalePeers))."
+    }
+  }
+
+  private func probeAndAddImmichEndpoint() {
+    let raw = draftEndpointAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !raw.isEmpty else { return }
+    isProbingAddress = true
+    probeResult = nil
+    let allowSSL = immichAllowSelfSignedTLS
+    Task {
+      let res = await vm.probeImmichEndpoint(raw, allowSelfSignedTLS: allowSSL)
+      isProbingAddress = false
+      probeResult = res
+      if res.status == .verified, let verifiedURL = res.resolvedURL {
+        appendImmichEndpoint(url: verifiedURL, labelHint: nil)
+      }
+    }
+  }
+
+  private func applyDiscoveredService(_ svc: DiscoveredService) {
+    switch svc.serviceType {
+    case .immich:
+      if svc.metadata["selfSignedTLS"] == "true" {
+        immichAllowSelfSignedTLS = true
+      }
+      appendImmichEndpoint(url: svc.canonicalURL, labelHint: svc.origin.badgeText)
+      if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        name = "Immich (\(svc.suggestedLabel))"
+      }
+    case .smbShare, .nfsShare:
+      if !shareEndpoints.contains(where: {
+        $0.shareURL.caseInsensitiveCompare(svc.canonicalURL) == .orderedSame
+      }) {
+        shareEndpoints.append(
+          NetworkShareEndpoint(label: svc.origin.badgeText, shareURL: svc.canonicalURL)
+        )
+      }
+    case .s3Compatible:
+      s3Endpoint = svc.canonicalURL
+    }
+  }
+
+  private func appendImmichEndpoint(url: String, labelHint: String?) {
+    let cleanURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanURL.isEmpty else { return }
+    guard
+      !immichEndpoints.contains(where: {
+        $0.shareURL.caseInsensitiveCompare(cleanURL) == .orderedSame
+      })
+    else {
+      draftEndpointLabel = ""
+      draftEndpointAddress = ""
+      return
+    }
+    let cleanLabel = draftEndpointLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+    let fallbackLabel = labelHint ?? inferredEndpointLabel(for: cleanURL, index: immichEndpoints.count)
+    let finalLabel = cleanLabel.isEmpty ? fallbackLabel : cleanLabel
+    immichEndpoints.append(NetworkShareEndpoint(label: finalLabel, shareURL: cleanURL))
+    draftEndpointLabel = ""
+    draftEndpointAddress = ""
+  }
+
+  private func inferredEndpointLabel(for urlString: String, index: Int) -> String {
+    guard let host = URL(string: urlString)?.host else {
+      return "Server \(index + 1)"
+    }
+    if host.hasPrefix("100.") {
+      let octets = host.split(separator: ".")
+      if octets.count == 4, let second = Int(octets[1]), (64...127).contains(second) {
+        return "Tailscale"
+      }
+    }
+    if host.hasSuffix(".ts.net") {
+      return "Tailscale"
+    }
+    if ImmichEndpointProbe.isIPv4Literal(host) || host.hasSuffix(".local") || host == "localhost" {
+      return "LAN"
+    }
+    return "Public"
   }
 
   private func commitDraftEndpoint(isImmich: Bool) {
@@ -590,7 +952,12 @@ struct DestinationEditorSheet: View {
 
     let targetList = isImmich ? immichEndpoints : shareEndpoints
     let cleanLabel = draftEndpointLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-    let lbl = cleanLabel.isEmpty ? "Endpoint \(targetList.count + 1)" : cleanLabel
+    let lbl =
+      cleanLabel.isEmpty
+      ? (isImmich
+        ? inferredEndpointLabel(for: resolvedURL, index: targetList.count)
+        : "Endpoint \(targetList.count + 1)")
+      : cleanLabel
     let ep = NetworkShareEndpoint(label: lbl, shareURL: resolvedURL)
     if isImmich {
       immichEndpoints.append(ep)
@@ -681,6 +1048,7 @@ struct DestinationEditorSheet: View {
       immichTwoWayFavorites: immichTwoWayFavorites,
       immichTwoWayAlbums: immichTwoWayAlbums,
       immichTwoWayDatesAndLocations: immichTwoWayDatesAndLocations,
+      immichAllowSelfSignedTLS: immichAllowSelfSignedTLS,
       s3Endpoint: s3Endpoint.trimmingCharacters(in: .whitespacesAndNewlines),
       s3Bucket: s3Bucket.trimmingCharacters(in: .whitespacesAndNewlines),
       s3Region: s3Region.trimmingCharacters(in: .whitespacesAndNewlines),

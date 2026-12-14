@@ -23,6 +23,7 @@ enum RelayCommand {
         uninstall-agent  Unload & remove macOS LaunchAgent
         photos <subaction>   Apple Photos -> Archive (pilot | verify | status | backfill | reconcile | restore-verify | two-way-sync)
         sources <subaction>  Additional Apple Sources (run | status)
+        discover             Probe an endpoint (--probe HOST) or scan LAN/Tailscale/Bonjour services
       """,
     signature: CommandSignatures.withRuntimeFlags(
       CommandSignature(
@@ -30,7 +31,7 @@ enum RelayCommand {
           .make(
             label: "action",
             help:
-              "action: auth | run | backfill | contacts-sync | smoke-test | status | install-agent | uninstall-agent | photos | sources",
+              "action: auth | run | backfill | contacts-sync | smoke-test | status | install-agent | uninstall-agent | photos | sources | discover",
             isOptional: false
           ),
           .make(
@@ -87,6 +88,12 @@ enum RelayCommand {
           .make(
             label: "batchSize", names: [.long("batch-size")],
             help: "Bounded backfill batch size (default: 50)"),
+          .make(
+            label: "service", names: [.long("service")],
+            help: "Service filter for `discover`: all | immich | smb | nfs | s3 (default: all)"),
+          .make(
+            label: "probe", names: [.long("probe")],
+            help: "Smart-probe a single Immich host/IP/URL (auto-detects http/https & ports)"),
         ],
         flags: [
           .make(
@@ -98,6 +105,12 @@ enum RelayCommand {
           .make(
             label: "allowCloudDownload", names: [.long("allow-cloud-download")],
             help: "Allow downloading cloud-only Photos resources during export"),
+          .make(
+            label: "extendedPorts", names: [.long("extended-ports")],
+            help: "Also scan non-standard service ports (3001, 8080, 8443, 9001) during `discover`"),
+          .make(
+            label: "allowSelfSignedTLS", names: [.long("allow-self-signed-tls")],
+            help: "Trust self-signed HTTPS certificates when probing or scanning"),
         ]
       )
     ),
@@ -111,6 +124,8 @@ enum RelayCommand {
       "imsg relay photos verify --dest /Volumes/Archive/Photos",
       "imsg relay photos reconcile --dest /Volumes/Archive/Photos",
       "imsg relay photos restore-verify --snapshot /Volumes/Archive/Photos --independent-copy /Volumes/BackupDrive/Photos --sample 5",
+      "imsg relay discover --service immich",
+      "imsg relay discover --probe 192.0.2.10:3001",
     ]
   ) { values, runtime in
     try await run(values: values, runtime: runtime)
@@ -346,9 +361,12 @@ enum RelayCommand {
     case "sources":
       try await runSourcesSubcommand(values: values, runtime: runtime)
 
+    case "discover":
+      try await runDiscoverSubcommand(values: values, runtime: runtime)
+
     default:
       throw ParsedValuesError.invalidOption(
-        "action '\(action)' (expected: auth, run, backfill, contacts-sync, smoke-test, status, install-agent, uninstall-agent, photos, sources)"
+        "action '\(action)' (expected: auth, run, backfill, contacts-sync, smoke-test, status, install-agent, uninstall-agent, photos, sources, discover)"
       )
     }
   }
@@ -801,6 +819,116 @@ enum RelayCommand {
     StdoutWriter.writeLine(
       "Contacts Snapshot: contacts=\(csRes.contactCount), newRevision=\(csRes.createdNewRevision), rev=\(csRes.revisionName)"
     )
+  }
+
+  private static func runDiscoverSubcommand(values: ParsedValues, runtime: RuntimeOptions)
+    async throws
+  {
+    let allowSelfSigned = values.flag("allowSelfSignedTLS")
+
+    if let probeTarget = values.option("probe"),
+      !probeTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    {
+      let res = await ImmichEndpointProbe.probe(
+        probeTarget,
+        allowSelfSignedTLS: allowSelfSigned,
+        timeoutSeconds: 2.5
+      )
+      if runtime.jsonOutput {
+        struct ProbeJSON: Encodable {
+          let status: String
+          let input: String
+          let resolvedURL: String?
+          let immichVersion: String?
+          let detail: String
+          let triedURLs: [String]
+        }
+        try JSONLines.print(
+          ProbeJSON(
+            status: res.status.rawValue,
+            input: res.input,
+            resolvedURL: res.resolvedURL,
+            immichVersion: res.immichVersion,
+            detail: res.detail,
+            triedURLs: res.triedURLs
+          )
+        )
+      } else {
+        StdoutWriter.writeLine("Status: \(res.status.rawValue)")
+        if let resolved = res.resolvedURL {
+          StdoutWriter.writeLine("Resolved URL: \(resolved)")
+        }
+        if let ver = res.immichVersion {
+          StdoutWriter.writeLine("Immich Version: \(ver)")
+        }
+        StdoutWriter.writeLine("Detail: \(res.detail)")
+        StdoutWriter.writeLine("Tried: \(res.triedURLs.joined(separator: ", "))")
+      }
+      if res.status == .unreachable {
+        throw ParsedValuesError.invalidOption("Unreachable Immich endpoint: \(probeTarget)")
+      }
+      return
+    }
+
+    let svcArg = (values.option("service") ?? "all").lowercased()
+    let serviceTypes: Set<DiscoveredServiceType>
+    switch svcArg {
+    case "all", "":
+      serviceTypes = Set(DiscoveredServiceType.allCases)
+    case "immich":
+      serviceTypes = [.immich]
+    case "smb":
+      serviceTypes = [.smbShare]
+    case "nfs":
+      serviceTypes = [.nfsShare]
+    case "s3", "minio":
+      serviceTypes = [.s3Compatible]
+    default:
+      throw ParsedValuesError.invalidOption(
+        "service '\(svcArg)' (expected: all | immich | smb | nfs | s3)")
+    }
+
+    let engine = ServiceDiscoveryEngine(
+      providers: ServiceDiscoveryEngine.defaultProviders(allowSelfSignedTLS: allowSelfSigned),
+      transportFactory: { _ in
+        URLSessionHTTPTransport(allowSelfSignedTLS: allowSelfSigned)
+      }
+    )
+    let result = await engine.scan(
+      options: DiscoveryScanOptions(
+        serviceTypes: serviceTypes,
+        includeExtendedPorts: values.flag("extendedPorts")
+      )
+    )
+
+    if runtime.jsonOutput {
+      try JSONLines.print(result)
+      return
+    }
+
+    StdoutWriter.writeLine(
+      String(
+        format:
+          "Discovery finished in %.2fs (LAN hosts=%d, Tailscale peers=%d, Bonjour=%d)",
+        result.durationSeconds,
+        result.scannedLANHosts,
+        result.scannedTailscalePeers,
+        result.bonjourCandidates
+      )
+    )
+    if result.services.isEmpty {
+      StdoutWriter.writeLine("No matching services found.")
+    } else {
+      for svc in result.services {
+        let verPart = svc.version.map { " \($0)" } ?? ""
+        StdoutWriter.writeLine(
+          "  [\(svc.serviceType.shortTag)\(verPart)] \(svc.canonicalURL) (\(svc.origin.badgeText) · \(svc.suggestedLabel))"
+        )
+      }
+    }
+    for note in result.notes {
+      StdoutWriter.writeLine("  Note: \(note)")
+    }
   }
 
   private static func parseSinceDate(sinceOption: String?, daysOption: String?) throws -> Date {

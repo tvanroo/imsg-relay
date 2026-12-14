@@ -391,6 +391,13 @@ struct ImmichDestinationTests {
     #expect(ImmichDestination.normalizeServerURL("192.0.2.10") == "http://192.0.2.10:2283")
     #expect(ImmichDestination.normalizeServerURL("100.64.0.10/") == "http://100.64.0.10:2283")
     #expect(ImmichDestination.normalizeServerURL("192.0.2.10:2283") == "http://192.0.2.10:2283")
+    #expect(ImmichDestination.normalizeServerURL("192.0.2.10:3001") == "http://192.0.2.10:3001")
+    #expect(
+      ImmichDestination.normalizeServerURL("photos.example.com:443")
+        == "https://photos.example.com:443")
+    #expect(
+      ImmichDestination.normalizeServerURL("photos.example.com:8443")
+        == "https://photos.example.com:8443")
     #expect(ImmichDestination.normalizeServerURL("nas.local") == "http://nas.local:2283")
     #expect(
       ImmichDestination.normalizeServerURL("immich.example.ts.net")

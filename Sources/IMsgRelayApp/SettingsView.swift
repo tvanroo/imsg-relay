@@ -677,11 +677,13 @@ private struct FlowLayoutChips: View {
 
 private enum DestinationEditorMode: Identifiable {
   case add
+  case addPrefilled(DiscoveredService)
   case edit(DestinationConfig)
 
   var id: String {
     switch self {
     case .add: return "add"
+    case .addPrefilled(let svc): return "add-\(svc.id)"
     case .edit(let cfg): return "edit-\(cfg.id)"
     }
   }
@@ -691,6 +693,8 @@ private struct DestinationsManagerView: View {
   @ObservedObject var vm: RelayViewModel
   @State private var editorMode: DestinationEditorMode? = nil
   @State private var pendingDelete: DestinationConfig? = nil
+  @State private var isScanningAllServices = false
+  @State private var globalScanResult: DiscoveryScanResult? = nil
 
   var body: some View {
     RelayPageContainer {
@@ -699,12 +703,32 @@ private struct DestinationsManagerView: View {
         subtitle:
           "Configure Immich servers, auto-mounted NFS/SMB shares, local APFS drives, S3/B2 buckets, and Restic repos."
       ) {
-        Button {
-          editorMode = .add
-        } label: {
-          Label("Add Destination", systemImage: "plus")
+        HStack(spacing: 8) {
+          Button {
+            discoverAllServices()
+          } label: {
+            HStack(spacing: 6) {
+              if isScanningAllServices {
+                ProgressView().controlSize(.small)
+              } else {
+                Image(systemName: "dot.radiowaves.left.and.right")
+              }
+              Text(isScanningAllServices ? "Discovering…" : "Discover Services")
+            }
+          }
+          .disabled(isScanningAllServices)
+
+          Button {
+            editorMode = .add
+          } label: {
+            Label("Add Destination", systemImage: "plus")
+          }
+          .buttonStyle(.borderedProminent)
         }
-        .buttonStyle(.borderedProminent)
+      }
+
+      if let scan = globalScanResult {
+        discoveredServicesCard(scan)
       }
 
       if vm.multiConfig.destinations.isEmpty {
@@ -730,6 +754,8 @@ private struct DestinationsManagerView: View {
       switch mode {
       case .add:
         DestinationEditorSheet(vm: vm, existing: nil)
+      case .addPrefilled(let svc):
+        DestinationEditorSheet(vm: vm, existing: nil, prefill: svc)
       case .edit(let cfg):
         DestinationEditorSheet(vm: vm, existing: cfg)
       }
@@ -753,6 +779,82 @@ private struct DestinationsManagerView: View {
       Text(
         "Remove '\(dest.name)' from Mac Relay destinations? Already uploaded or archived files on your server or drive are never deleted."
       )
+    }
+  }
+
+  private func discoveredServicesCard(_ scan: DiscoveryScanResult) -> some View {
+    RelayCard(
+      title: "Discovered Network Services",
+      subtitle: String(
+        format:
+          "Scanned %d LAN hosts, %d Tailscale peers, %d Bonjour responders in %.1fs.",
+        scan.scannedLANHosts,
+        scan.scannedTailscalePeers,
+        scan.bonjourCandidates,
+        scan.durationSeconds
+      ),
+      systemImage: "dot.radiowaves.left.and.right",
+      tint: .teal
+    ) {
+      if scan.services.isEmpty {
+        HStack {
+          Text("No Immich, SMB, NFS, or MinIO services detected on standard ports.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          Spacer()
+          Button("Dismiss") { globalScanResult = nil }
+            .controlSize(.small)
+        }
+      } else {
+        VStack(alignment: .leading, spacing: 8) {
+          ForEach(scan.services) { svc in
+            HStack(spacing: 10) {
+              RelayIconBadge(
+                systemImage: svc.serviceType.systemImageName,
+                tint: svc.serviceType.defaultDestinationKind.tintColor,
+                size: 28
+              )
+              RelayPill(text: svc.serviceType.shortTag, tint: .blue)
+              RelayPill(
+                text: svc.origin.badgeText,
+                tint: svc.origin == .tailscale ? .teal : .secondary
+              )
+              if let ver = svc.version {
+                RelayPill(text: ver, tint: .green)
+              }
+              Text(svc.canonicalURL)
+                .font(.caption.monospaced())
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+              Spacer()
+              Button("Configure") {
+                editorMode = .addPrefilled(svc)
+              }
+              .controlSize(.small)
+              .buttonStyle(.borderedProminent)
+            }
+          }
+          HStack {
+            Spacer()
+            Button("Clear Results") { globalScanResult = nil }
+              .controlSize(.small)
+          }
+        }
+      }
+    }
+  }
+
+  private func discoverAllServices() {
+    isScanningAllServices = true
+    Task {
+      let res = await vm.scanNetworkForServices(
+        serviceTypes: Set(DiscoveredServiceType.allCases),
+        includeExtendedPorts: false,
+        allowSelfSignedTLS: false
+      )
+      isScanningAllServices = false
+      globalScanResult = res
     }
   }
 
@@ -863,6 +965,7 @@ private struct DestinationsManagerView: View {
         if dest.immichSyncStacks { RelayPill(text: "Stacks", tint: .secondary) }
         if dest.immichSyncTags { RelayPill(text: "Tags", tint: .secondary) }
         if dest.immichSyncPeopleAndFaces { RelayPill(text: "People & Faces", tint: .secondary) }
+        if dest.immichAllowSelfSignedTLS { RelayPill(text: "Self-Signed TLS", tint: .orange) }
         if ImmichTwoWaySyncOptions(from: dest).anyEnabled {
           RelayPill(text: "2-Way Sync On", tint: .teal)
         }

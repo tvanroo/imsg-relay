@@ -874,6 +874,38 @@ final class RelayViewModel: ObservableObject {
     }
   }
 
+  func probeImmichEndpoint(
+    _ raw: String,
+    allowSelfSignedTLS: Bool
+  ) async -> EndpointProbeResult {
+    await ImmichEndpointProbe.probe(
+      raw,
+      allowSelfSignedTLS: allowSelfSignedTLS,
+      timeoutSeconds: 2.2
+    )
+  }
+
+  func scanNetworkForServices(
+    serviceTypes: Set<DiscoveredServiceType> = Set(DiscoveredServiceType.allCases),
+    includeExtendedPorts: Bool = false,
+    allowSelfSignedTLS: Bool = false
+  ) async -> DiscoveryScanResult {
+    let engine = ServiceDiscoveryEngine(
+      providers: ServiceDiscoveryEngine.defaultProviders(allowSelfSignedTLS: allowSelfSignedTLS),
+      transportFactory: { _ in
+        URLSessionHTTPTransport(allowSelfSignedTLS: allowSelfSignedTLS)
+      }
+    )
+    let options = DiscoveryScanOptions(
+      serviceTypes: serviceTypes,
+      includeBonjour: true,
+      includeLANSubnet: true,
+      includeTailscale: true,
+      includeExtendedPorts: includeExtendedPorts
+    )
+    return await engine.scan(options: options)
+  }
+
   func removeImmichEndpoint(from destinationID: String, endpointID: String) {
     guard let idx = multiConfig.destinations.firstIndex(where: { $0.id == destinationID }) else {
       return
@@ -1128,7 +1160,8 @@ final class RelayViewModel: ObservableObject {
           syncPeopleAndFaces: cfg.immichSyncPeopleAndFaces
         ),
         keychainAccount: cfg.keychainAccount,
-        credentialProvider: creds
+        credentialProvider: creds,
+        transport: URLSessionHTTPTransport(allowSelfSignedTLS: cfg.immichAllowSelfSignedTLS)
       )
     case .smbNAS:
       let hasEndpoints = !cfg.shareEndpoints.isEmpty

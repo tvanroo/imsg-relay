@@ -53,7 +53,7 @@ cd imsg-relay
 cp -R "build/Mac Relay.app" "/Applications/Mac Relay.app"
 open "/Applications/Mac Relay.app"
 ```
-*(For distribution, `VERSION=2.1.2 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh` builds a Developer ID–signed, Apple-notarized, stapled `.dmg`.)*
+*(For distribution, `VERSION=2.2.0 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh` builds a Developer ID–signed, Apple-notarized, stapled `.dmg`.)*
 
 ### 2. Configure Google Cloud OAuth (~2 minutes, for Messages → Gmail)
 Follow [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md) to create a **Desktop app** OAuth Client ID with **Gmail API** and **Google People API** enabled:
@@ -69,7 +69,7 @@ Click **Mac Relay** in your menu bar → **Open Mac Relay… → Overview → Re
 *(Upgrading from `iMsg Relay.app`? Your existing Messages state DB, config, and OAuth Keychain tokens are preserved automatically — just enable the macOS permissions above for `Mac Relay.app`.)*
 
 ### 4. Direct Immich API & Silent NFS/SMB Multi-Endpoint Failover
-- **Option A — Immich Server (Direct API, recommended for Immich users):** Skip SMB/NFS mounts on your MacBook. Add your ordered LAN + Tailscale URLs (e.g., `http://192.0.2.10:2283` and `https://100.64.0.10:2283`) + Immich API key (stored in Keychain `com.mac-relay.destinations`) under **Destinations**, then click **Set Photos Primary**. Supports SHA-1 deduplication, native Live Photos, Stacks, Albums, Tags, Apple `Photos.sqlite` People/Faces IoU matching, MWG-RS XMP sidecars, and opt-in non-destructive two-way sync.
+- **Option A — Immich Server (Direct API, recommended for Immich users):** Skip SMB/NFS mounts on your MacBook. Click **Discover Services** (or **Scan Network** inside the Immich editor) to auto-detect responsive Immich servers across your LAN, Bonjour, and Tailscale peers, or enter any IP, custom `host:port` (e.g., `:3001`, `:8443`), or full URL and click **Check & Add** to resolve `http`/`https` & ports automatically (without silent HTTPS downgrade, plus optional per-destination self-signed TLS support). Your Immich API key is stored in Keychain (`com.mac-relay.destinations`) and supports SHA-1 deduplication, native Live Photos, Stacks, Albums, Tags, Apple `Photos.sqlite` People/Faces IoU matching, MWG-RS XMP sidecars, and opt-in non-destructive two-way sync.
 - **Option B — Silent NFS / SMB Auto-Mount & Multi-Endpoint Failover:** In **Destinations** (or via `--endpoint` / `--subpath` in CLI), list ordered `nfs://` or `smb://` share endpoints (e.g., `nfs://192.0.2.10/export/shared` + `nfs://100.64.0.10/export/shared`) along with an optional archive subfolder (e.g., `mac-relay-archive`):
   - **Zero manual mounting:** Uses macOS `NetFS` (`NoUI`) under `~/Library/Caches/mac-relay/mounts/` or reuses a matching OS/`autofs` mount if already active.
   - **Sticky & fail-closed:** Stays on the active healthy endpoint (never flapping for performance), fails over silently when unreachable or disconnected mid-copy (`ESTALE` / `EIO`), and refuses to write locally if all endpoints are unreachable.

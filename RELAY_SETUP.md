@@ -46,9 +46,13 @@ IMMICH_API_KEY="your-key" "/Applications/Mac Relay.app/Contents/MacOS/imsg" rela
 "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos reconcile --dest "/Volumes/PhotosArchive"
 "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos restore-verify --snapshot "/Volumes/PhotosArchive" --independent-copy "/Volumes/BackupDrive/Photos" --sample 5
 
+# Smart Immich endpoint probing & network service discovery (LAN, Bonjour, Tailscale)
+"/Applications/Mac Relay.app/Contents/MacOS/imsg" relay discover --probe "192.0.2.10:3001"
+"/Applications/Mac Relay.app/Contents/MacOS/imsg" relay discover --service all [--extended-ports]
+
 # Off-NAS backup marker (run on NAS after Restic/PBS/rclone job completes)
 ./scripts/write-offnas-status.sh --archive-root /mnt/user/PhotosArchive --tool restic --snapshot-id snap001 --target "b2:bucket" --verified true
 
 # Build signed & Apple-notarized DMG release
-VERSION=2.1.2 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh
+VERSION=2.2.0 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh
 ```
