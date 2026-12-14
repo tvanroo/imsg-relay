@@ -98,10 +98,13 @@ public struct PhotosAssetDescriptor: Codable, Sendable, Equatable {
   public let latitude: Double?
   public let longitude: Double?
   public let altitude: Double?
+  public let pixelWidth: Int?
+  public let pixelHeight: Int?
   public let albumNames: [String]
   public var caption: String?
   public var title: String?
   public var keywords: [String]
+  public var faceRegions: [FaceRegion]
   public var metadataEnrichmentStatus: MetadataEnrichmentStatus
   public let resources: [PhotosResourceDescriptor]
 
@@ -117,10 +120,13 @@ public struct PhotosAssetDescriptor: Codable, Sendable, Equatable {
     latitude: Double? = nil,
     longitude: Double? = nil,
     altitude: Double? = nil,
+    pixelWidth: Int? = nil,
+    pixelHeight: Int? = nil,
     albumNames: [String] = [],
     caption: String? = nil,
     title: String? = nil,
     keywords: [String] = [],
+    faceRegions: [FaceRegion] = [],
     metadataEnrichmentStatus: MetadataEnrichmentStatus = .enriched,
     resources: [PhotosResourceDescriptor]
   ) {
@@ -138,10 +144,13 @@ public struct PhotosAssetDescriptor: Codable, Sendable, Equatable {
     self.latitude = latitude
     self.longitude = longitude
     self.altitude = altitude
+    self.pixelWidth = pixelWidth
+    self.pixelHeight = pixelHeight
     self.albumNames = albumNames
     self.caption = caption
     self.title = title
     self.keywords = keywords
+    self.faceRegions = faceRegions
     self.metadataEnrichmentStatus = metadataEnrichmentStatus
     self.resources = resources
   }

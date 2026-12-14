@@ -1,21 +1,25 @@
 import Foundation
+import RelayCore
 import SQLite
 
 public struct PhotosMetadataRecord: Sendable, Equatable {
   public let title: String?
   public let caption: String?
   public let keywords: [String]
+  public let faceRegions: [FaceRegion]
   public let status: MetadataEnrichmentStatus
 
   public init(
     title: String?,
     caption: String?,
     keywords: [String],
+    faceRegions: [FaceRegion] = [],
     status: MetadataEnrichmentStatus
   ) {
     self.title = title
     self.caption = caption
     self.keywords = keywords
+    self.faceRegions = faceRegions
     self.status = status
   }
 }
@@ -108,12 +112,14 @@ public final class LivePhotosSQLiteEnricher: PhotosMetadataProviding, @unchecked
 
       // Keyword join discovery (e.g., Z_1KEYWORDS / Z_40KEYWORDS etc.)
       let keywordMap = try loadKeywordsByAttrPK(db: db, tables: tables)
+      let facesMap = try loadFaceRegionsByAssetPK(
+        db: db, tables: tables, assetTable: assetTable, assetCols: assetCols)
 
       let normalizedTargetUUIDs = Set(uuids.map { $0.uppercased() })
       var results: [String: PhotosMetadataRecord] = [:]
 
       let query = """
-        SELECT a.ZUUID, attr.Z_PK, \(titleSelect), \(captionSelect)
+        SELECT a.Z_PK, a.ZUUID, attr.Z_PK, \(titleSelect), \(captionSelect)
         FROM \(assetTable) a
         LEFT JOIN ZADDITIONALASSETATTRIBUTES attr ON \(joinClause)
         \(descJoinClause)
@@ -121,20 +127,24 @@ public final class LivePhotosSQLiteEnricher: PhotosMetadataProviding, @unchecked
         """
 
       for row in try db.prepare(query) {
-        guard let rawUUID = row[0] as? String else { continue }
+        guard let assetPK = row[0] as? Int64, let rawUUID = row[1] as? String else { continue }
         let uuid = rawUUID.uppercased()
         if !normalizedTargetUUIDs.isEmpty && !normalizedTargetUUIDs.contains(uuid) {
           continue
         }
-        let attrPK = row[1] as? Int64
-        let title = (row[2] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let caption = (row[3] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let attrPK = row[2] as? Int64
+        let title = (row[3] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let caption = (row[4] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let keywords = attrPK.flatMap { keywordMap[$0] } ?? []
+        let faces = facesMap[assetPK] ?? []
 
         results[uuid] = PhotosMetadataRecord(
           title: (title?.isEmpty == false) ? title : nil,
           caption: (caption?.isEmpty == false) ? caption : nil,
           keywords: keywords.sorted(),
+          faceRegions: faces.sorted {
+            ($0.personName, $0.centerX, $0.centerY) < ($1.personName, $1.centerX, $1.centerY)
+          },
           status: .enriched
         )
       }
@@ -199,6 +209,98 @@ public final class LivePhotosSQLiteEnricher: PhotosMetadataProviding, @unchecked
       }
     }
     return map
+  }
+
+  private static func loadFaceRegionsByAssetPK(
+    db: Connection,
+    tables: Set<String>,
+    assetTable: String,
+    assetCols: Set<String>
+  ) throws -> [Int64: [FaceRegion]] {
+    guard assetCols.contains("Z_PK"),
+      tables.contains("ZDETECTEDFACE"),
+      tables.contains("ZPERSON")
+    else { return [:] }
+
+    let faceCols = try tableColumns(db: db, table: "ZDETECTEDFACE")
+    let personCols = try tableColumns(db: db, table: "ZPERSON")
+
+    guard
+      let assetFK = faceCols.contains("ZASSETFORFACE")
+        ? "ZASSETFORFACE" : (faceCols.contains("ZASSET") ? "ZASSET" : nil),
+      let personFK = faceCols.contains("ZPERSONFORFACE")
+        ? "ZPERSONFORFACE" : (faceCols.contains("ZPERSON") ? "ZPERSON" : nil),
+      let nameCol = personCols.contains("ZFULLNAME")
+        ? "ZFULLNAME" : (personCols.contains("ZDISPLAYNAME") ? "ZDISPLAYNAME" : nil),
+      faceCols.contains("ZCENTERX"),
+      faceCols.contains("ZCENTERY"),
+      faceCols.contains("ZSIZE"),
+      personCols.contains("Z_PK")
+    else { return [:] }
+
+    let uuidExpr = personCols.contains("ZPERSONUUID") ? "p.ZPERSONUUID" : "NULL"
+    let widthExpr = faceCols.contains("ZSOURCEWIDTH") ? "f.ZSOURCEWIDTH" : "NULL"
+    let heightExpr = faceCols.contains("ZSOURCEHEIGHT") ? "f.ZSOURCEHEIGHT" : "NULL"
+    let hiddenFilter =
+      faceCols.contains("ZHIDDEN") ? "AND (f.ZHIDDEN IS NULL OR f.ZHIDDEN = 0)" : ""
+
+    let sql = """
+      SELECT f.\(assetFK), p.\(nameCol), \(uuidExpr), f.ZCENTERX, f.ZCENTERY, f.ZSIZE, \(widthExpr), \(heightExpr)
+      FROM ZDETECTEDFACE f
+      JOIN ZPERSON p ON p.Z_PK = f.\(personFK)
+      WHERE f.\(assetFK) IS NOT NULL
+        AND p.\(nameCol) IS NOT NULL
+        \(hiddenFilter)
+      """
+
+    var map: [Int64: [FaceRegion]] = [:]
+    for row in try db.prepare(sql) {
+      guard let assetPK = row[0] as? Int64,
+        let rawName = row[1] as? String
+      else { continue }
+      let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !name.isEmpty,
+        let cx = numericDouble(row[3]),
+        let rawCY = numericDouble(row[4]),
+        let size = numericDouble(row[5]),
+        size > 0
+      else { continue }
+
+      let personUUID = (row[2] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+      // Apple Photos ZDETECTEDFACE uses bottom-left origin; flip Y to top-left [0, 1]
+      let topLeftCY = max(0.0, min(1.0, 1.0 - rawCY))
+      let clampedCX = max(0.0, min(1.0, cx))
+      let srcW = numericDouble(row[6])
+      let srcH = numericDouble(row[7])
+      let boxW: Double
+      let boxH: Double
+      if let srcW, let srcH, srcW > 0, srcH > 0 {
+        let pxSide = size * max(srcW, srcH)
+        boxW = max(0.01, min(1.0, pxSide / srcW))
+        boxH = max(0.01, min(1.0, pxSide / srcH))
+      } else {
+        let clamped = max(0.01, min(1.0, size))
+        boxW = clamped
+        boxH = clamped
+      }
+
+      map[assetPK, default: []].append(
+        FaceRegion(
+          personName: name,
+          personUUID: personUUID?.isEmpty == false ? personUUID : nil,
+          centerX: clampedCX,
+          centerY: topLeftCY,
+          width: boxW,
+          height: boxH
+        ))
+    }
+    return map
+  }
+
+  private static func numericDouble(_ val: Binding?) -> Double? {
+    if let d = val as? Double { return d }
+    if let i = val as? Int64 { return Double(i) }
+    return nil
   }
 }
 

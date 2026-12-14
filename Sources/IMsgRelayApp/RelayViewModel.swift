@@ -49,6 +49,7 @@ final class RelayViewModel: ObservableObject {
   @Published var lastPilotReport: PilotRunReport? = nil
   @Published var lastReconciliationReport: ReconciliationReport? = nil
   @Published var lastRestoreReport: DualRestoreVerificationReport? = nil
+  @Published var lastTwoWaySyncReport: TwoWaySyncReport? = nil
   @Published var offNASStatus: OffNASBackupStatus? = nil
   @Published var isRunningPhotosTask: Bool = false
   @Published var photosTaskMessage: String = ""
@@ -792,6 +793,111 @@ final class RelayViewModel: ObservableObject {
     saveMultiConfig()
   }
 
+  func addImmichEndpoint(to destinationID: String, label: String, serverURL: String) {
+    let trimmedURL = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmedURL.isEmpty,
+      let idx = multiConfig.destinations.firstIndex(where: { $0.id == destinationID })
+    else { return }
+    let effectiveLabel =
+      label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      ? "Server \(multiConfig.destinations[idx].immichEndpoints.count + 1)" : label
+    multiConfig.destinations[idx].immichEndpoints.append(
+      NetworkShareEndpoint(label: effectiveLabel, shareURL: trimmedURL)
+    )
+    saveMultiConfig()
+  }
+
+  func removeImmichEndpoint(from destinationID: String, endpointID: String) {
+    guard let idx = multiConfig.destinations.firstIndex(where: { $0.id == destinationID }) else {
+      return
+    }
+    multiConfig.destinations[idx].immichEndpoints.removeAll { $0.id == endpointID }
+    saveMultiConfig()
+  }
+
+  func setPrimaryPhotosDestination(_ destinationID: String) {
+    multiConfig.photos.primaryDestinationID = destinationID
+    multiConfig.photos.enabled = true
+    saveMultiConfig()
+    appendUnifiedEvent(
+      PipelineEvent(
+        pipelineID: "photos_archive", level: .info,
+        summary: "Set Photos primary destination to \(destinationID)"))
+  }
+
+  func saveImmichAPIKey(account: String, apiKey: String) {
+    let clean = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !clean.isEmpty else { return }
+    do {
+      try DestinationSecretStore().saveSecret(Data(clean.utf8), account: account)
+      appendUnifiedEvent(
+        PipelineEvent(
+          pipelineID: "destinations", level: .info,
+          summary: "Saved Immich API Key to Keychain for '\(account)'"))
+    } catch {
+      lastError = error.localizedDescription
+    }
+  }
+
+  func runImmichTwoWaySync() {
+    guard !isRunningPhotosTask else { return }
+    guard let primaryCfg = selectedPrimaryDestinationConfig(),
+      primaryCfg.kind == .immich,
+      let immichDest = try? makeDestination(from: primaryCfg) as? ImmichDestination
+    else {
+      lastError = "Select an Immich destination as the Apple Photos primary destination first."
+      return
+    }
+    let options = ImmichTwoWaySyncOptions(from: primaryCfg)
+    guard options.anyEnabled else {
+      lastError =
+        "Enable at least one opt-in Two-Way Sync toggle under the Immich destination settings."
+      return
+    }
+
+    isRunningPhotosTask = true
+    photosTaskMessage = "Running Immich <-> Apple Photos two-way sync…"
+    lastError = nil
+
+    Task {
+      defer { isRunningPhotosTask = false }
+      do {
+        #if os(macOS)
+          let enricher = LivePhotosSQLiteEnricher(
+            databasePath: multiConfig.photos.resolvedPhotosDatabasePath)
+          let library = LivePhotosLibraryProvider(metadataEnricher: enricher)
+          let writer = LivePhotosLibraryWriter()
+        #else
+          let library = MockPhotosLibraryProvider()
+          let writer = MockPhotosLibraryProvider()
+        #endif
+        let inv = try PhotosInventoryStore()
+        let staging = StagingManager(
+          minFreeBytes: Int64(multiConfig.photos.stagingMinFreeGB * 1_073_741_824),
+          maxUsageBytes: Int64(multiConfig.photos.stagingMaxUsageGB * 1_073_741_824)
+        )
+        #if os(macOS)
+          let engine = ImmichTwoWaySyncEngine(
+            destination: immichDest,
+            library: library,
+            writer: writer,
+            inventoryStore: inv,
+            stagingManager: staging,
+            options: options
+          )
+          let rep = try await engine.runSync()
+          lastTwoWaySyncReport = rep
+          photosTaskMessage =
+            "2-way sync complete: imported=\(rep.importedAssets), favorites=\(rep.favoritesSyncedToApple), dates/GPS=\(rep.datesOrLocationsSyncedToApple), albums=\(rep.albumsSyncedToApple)"
+          await refreshPhotosMetricsOnly()
+        #endif
+      } catch {
+        lastError = error.localizedDescription
+        photosTaskMessage = "Two-way sync error: \(error.localizedDescription)"
+      }
+    }
+  }
+
   func testDestinationHealth(_ destConfig: DestinationConfig) {
     destinationHealthResults[destConfig.id] = "Probing endpoints & mounting…"
     Task {
@@ -925,6 +1031,24 @@ final class RelayViewModel: ObservableObject {
 
   private func makeDestination(from cfg: DestinationConfig) throws -> any ArchiveDestination {
     switch cfg.kind {
+    case .immich:
+      guard !cfg.immichEndpoints.isEmpty else {
+        throw DestinationError.invalidConfiguration(
+          "Immich destination '\(cfg.name)' requires at least one server URL.")
+      }
+      return ImmichDestination(
+        id: cfg.id,
+        name: cfg.name,
+        endpoints: cfg.immichEndpoints,
+        features: ImmichSyncFeatureFlags(
+          deviceID: cfg.immichDeviceID,
+          syncAlbums: cfg.immichSyncAlbums,
+          syncStacks: cfg.immichSyncStacks,
+          syncTags: cfg.immichSyncTags,
+          syncPeopleAndFaces: cfg.immichSyncPeopleAndFaces
+        ),
+        keychainAccount: cfg.keychainAccount
+      )
     case .smbNAS:
       let hasEndpoints = !cfg.shareEndpoints.isEmpty
       guard hasEndpoints || !cfg.rootPath.isEmpty else {

@@ -455,9 +455,26 @@ private struct PhotosArchiveView: View {
           Button("Reconcile Now") { vm.runPhotosReconcile() }
             .disabled(vm.isRunningPhotosTask)
 
+          if let primaryID = vm.multiConfig.photos.primaryDestinationID,
+            let primaryCfg = vm.multiConfig.destinations.first(where: { $0.id == primaryID }),
+            primaryCfg.kind == .immich
+          {
+            Button("Two-Way Sync Now") { vm.runImmichTwoWaySync() }
+              .disabled(
+                vm.isRunningPhotosTask || !ImmichTwoWaySyncOptions(from: primaryCfg).anyEnabled)
+          }
+
           if vm.isRunningPhotosTask {
             ProgressView().controlSize(.small)
           }
+        }
+
+        if let twoWay = vm.lastTwoWaySyncReport {
+          Text(
+            "Last Immich 2-Way Sync: imported=\(twoWay.importedAssets), favorites=\(twoWay.favoritesSyncedToApple), dates/GPS=\(twoWay.datesOrLocationsSyncedToApple), albums=\(twoWay.albumsSyncedToApple), errors=\(twoWay.errors.count)"
+          )
+          .font(.caption)
+          .foregroundStyle(twoWay.errors.isEmpty ? .green : .orange)
         }
 
         if !vm.photosTaskMessage.isEmpty {
@@ -539,7 +556,7 @@ private struct PhotosArchiveView: View {
 private struct DestinationsManagerView: View {
   @ObservedObject var vm: RelayViewModel
   @State private var newName = ""
-  @State private var newKind: DestinationKind = .smbNAS
+  @State private var newKind: DestinationKind = .immich
   @State private var newPath = ""
   @State private var newArchiveSubpath = "mac-relay-archive"
   @State private var newAutoMountEnabled = true
@@ -548,8 +565,19 @@ private struct DestinationsManagerView: View {
   @State private var draftEndpointURL = ""
   @State private var appendLabelByDest: [String: String] = [:]
   @State private var appendURLByDest: [String: String] = [:]
+  @State private var appendImmichAPIKeyByDest: [String: String] = [:]
   @State private var newVolumeUUID = ""
   @State private var requireNetworkMount = true
+  @State private var immichDeviceID = "mac-relay"
+  @State private var immichAPIKey = ""
+  @State private var immichSyncAlbums = true
+  @State private var immichSyncStacks = true
+  @State private var immichSyncTags = true
+  @State private var immichSyncPeopleAndFaces = true
+  @State private var immichTwoWayImportNewAssets = false
+  @State private var immichTwoWayFavorites = false
+  @State private var immichTwoWayAlbums = false
+  @State private var immichTwoWayDatesAndLocations = false
   @State private var s3Endpoint = ""
   @State private var s3Bucket = ""
   @State private var s3Region = "us-east-1"
@@ -574,15 +602,33 @@ private struct DestinationsManagerView: View {
               HStack {
                 Text(dest.name).fontWeight(.semibold)
                 Text("[\(dest.kind.displayName)]").font(.caption).foregroundStyle(.secondary)
+                if vm.multiConfig.photos.primaryDestinationID == dest.id {
+                  Text("PHOTOS PRIMARY")
+                    .font(.caption2.bold())
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.blue.opacity(0.18), in: Capsule())
+                    .foregroundStyle(.blue)
+                }
                 Spacer()
+                if vm.multiConfig.photos.primaryDestinationID != dest.id {
+                  Button("Set Photos Primary") {
+                    vm.setPrimaryPhotosDestination(dest.id)
+                  }
+                }
                 Button(
                   dest.kind == .smbNAS && !dest.shareEndpoints.isEmpty
-                    ? "Test & Auto-Mount" : "Test Health"
+                    ? "Test & Auto-Mount"
+                    : (dest.kind == .immich ? "Test Immich API" : "Test Health")
                 ) {
                   vm.testDestinationHealth(dest)
                 }
                 Button(role: .destructive) {
                   vm.multiConfig.destinations.removeAll { $0.id == dest.id }
+                  if vm.multiConfig.photos.primaryDestinationID == dest.id {
+                    vm.multiConfig.photos.primaryDestinationID =
+                      vm.multiConfig.destinations.first?.id
+                  }
                   vm.saveMultiConfig()
                 } label: {
                   Image(systemName: "trash")
@@ -593,7 +639,121 @@ private struct DestinationsManagerView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-              if dest.kind == .smbNAS {
+              if dest.kind == .immich,
+                let idx = vm.multiConfig.destinations.firstIndex(where: { $0.id == dest.id })
+              {
+                ForEach(dest.immichEndpoints) { ep in
+                  HStack {
+                    Text("• [\(ep.label)] \(ep.shareURL)")
+                      .font(.caption2.monospaced())
+                      .textSelection(.enabled)
+                    Spacer()
+                    Button(role: .destructive) {
+                      vm.removeImmichEndpoint(from: dest.id, endpointID: ep.id)
+                    } label: {
+                      Image(systemName: "minus.circle")
+                    }
+                    .buttonStyle(.borderless)
+                  }
+                }
+                HStack(spacing: 6) {
+                  TextField(
+                    "Label (e.g. Tailscale)",
+                    text: Binding(
+                      get: { appendLabelByDest[dest.id] ?? "" },
+                      set: { appendLabelByDest[dest.id] = $0 }
+                    )
+                  )
+                  .textFieldStyle(.roundedBorder)
+                  .frame(maxWidth: 130)
+                  TextField(
+                    "https://immich.example.ts.net or http://192.0.2.10:2283",
+                    text: Binding(
+                      get: { appendURLByDest[dest.id] ?? "" },
+                      set: { appendURLByDest[dest.id] = $0 }
+                    )
+                  )
+                  .textFieldStyle(.roundedBorder)
+                  Button("Add Server URL") {
+                    let lbl = appendLabelByDest[dest.id] ?? ""
+                    let url = appendURLByDest[dest.id] ?? ""
+                    vm.addImmichEndpoint(to: dest.id, label: lbl, serverURL: url)
+                    appendLabelByDest[dest.id] = ""
+                    appendURLByDest[dest.id] = ""
+                  }
+                }
+                HStack(spacing: 6) {
+                  SecureField(
+                    "Update Immich API Key (Keychain)",
+                    text: Binding(
+                      get: { appendImmichAPIKeyByDest[dest.id] ?? "" },
+                      set: { appendImmichAPIKeyByDest[dest.id] = $0 }
+                    )
+                  )
+                  .textFieldStyle(.roundedBorder)
+                  Button("Save API Key") {
+                    let key = appendImmichAPIKeyByDest[dest.id] ?? ""
+                    vm.saveImmichAPIKey(account: dest.keychainAccount, apiKey: key)
+                    appendImmichAPIKeyByDest[dest.id] = ""
+                  }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                  HStack(spacing: 14) {
+                    Toggle("Albums", isOn: $vm.multiConfig.destinations[idx].immichSyncAlbums)
+                      .onChange(of: vm.multiConfig.destinations[idx].immichSyncAlbums) { _, _ in
+                        vm.saveMultiConfig()
+                      }
+                    Toggle("Stacks", isOn: $vm.multiConfig.destinations[idx].immichSyncStacks)
+                      .onChange(of: vm.multiConfig.destinations[idx].immichSyncStacks) { _, _ in
+                        vm.saveMultiConfig()
+                      }
+                    Toggle("Tags", isOn: $vm.multiConfig.destinations[idx].immichSyncTags)
+                      .onChange(of: vm.multiConfig.destinations[idx].immichSyncTags) { _, _ in
+                        vm.saveMultiConfig()
+                      }
+                    Toggle(
+                      "Apple People & Faces",
+                      isOn: $vm.multiConfig.destinations[idx].immichSyncPeopleAndFaces
+                    )
+                    .onChange(of: vm.multiConfig.destinations[idx].immichSyncPeopleAndFaces) {
+                      _, _ in vm.saveMultiConfig()
+                    }
+                  }
+                  .font(.caption)
+
+                  HStack(spacing: 12) {
+                    Toggle(
+                      "2-Way: Import New",
+                      isOn: $vm.multiConfig.destinations[idx].immichTwoWayImportNewAssets
+                    )
+                    .onChange(of: vm.multiConfig.destinations[idx].immichTwoWayImportNewAssets) {
+                      _, _ in vm.saveMultiConfig()
+                    }
+                    Toggle(
+                      "2-Way: Favorites",
+                      isOn: $vm.multiConfig.destinations[idx].immichTwoWayFavorites
+                    )
+                    .onChange(of: vm.multiConfig.destinations[idx].immichTwoWayFavorites) { _, _ in
+                      vm.saveMultiConfig()
+                    }
+                    Toggle(
+                      "2-Way: Albums",
+                      isOn: $vm.multiConfig.destinations[idx].immichTwoWayAlbums
+                    )
+                    .onChange(of: vm.multiConfig.destinations[idx].immichTwoWayAlbums) { _, _ in
+                      vm.saveMultiConfig()
+                    }
+                    Toggle(
+                      "2-Way: Dates/GPS",
+                      isOn: $vm.multiConfig.destinations[idx].immichTwoWayDatesAndLocations
+                    )
+                    .onChange(of: vm.multiConfig.destinations[idx].immichTwoWayDatesAndLocations) {
+                      _, _ in vm.saveMultiConfig()
+                    }
+                  }
+                  .font(.caption)
+                }
+              } else if dest.kind == .smbNAS {
                 ForEach(dest.shareEndpoints) { ep in
                   HStack {
                     Text("• [\(ep.label)] \(ep.shareURL)")
@@ -656,7 +816,71 @@ private struct DestinationsManagerView: View {
           }
         }
 
-        if newKind == .smbNAS {
+        if newKind == .immich {
+          VStack(alignment: .leading, spacing: 6) {
+            Text(
+              "Ordered Immich Server URLs (sticky failover — skips SMB/NFS completely; add LAN + Tailscale URLs)"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            ForEach(newDraftEndpoints) { ep in
+              HStack {
+                Text("[\(ep.label)] \(ep.shareURL)")
+                  .font(.caption.monospaced())
+                Spacer()
+                Button(role: .destructive) {
+                  newDraftEndpoints.removeAll { $0.id == ep.id }
+                } label: {
+                  Image(systemName: "trash")
+                }
+                .buttonStyle(.borderless)
+              }
+            }
+            HStack(spacing: 6) {
+              TextField("Label (e.g. Home LAN)", text: $draftEndpointLabel)
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: 140)
+              TextField(
+                "http://192.0.2.10:2283 or https://immich.example.ts.net",
+                text: $draftEndpointURL
+              )
+              .textFieldStyle(.roundedBorder)
+              Button("Add URL") {
+                let u = draftEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !u.isEmpty else { return }
+                let lbl =
+                  draftEndpointLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                  ? "Server \(newDraftEndpoints.count + 1)" : draftEndpointLabel
+                newDraftEndpoints.append(NetworkShareEndpoint(label: lbl, shareURL: u))
+                draftEndpointLabel = ""
+                draftEndpointURL = ""
+              }
+            }
+          }
+
+          TextField("Device ID (for Immich dedup)", text: $immichDeviceID)
+            .textFieldStyle(.roundedBorder)
+
+          SecureField("Immich API Key (stored securely in Keychain)", text: $immichAPIKey)
+            .textFieldStyle(.roundedBorder)
+
+          Toggle("Sync Apple Photos Albums -> Immich Albums", isOn: $immichSyncAlbums)
+          Toggle("Stack RAW+JPEG & Edited Versions", isOn: $immichSyncStacks)
+          Toggle("Sync Photos.sqlite Keywords -> Immich Tags", isOn: $immichSyncTags)
+          Toggle(
+            "Match & Name Immich People/Faces from Apple Photos (Photos.sqlite + IoU)",
+            isOn: $immichSyncPeopleAndFaces
+          )
+          Divider()
+          Text("Opt-In Safe Two-Way Sync (Immich -> Apple Photos, non-destructive)")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          Toggle(
+            "Import new Immich uploads into Apple Photos", isOn: $immichTwoWayImportNewAssets)
+          Toggle("Two-way sync Favorites", isOn: $immichTwoWayFavorites)
+          Toggle("Two-way sync Album membership", isOn: $immichTwoWayAlbums)
+          Toggle("Two-way sync Dates & GPS locations", isOn: $immichTwoWayDatesAndLocations)
+        } else if newKind == .smbNAS {
           VStack(alignment: .leading, spacing: 6) {
             Text(
               "Failover Share Endpoints (sticky until disconnect; automatically mounts & fails over)"
@@ -773,11 +997,21 @@ private struct DestinationsManagerView: View {
             kind: newKind,
             enabled: true,
             rootPath: newPath.trimmingCharacters(in: .whitespacesAndNewlines),
-            shareEndpoints: finalEndpoints,
+            shareEndpoints: newKind == .smbNAS ? finalEndpoints : [],
             archiveSubpath: newArchiveSubpath.trimmingCharacters(in: .whitespacesAndNewlines),
             autoMountEnabled: newAutoMountEnabled,
             expectedVolumeUUID: newVolumeUUID.isEmpty ? nil : newVolumeUUID,
             requireNetworkFilesystem: newKind == .smbNAS ? requireNetworkMount : false,
+            immichEndpoints: newKind == .immich ? finalEndpoints : [],
+            immichDeviceID: immichDeviceID,
+            immichSyncAlbums: immichSyncAlbums,
+            immichSyncStacks: immichSyncStacks,
+            immichSyncTags: immichSyncTags,
+            immichSyncPeopleAndFaces: immichSyncPeopleAndFaces,
+            immichTwoWayImportNewAssets: immichTwoWayImportNewAssets,
+            immichTwoWayFavorites: immichTwoWayFavorites,
+            immichTwoWayAlbums: immichTwoWayAlbums,
+            immichTwoWayDatesAndLocations: immichTwoWayDatesAndLocations,
             s3Endpoint: s3Endpoint,
             s3Bucket: s3Bucket,
             s3Region: s3Region,
@@ -785,13 +1019,15 @@ private struct DestinationsManagerView: View {
             resticRepo: resticRepo,
             keychainAccount: id
           )
-          if newKind == .s3Compatible && !s3AccessKey.isEmpty {
+          if newKind == .immich && !immichAPIKey.isEmpty {
+            vm.saveImmichAPIKey(account: id, apiKey: immichAPIKey)
+          } else if newKind == .s3Compatible && !s3AccessKey.isEmpty {
             vm.saveS3Credentials(account: id, accessKeyID: s3AccessKey, secretKey: s3SecretKey)
           } else if newKind == .restic && !resticPassword.isEmpty {
             vm.saveResticPassword(account: id, password: resticPassword)
           }
           vm.multiConfig.destinations.append(cfg)
-          if vm.multiConfig.photos.primaryDestinationID == nil {
+          if vm.multiConfig.photos.primaryDestinationID == nil || newKind == .immich {
             vm.multiConfig.photos.primaryDestinationID = cfg.id
           }
           vm.saveMultiConfig()
@@ -801,6 +1037,7 @@ private struct DestinationsManagerView: View {
           draftEndpointLabel = ""
           draftEndpointURL = ""
           newVolumeUUID = ""
+          immichAPIKey = ""
           s3AccessKey = ""
           s3SecretKey = ""
           resticPassword = ""
@@ -814,6 +1051,9 @@ private struct DestinationsManagerView: View {
 
   private func destinationSubtitle(_ dest: DestinationConfig) -> String {
     switch dest.kind {
+    case .immich:
+      return
+        "\(dest.immichEndpoints.count) server URL(s) • faces=\(dest.immichSyncPeopleAndFaces) • albums=\(dest.immichSyncAlbums) • 2way=\(ImmichTwoWaySyncOptions(from: dest).anyEnabled)"
     case .smbNAS:
       if !dest.shareEndpoints.isEmpty {
         let sub = dest.archiveSubpath.isEmpty ? "(share root)" : dest.archiveSubpath

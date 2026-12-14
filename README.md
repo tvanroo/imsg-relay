@@ -2,10 +2,12 @@
 
 **Give any AI agent unified read access to your iMessage/SMS history via Gmail, and archive your Apple Photos, Voice Memos, Notes, and Contacts to immutable, Apple-independent storage on NAS, local drives, S3/B2, or Restic.**
 
-`Mac Relay` (`com.mac-relay.app`, v2.0+) expands `iMsg Relay` (fork of [`openclaw/imsg`](https://github.com/openclaw/imsg)) into a fault-isolated multi-source / multi-destination local macOS archive & relay hub:
+`Mac Relay` (`com.mac-relay.app`, v2.1+) expands `iMsg Relay` (fork of [`openclaw/imsg`](https://github.com/openclaw/imsg)) into a fault-isolated multi-source / multi-destination local macOS archive & relay hub:
 
 1. **Messages → Gmail:** Watches `~/Library/Messages/chat.db` read-only, resolves contacts, batches same-sender bursts, rolls over long threads cleanly under Gmail's 100-message cap, and inserts read-only email threads under a fixed label (default: `iMessage`) so any AI assistant with Gmail access searches emails and texts in a single API call.
-2. **Apple Photos → SMB/NAS & Backups:** Exports bit-exact originals (HEIC, Video, Live Photo `.heic`+`.mov`, RAW+JPEG), rendered edits + `.aae` adjustments, backdated creation dates, GPS coordinates, captions, titles, and keywords (via read-only `Photos.sqlite` enrichment) into human-browsable `YYYY/MM/YYYY-MM-DD_<assetID>/rev-NNNN_<hash>/` folders with Adobe/IPTC `.xmp` sidecars and canonical SHA-256 `manifest.json` files.
+2. **Apple Photos → Immich (Direct API) or SMB/NFS & Backups:**
+   - **Direct Immich REST API Primary Destination:** Skips SMB/NFS mounting completely on macOS with sticky LAN + Tailscale URL failover, Keychain API key storage, SHA-1 bulk deduplication, Live Photo pairing (`livePhotoVideoId`), RAW+JPEG & edit Stacks, Albums, Tags, **Apple Photos People/Faces → Immich IoU matching**, and opt-in non-destructive two-way sync (import new Immich uploads, Favorites, Albums, Dates/GPS).
+   - **Immutable Filesystem Archive:** Bit-exact originals (HEIC, Video, Live Photo `.heic`+`.mov`, RAW+JPEG), rendered edits + `.aae` adjustments, backdated creation dates, GPS coordinates, captions, titles, keywords, and MWG-RS face regions (via read-only `Photos.sqlite` enrichment) into `YYYY/MM/YYYY-MM-DD_<assetID>/rev-NNNN_<hash>/` folders with Adobe/IPTC `.xmp` sidecars and canonical SHA-256 `manifest.json` files.
 3. **Independent Secondary Destinations:** Fan out independently to UUID-verified local/external APFS volumes, S3 / Backblaze B2 / Cloudflare R2 (native AWS SigV4 with Keychain secrets), or Restic repositories (env-injected passphrase).
 4. **Additional Apple Sources:** Read-only immutable archival for **Voice Memos**, **Apple Notes** (Markdown + metadata), and **Apple Contacts** (`.vcf` + `.json`).
 
@@ -31,7 +33,8 @@ flowchart LR
     NotesVM --> Supervisor
 
     Supervisor --> Gmail["Gmail API + People API\nNatural Threading & Enrichment"]
-    Supervisor --> SMB["Primary SMB / NAS Archive\nAtomic Rename • XMP • manifest.json"]
+    Supervisor --> Immich["Immich Direct API\nLAN/Tailscale Failover • Live • Faces"]
+    Supervisor --> SMB["Primary SMB / NFS / NAS Archive\nAtomic Rename • XMP • manifest.json"]
     Supervisor --> Secondary["Independent Copy\nAPFS UUID • S3/B2 SigV4 • Restic"]
     NASMarker[".mac-relay-backup-status.json\nOff-NAS Replication Monitor"] -.-> Supervisor
 ```
@@ -50,7 +53,7 @@ cd imsg-relay
 cp -R "build/Mac Relay.app" "/Applications/Mac Relay.app"
 open "/Applications/Mac Relay.app"
 ```
-*(For distribution, `VERSION=2.0.1 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh` builds a Developer ID–signed, Apple-notarized, stapled `.dmg`.)*
+*(For distribution, `VERSION=2.1.0 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh` builds a Developer ID–signed, Apple-notarized, stapled `.dmg`.)*
 
 ### 2. Configure Google Cloud OAuth (~2 minutes, for Messages → Gmail)
 Follow [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md) to create a **Desktop app** OAuth Client ID with **Gmail API** and **Google People API** enabled:
@@ -65,11 +68,12 @@ Click **Mac Relay** in your menu bar → **Open Mac Relay… → Overview → Re
 
 *(Upgrading from `iMsg Relay.app`? Your existing Messages state DB, config, and OAuth Keychain tokens are preserved automatically — just enable the macOS permissions above for `Mac Relay.app`.)*
 
-### 4. Silent NFS / SMB Auto-Mount & Multi-Endpoint Failover
-In **Destinations** (or via `--endpoint` / `--subpath` in CLI), you can list ordered `nfs://` or `smb://` share endpoints (e.g., primary **Home LAN** `nfs://192.0.2.10/export/shared` + secondary **Tailscale** `nfs://100.64.0.10/export/shared`) along with an optional archive subfolder (e.g., `mac-relay-archive`):
-- **Zero manual mounting:** Uses macOS `NetFS` (`NoUI`) under `~/Library/Caches/mac-relay/mounts/` or reuses a matching OS mount (such as an `autofs` mount) if already active.
-- **Sticky & fail-closed:** Stays on the active healthy endpoint (never flapping for performance), fails over silently when the active address becomes unreachable or disconnects mid-copy (`ESTALE` / `EIO`), and refuses to write locally if all endpoints are unreachable.
-- **NFSv3 `resvport` tip:** If your NFS server exports with `sec=sys` requiring privileged source ports on macOS `NetFS`, add `nfs.client.mount.options = vers=3,tcp,resvport` to `/etc/nfs.conf`.
+### 4. Direct Immich API & Silent NFS/SMB Multi-Endpoint Failover
+- **Option A — Immich Server (Direct API, recommended for Immich users):** Skip SMB/NFS mounts on your MacBook. Add your ordered LAN + Tailscale URLs (e.g., `http://192.0.2.10:2283` and `https://100.64.0.10:2283`) + Immich API key (stored in Keychain `com.mac-relay.destinations`) under **Destinations**, then click **Set Photos Primary**. Supports SHA-1 deduplication, native Live Photos, Stacks, Albums, Tags, Apple `Photos.sqlite` People/Faces IoU matching, MWG-RS XMP sidecars, and opt-in non-destructive two-way sync.
+- **Option B — Silent NFS / SMB Auto-Mount & Multi-Endpoint Failover:** In **Destinations** (or via `--endpoint` / `--subpath` in CLI), list ordered `nfs://` or `smb://` share endpoints (e.g., `nfs://192.0.2.10/export/shared` + `nfs://100.64.0.10/export/shared`) along with an optional archive subfolder (e.g., `mac-relay-archive`):
+  - **Zero manual mounting:** Uses macOS `NetFS` (`NoUI`) under `~/Library/Caches/mac-relay/mounts/` or reuses a matching OS/`autofs` mount if already active.
+  - **Sticky & fail-closed:** Stays on the active healthy endpoint (never flapping for performance), fails over silently when unreachable or disconnected mid-copy (`ESTALE` / `EIO`), and refuses to write locally if all endpoints are unreachable.
+  - **NFSv3 `resvport` tip:** If your NFS server exports with `sec=sys` requiring privileged source ports on macOS `NetFS`, add `nfs.client.mount.options = vers=3,tcp,resvport` to `/etc/nfs.conf`.
 
 ---
 
@@ -131,16 +135,19 @@ imsg relay contacts-sync [--dry-run]
 imsg relay install-agent
 imsg relay uninstall-agent
 
-# Apple Photos -> Archive (Pass 1-3, mounted share or auto-mounted failover endpoints)
+# Apple Photos -> Immich Direct API (or SMB/NFS / Local Volume)
+IMMICH_API_KEY="your-key" imsg relay photos pilot --album "Pilot" \
+  --immich-url "http://192.0.2.10:2283,https://100.64.0.10:2283"
+imsg relay photos two-way-sync --dest-id <immich-dest-id>
 imsg relay photos pilot --album "Pilot" --dest /Volumes/PhotosArchive --require-network-mount
 imsg relay photos pilot --album "Pilot" \
   --endpoint nfs://192.0.2.10/export/shared \
   --endpoint nfs://100.64.0.10/export/shared \
   --subpath mac-relay-archive
-imsg relay photos verify --dest /Volumes/PhotosArchive
+imsg relay photos verify --dest-id <id> [--dest /Volumes/PhotosArchive]
 imsg relay photos status [--dest-id <id>] [--dest /Volumes/PhotosArchive]
-imsg relay photos backfill --batch-size 50 --dest /Volumes/PhotosArchive --require-network-mount
-imsg relay photos reconcile --dest /Volumes/PhotosArchive
+imsg relay photos backfill --batch-size 50 [--dest-id <id> | --dest /Volumes/PhotosArchive]
+imsg relay photos reconcile [--dest-id <id> | --dest /Volumes/PhotosArchive]
 imsg relay photos restore-verify --snapshot /Volumes/PhotosArchive --independent-copy /Volumes/BackupDrive/Photos --sample 5
 
 # Additional Apple Sources (Voice Memos, Apple Notes, Contacts Snapshot)

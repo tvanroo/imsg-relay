@@ -19,7 +19,7 @@ struct ReadmeGuideView: View {
             Mac Relay runs locally on your Apple Silicon Mac as a fault-isolated multi-source / multi-destination archive & relay suite:
 
             • Messages -> Gmail: Watches macOS Messages (~/Library/Messages/chat.db) read-only, resolves contacts, batches bursts, rolls over threads safely under Gmail's 100-message cap, and inserts read-only email threads under your chosen label.
-            • Apple Photos -> SMB/NAS & Backups: Archives bit-exact originals (HEIC, Video, Live Photo paired .mov, RAW+JPEG), rendered edits + .aae adjustments, backdated dates, captions/titles/keywords, and GPS coordinates into immutable YYYY/MM/YYYY-MM-DD_<id>/rev-NNNN_<hash>/ folders with Adobe XMP sidecars and SHA-256 manifests.
+            • Apple Photos -> Immich (Direct API) or SMB/NFS & Backups: Connects directly to Immich over LAN/Tailscale HTTP(S) with sticky failover (SHA-1 deduplication, Live Photos, Stacks, Albums, Tags, Apple Photos People/Faces IoU matching, and opt-in 2-way sync), or archives bit-exact originals (HEIC, Video, Live Photo paired .mov, RAW+JPEG), rendered edits + .aae, captions/titles/keywords, GPS, and MWG-RS face regions into immutable YYYY/MM/YYYY-MM-DD_<id>/rev-NNNN_<hash>/ folders.
             • Secondary Independent Destinations: Fan out to UUID-verified external APFS drives, S3 / Backblaze B2 / R2 (SigV4 + Keychain creds), or Restic repositories.
             • Additional Apple Sources: Voice Memos, Apple Notes (read-only Markdown export), and Apple Contacts snapshots (vCard + JSON).
             """
@@ -61,11 +61,11 @@ struct ReadmeGuideView: View {
         )
 
         guideSection(
-          title: "5. Silent NFS / SMB Auto-Mount & Multi-Endpoint Failover",
+          title: "5. Direct Immich API & Silent NFS/SMB Multi-Endpoint Failover",
           body: """
-            • Ordered Share Endpoints: Add primary + fallback URLs (e.g., Home LAN nfs://192.0.2.10/export/shared and Tailscale nfs://100.64.0.10/export/shared) plus an Archive Subpath (e.g., mac-relay-archive) under Destinations.
-            • Zero Manual Mounting: Uses native macOS NetFS (NoUI) or reuses matching active OS mounts (including autofs). Stays sticky on the healthy endpoint without flapping, fails over cleanly on disconnect/stale-handle errors, and fails closed if all endpoints are unreachable.
-            • NFSv3 Reserved Ports Tip: If your NFS server requires resvport, add 'nfs.client.mount.options = vers=3,tcp,resvport' to /etc/nfs.conf once.
+            • Immich Direct API (Recommended Primary): Add ordered LAN + Tailscale server URLs (e.g., http://192.0.2.10:2283 and https://100.64.0.10:2283) + Keychain API key under Destinations and click Set Photos Primary. Uploads deduplicated originals, links Live Photos, stacks RAW+JPEG/edits, mirrors Albums & Tags, seeds Apple Photos People/Faces via IoU matching, and supports opt-in non-destructive 2-way sync.
+            • Ordered NFS/SMB Share Endpoints: Or add primary + fallback URLs (e.g., Home LAN nfs://192.0.2.10/export/shared and Tailscale nfs://100.64.0.10/export/shared) plus an Archive Subpath (e.g., mac-relay-archive). Uses native macOS NetFS (NoUI) or reuses active OS/autofs mounts cleanly without flapping.
+            • NFSv3 Reserved Ports Tip: If an NFSv3 server requires resvport, add 'nfs.client.mount.options = vers=3,tcp,resvport' to /etc/nfs.conf once.
             """
         )
 
@@ -75,12 +75,14 @@ struct ReadmeGuideView: View {
             Check Messages relay status:
               "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay status
 
-            Run Photos Pilot (Pass 1) with multi-endpoint NFS failover or a mounted path:
+            Run Photos Pilot (Pass 1) directly into Immich API or failover NFS share:
+              IMMICH_API_KEY="..." "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos pilot --album "Pilot" --immich-url "http://192.0.2.10:2283,https://100.64.0.10:2283"
+              "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos two-way-sync --dest-id "<immich-dest-id>"
               "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos pilot --album "Pilot" --endpoint "nfs://192.0.2.10/export/shared" --endpoint "nfs://100.64.0.10/export/shared" --subpath "mac-relay-archive"
               "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos verify --dest-id "<dest-id>"
 
             Run Photos baseline reconciliation & dual restore verification (Pass 3):
-              "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos reconcile --dest "/Volumes/PhotosArchive"
+              "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos reconcile --dest-id "<dest-id>"
               "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos restore-verify --snapshot "/Volumes/PhotosArchive" --independent-copy "/Volumes/BackupDrive/Photos" --sample 5
             """
         )

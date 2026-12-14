@@ -21,7 +21,7 @@ enum RelayCommand {
         status           Show relay authentication, database, and LaunchAgent status
         install-agent    Install & load macOS LaunchAgent for background execution
         uninstall-agent  Unload & remove macOS LaunchAgent
-        photos <subaction>   Apple Photos -> Archive (pilot | verify | status | backfill | reconcile | restore-verify)
+        photos <subaction>   Apple Photos -> Archive (pilot | verify | status | backfill | reconcile | restore-verify | two-way-sync)
         sources <subaction>  Additional Apple Sources (run | status)
       """,
     signature: CommandSignatures.withRuntimeFlags(
@@ -61,6 +61,16 @@ enum RelayCommand {
             label: "endpoint", names: [.long("endpoint")],
             help:
               "Comma-separated failover share URL(s), e.g. nfs://192.0.2.10/export/photos,nfs://100.64.0.10/export/photos"
+          ),
+          .make(
+            label: "immichURL", names: [.long("immich-url")],
+            help:
+              "Comma-separated Immich server URL(s), e.g. http://192.0.2.10:2283,https://immich.example.ts.net"
+          ),
+          .make(
+            label: "immichAPIKeyEnv", names: [.long("immich-api-key-env")],
+            help:
+              "Environment variable containing Immich API key when using --immich-url (default: IMMICH_API_KEY)"
           ),
           .make(
             label: "subpath", names: [.long("subpath")],
@@ -359,6 +369,20 @@ enum RelayCommand {
       selectedDestCfg = multiConfig.destinations.first
     }
 
+    let immichURLOption = values.option("immichURL") ?? ""
+    var immichEndpoints: [NetworkShareEndpoint] = []
+    if !immichURLOption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      for (idx, raw) in immichURLOption.split(separator: ",").enumerated() {
+        let u = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !u.isEmpty else { continue }
+        immichEndpoints.append(
+          NetworkShareEndpoint(id: "cli-immich-\(idx + 1)", label: "Immich \(idx + 1)", shareURL: u)
+        )
+      }
+    } else if selectedDestCfg?.kind == .immich, let cfgImmich = selectedDestCfg?.immichEndpoints {
+      immichEndpoints = cfgImmich
+    }
+
     let endpointOption = values.option("endpoint") ?? ""
     var endpoints: [NetworkShareEndpoint] = []
     if !endpointOption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -373,11 +397,16 @@ enum RelayCommand {
       endpoints = cfgEndpoints
     }
 
+    let isImmichMode =
+      !immichEndpoints.isEmpty
+      || (endpointOption.isEmpty && values.option("dest") == nil
+        && selectedDestCfg?.kind == .immich)
     let destPath =
       values.option("dest")
       ?? (selectedDestCfg?.rootPath.isEmpty == false ? selectedDestCfg?.rootPath : nil)
     let subpath = values.option("subpath") ?? selectedDestCfg?.archiveSubpath ?? ""
-    let hasDestinationTarget = (destPath != nil && !(destPath ?? "").isEmpty) || !endpoints.isEmpty
+    let hasDestinationTarget =
+      isImmichMode || (destPath != nil && !(destPath ?? "").isEmpty) || !endpoints.isEmpty
 
     if let album = values.option("album"), !album.isEmpty {
       multiConfig.photos.pilotAlbumName = album
@@ -399,7 +428,33 @@ enum RelayCommand {
     )
 
     let resolvedEndpoints = endpoints
-    let buildPrimaryDest: @Sendable () -> AtomicFilesystemDestination = {
+    let resolvedImmichEndpoints = immichEndpoints
+    let apiKeyEnvName = values.option("immichAPIKeyEnv") ?? "IMMICH_API_KEY"
+    let immichEnvKey = ProcessInfo.processInfo.environment[apiKeyEnvName]
+
+    let buildPrimaryDest: @Sendable () -> any ArchiveDestination = {
+      if isImmichMode {
+        let creds: any ImmichCredentialProviding =
+          if let immichEnvKey, !immichEnvKey.isEmpty {
+            StaticImmichCredentialProvider(immichEnvKey)
+          } else {
+            KeychainImmichCredentialProvider()
+          }
+        return ImmichDestination(
+          id: selectedDestCfg?.id ?? "cli-immich",
+          name: selectedDestCfg?.name ?? "Immich Server",
+          endpoints: resolvedImmichEndpoints,
+          features: ImmichSyncFeatureFlags(
+            deviceID: selectedDestCfg?.immichDeviceID ?? "mac-relay",
+            syncAlbums: selectedDestCfg?.immichSyncAlbums ?? true,
+            syncStacks: selectedDestCfg?.immichSyncStacks ?? true,
+            syncTags: selectedDestCfg?.immichSyncTags ?? true,
+            syncPeopleAndFaces: selectedDestCfg?.immichSyncPeopleAndFaces ?? true
+          ),
+          keychainAccount: selectedDestCfg?.keychainAccount ?? "cli-immich",
+          credentialProvider: creds
+        )
+      }
       let fallbackRoot = URL(
         fileURLWithPath: destPath
           ?? FileManager.default.temporaryDirectory.appendingPathComponent("mac-relay-unconfigured")
@@ -420,14 +475,38 @@ enum RelayCommand {
     case "verify":
       guard hasDestinationTarget else {
         throw ParsedValuesError.invalidOption(
-          "--dest or --endpoint is required for `photos verify`")
+          "--dest, --endpoint, or --immich-url is required for `photos verify`")
+      }
+      let primary = buildPrimaryDest()
+      if let immich = primary as? ImmichDestination {
+        let health = try await immich.checkHealth()
+        StdoutWriter.writeLine("Immich Health: \(health.detail)")
+        let items = await immich.allIndexedAssets()
+        var passed = 0
+        var failed = 0
+        for item in items.prefix(sampleCount) {
+          let r = try await immich.verifyRevision(
+            relativeAssetDir: item.relativeAssetDir, revisionName: item.revisionName)
+          if r.verified {
+            passed += 1
+          } else {
+            failed += 1
+            StdoutWriter.writeLine(
+              "  FAIL \(item.relativeAssetDir): \(r.mismatchReason ?? "unknown")")
+          }
+        }
+        StdoutWriter.writeLine("Verified \(passed)/\(passed + failed) Immich asset(s).")
+        guard failed == 0 else {
+          throw DestinationError.verificationFailed(
+            "\(failed) Immich asset(s) failed verification.")
+        }
+        break
       }
       let verifyRoot: URL
-      if !endpoints.isEmpty {
-        let primary = buildPrimaryDest()
-        _ = try await primary.checkHealth()
-        verifyRoot = primary.currentArchiveRootURL()
-        if let summary = await primary.activeEndpointSummary() {
+      if !endpoints.isEmpty, let fsPrimary = primary as? AtomicFilesystemDestination {
+        _ = try await fsPrimary.checkHealth()
+        verifyRoot = fsPrimary.currentArchiveRootURL()
+        if let summary = await fsPrimary.activeEndpointSummary() {
           StdoutWriter.writeLine("Active Endpoint: \(summary)")
         }
       } else {
@@ -491,7 +570,7 @@ enum RelayCommand {
           "One or more restore verification samples failed.")
       }
 
-    case "pilot", "backfill", "reconcile", "status":
+    case "pilot", "backfill", "reconcile", "status", "two-way-sync":
       let primaryDest = buildPrimaryDest()
       #if os(macOS)
         let enricher = LivePhotosSQLiteEnricher(
@@ -514,8 +593,14 @@ enum RelayCommand {
         if hasDestinationTarget {
           _ = try? await primaryDest.checkHealth()
         }
-        if let activeSummary = await primaryDest.activeEndpointSummary() {
+        if let fsPrimary = primaryDest as? AtomicFilesystemDestination,
+          let activeSummary = await fsPrimary.activeEndpointSummary()
+        {
           StdoutWriter.writeLine("Active Endpoint:   \(activeSummary)")
+        } else if let immichPrimary = primaryDest as? ImmichDestination,
+          let activeSummary = await immichPrimary.activeEndpointSummary()
+        {
+          StdoutWriter.writeLine("Active Immich:     \(activeSummary)")
         }
         let auth = await library.authorizationStatus()
         let report = try await pipeline.generateReconciliationReport(writeReportFile: false)
@@ -540,13 +625,46 @@ enum RelayCommand {
         return
       }
 
-      guard hasDestinationTarget else {
-        throw ParsedValuesError.invalidOption(
-          "--dest or --endpoint is required for `photos \(subaction)`")
+      if subaction == "two-way-sync" {
+        guard let immichDest = primaryDest as? ImmichDestination else {
+          throw ParsedValuesError.invalidOption(
+            "`photos two-way-sync` requires an Immich primary destination (--dest-id or --immich-url)"
+          )
+        }
+        let opts =
+          selectedDestCfg.map(ImmichTwoWaySyncOptions.init(from:))
+          ?? ImmichTwoWaySyncOptions(
+            importNewAssets: true, syncFavorites: true, syncAlbums: true,
+            syncDatesAndLocations: true)
+        #if os(macOS)
+          let engine = ImmichTwoWaySyncEngine(
+            destination: immichDest,
+            library: library,
+            writer: LivePhotosLibraryWriter(),
+            inventoryStore: inventoryStore,
+            stagingManager: staging,
+            options: opts
+          )
+          let rep = try await engine.runSync()
+          StdoutWriter.writeLine(
+            "Immich 2-way sync: imported=\(rep.importedAssets), favorites=\(rep.favoritesSyncedToApple), dates/GPS=\(rep.datesOrLocationsSyncedToApple), albums=\(rep.albumsSyncedToApple), skipped=\(rep.skippedAlreadyIndexed), errors=\(rep.errors.count)"
+          )
+        #endif
+        return
       }
 
-      if let activeSummary = await primaryDest.activeEndpointSummary() {
+      guard hasDestinationTarget else {
+        throw ParsedValuesError.invalidOption(
+          "--dest, --endpoint, or --immich-url is required for `photos \(subaction)`")
+      }
+
+      if let fsPrimary = primaryDest as? AtomicFilesystemDestination,
+        let activeSummary = await fsPrimary.activeEndpointSummary()
+      {
         StdoutWriter.writeLine("Active Endpoint: \(activeSummary)")
+      } else if let immichPrimary = primaryDest as? ImmichDestination {
+        let h = try await immichPrimary.checkHealth()
+        StdoutWriter.writeLine("Active Immich: \(h.detail)")
       }
 
       if subaction == "pilot" {
@@ -555,8 +673,14 @@ enum RelayCommand {
           throw ParsedValuesError.invalidOption("--album <name> is required for `photos pilot`")
         }
         let report = try await pipeline.runPilot(albumName: albumName)
-        if let activeSummary = await primaryDest.activeEndpointSummary() {
+        if let fsPrimary = primaryDest as? AtomicFilesystemDestination,
+          let activeSummary = await fsPrimary.activeEndpointSummary()
+        {
           StdoutWriter.writeLine("Published via: \(activeSummary)")
+        } else if let immichPrimary = primaryDest as? ImmichDestination,
+          let activeSummary = await immichPrimary.activeEndpointSummary()
+        {
+          StdoutWriter.writeLine("Published via Immich: \(activeSummary)")
         }
         StdoutWriter.writeLine(
           "Pilot '\(albumName)': scanned=\(report.scannedAssets), created=\(report.revisionsCreated), skipped=\(report.skippedIdentical), pending=\(report.pendingAssets), conflicts=\(report.conflictAssets)"
@@ -567,7 +691,7 @@ enum RelayCommand {
             ? nil : multiConfig.photos.pilotAlbumName)
         StdoutWriter.writeLine("Captured baseline inventory: \(baseline) asset(s)")
         let report = try await pipeline.runBoundedBackfill(batchSize: multiConfig.photos.batchSize)
-        if let activeSummary = await primaryDest.activeEndpointSummary() {
+        if let activeSummary = await describeActiveEndpoint(primaryDest) {
           StdoutWriter.writeLine("Published via: \(activeSummary)")
         }
         StdoutWriter.writeLine(
@@ -576,7 +700,7 @@ enum RelayCommand {
       } else if subaction == "reconcile" {
         _ = try await pipeline.captureBaselineInventory()
         let report = try await pipeline.generateReconciliationReport(writeReportFile: true)
-        if let activeSummary = await primaryDest.activeEndpointSummary() {
+        if let activeSummary = await describeActiveEndpoint(primaryDest) {
           StdoutWriter.writeLine("Active Endpoint: \(activeSummary)")
         }
         StdoutWriter.writeLine(
@@ -589,9 +713,19 @@ enum RelayCommand {
 
     default:
       throw ParsedValuesError.invalidOption(
-        "photos subaction '\(subaction)' (expected: pilot, verify, status, backfill, reconcile, restore-verify)"
+        "photos subaction '\(subaction)' (expected: pilot, verify, status, backfill, reconcile, restore-verify, two-way-sync)"
       )
     }
+  }
+
+  private static func describeActiveEndpoint(_ dest: any ArchiveDestination) async -> String? {
+    if let fs = dest as? AtomicFilesystemDestination {
+      return await fs.activeEndpointSummary()
+    }
+    if let im = dest as? ImmichDestination {
+      return await im.activeEndpointSummary()
+    }
+    return nil
   }
 
   private static func runSourcesSubcommand(values: ParsedValues, runtime: RuntimeOptions)

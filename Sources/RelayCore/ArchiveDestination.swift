@@ -77,4 +77,28 @@ public enum DigestUtils {
   public static func sha256Hex(string: String) -> String {
     sha256Hex(data: Data(string.utf8))
   }
+
+  public static func sha1Data(fileURL: URL) throws -> Data {
+    let handle = try FileHandle(forReadingFrom: fileURL)
+    defer { try? handle.close() }
+    var hasher = Insecure.SHA1()
+    while true {
+      let chunk = try handle.read(upToCount: 1024 * 1024)
+      guard let chunk, !chunk.isEmpty else { break }
+      hasher.update(data: chunk)
+    }
+    return Data(hasher.finalize())
+  }
+
+  public static func sha1Base64(fileURL: URL) throws -> String {
+    try sha1Data(fileURL: fileURL).base64EncodedString()
+  }
+
+  public static func sha1Base64(data: Data) -> String {
+    Data(Insecure.SHA1.hash(data: data)).base64EncodedString()
+  }
+
+  public static func sha1Hex(data: Data) -> String {
+    Insecure.SHA1.hash(data: data).map { String(format: "%02x", $0) }.joined()
+  }
 }

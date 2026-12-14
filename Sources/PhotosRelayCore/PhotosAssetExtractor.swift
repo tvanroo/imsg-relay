@@ -110,10 +110,13 @@ public protocol PhotosLibraryProviding: Sendable {
           latitude: loc?.coordinate.latitude,
           longitude: loc?.coordinate.longitude,
           altitude: loc?.altitude,
+          pixelWidth: phAsset.pixelWidth > 0 ? phAsset.pixelWidth : nil,
+          pixelHeight: phAsset.pixelHeight > 0 ? phAsset.pixelHeight : nil,
           albumNames: assetAlbumMap[phAsset.localIdentifier] ?? [],
           caption: extra?.caption,
           title: extra?.title,
           keywords: extra?.keywords ?? [],
+          faceRegions: extra?.faceRegions ?? [],
           metadataEnrichmentStatus: extra?.status ?? enrichment.overallStatus,
           resources: resourceDescriptors
         )

@@ -25,6 +25,35 @@ public struct ManifestComponent: Codable, Sendable, Equatable {
   }
 }
 
+public struct FaceRegion: Codable, Sendable, Equatable, Hashable {
+  public var personName: String
+  public var personUUID: String?
+  /// Normalized center X in [0, 1] from top-left origin.
+  public var centerX: Double
+  /// Normalized center Y in [0, 1] from top-left origin.
+  public var centerY: Double
+  /// Normalized bounding box width in [0, 1].
+  public var width: Double
+  /// Normalized bounding box height in [0, 1].
+  public var height: Double
+
+  public init(
+    personName: String,
+    personUUID: String? = nil,
+    centerX: Double,
+    centerY: Double,
+    width: Double,
+    height: Double
+  ) {
+    self.personName = personName
+    self.personUUID = personUUID
+    self.centerX = centerX
+    self.centerY = centerY
+    self.width = width
+    self.height = height
+  }
+}
+
 public struct ArchiveManifest: Codable, Sendable, Equatable {
   public var schemaVersion: Int
   public var assetID: String
@@ -42,6 +71,10 @@ public struct ArchiveManifest: Codable, Sendable, Equatable {
   public var latitude: Double?
   public var longitude: Double?
   public var altitude: Double?
+  public var pixelWidth: Int?
+  public var pixelHeight: Int?
+  public var isFavorite: Bool
+  public var faceRegions: [FaceRegion]
   public var metadataEnrichmentStatus: String
   public var components: [ManifestComponent]
 
@@ -62,6 +95,10 @@ public struct ArchiveManifest: Codable, Sendable, Equatable {
     latitude: Double? = nil,
     longitude: Double? = nil,
     altitude: Double? = nil,
+    pixelWidth: Int? = nil,
+    pixelHeight: Int? = nil,
+    isFavorite: Bool = false,
+    faceRegions: [FaceRegion] = [],
     metadataEnrichmentStatus: String = "enriched",
     components: [ManifestComponent]
   ) {
@@ -81,8 +118,39 @@ public struct ArchiveManifest: Codable, Sendable, Equatable {
     self.latitude = latitude
     self.longitude = longitude
     self.altitude = altitude
+    self.pixelWidth = pixelWidth
+    self.pixelHeight = pixelHeight
+    self.isFavorite = isFavorite
+    self.faceRegions = faceRegions
     self.metadataEnrichmentStatus = metadataEnrichmentStatus
     self.components = components
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+    self.assetID = try c.decode(String.self, forKey: .assetID)
+    self.revisionName = try c.decode(String.self, forKey: .revisionName)
+    self.revisionNumber = try c.decode(Int.self, forKey: .revisionNumber)
+    self.revisionFingerprint = try c.decode(String.self, forKey: .revisionFingerprint)
+    self.createdAt = try c.decode(Date.self, forKey: .createdAt)
+    self.effectiveCreationDate = try c.decode(Date.self, forKey: .effectiveCreationDate)
+    self.mediaType = try c.decode(String.self, forKey: .mediaType)
+    self.mediaSubtypes = try c.decodeIfPresent([String].self, forKey: .mediaSubtypes) ?? []
+    self.caption = try c.decodeIfPresent(String.self, forKey: .caption)
+    self.title = try c.decodeIfPresent(String.self, forKey: .title)
+    self.keywords = try c.decodeIfPresent([String].self, forKey: .keywords) ?? []
+    self.albumNames = try c.decodeIfPresent([String].self, forKey: .albumNames) ?? []
+    self.latitude = try c.decodeIfPresent(Double.self, forKey: .latitude)
+    self.longitude = try c.decodeIfPresent(Double.self, forKey: .longitude)
+    self.altitude = try c.decodeIfPresent(Double.self, forKey: .altitude)
+    self.pixelWidth = try c.decodeIfPresent(Int.self, forKey: .pixelWidth)
+    self.pixelHeight = try c.decodeIfPresent(Int.self, forKey: .pixelHeight)
+    self.isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+    self.faceRegions = try c.decodeIfPresent([FaceRegion].self, forKey: .faceRegions) ?? []
+    self.metadataEnrichmentStatus =
+      try c.decodeIfPresent(String.self, forKey: .metadataEnrichmentStatus) ?? "enriched"
+    self.components = try c.decodeIfPresent([ManifestComponent].self, forKey: .components) ?? []
   }
 }
 

@@ -13,6 +13,7 @@ public struct ParsedXMPMetadata: Sendable, Equatable {
   public var gpsAltitude: Double?
   public var favorite: Bool?
   public var enrichmentStatus: String?
+  public var faceNames: [String]
 
   public init(
     assetIdentifier: String? = nil,
@@ -25,7 +26,8 @@ public struct ParsedXMPMetadata: Sendable, Equatable {
     gpsLongitude: Double? = nil,
     gpsAltitude: Double? = nil,
     favorite: Bool? = nil,
-    enrichmentStatus: String? = nil
+    enrichmentStatus: String? = nil,
+    faceNames: [String] = []
   ) {
     self.assetIdentifier = assetIdentifier
     self.title = title
@@ -38,6 +40,7 @@ public struct ParsedXMPMetadata: Sendable, Equatable {
     self.gpsAltitude = gpsAltitude
     self.favorite = favorite
     self.enrichmentStatus = enrichmentStatus
+    self.faceNames = faceNames
   }
 }
 
@@ -55,6 +58,7 @@ public enum SidecarWriter {
     let caption: String?
     let title: String?
     let keywords: [String]
+    let faceRegions: [FaceRegion]
   }
 
   public static func computeRevisionFingerprint(
@@ -80,7 +84,10 @@ public enum SidecarWriter {
       albumNames: asset.albumNames.sorted(),
       caption: asset.caption,
       title: asset.title,
-      keywords: asset.keywords.sorted()
+      keywords: asset.keywords.sorted(),
+      faceRegions: asset.faceRegions.sorted {
+        ($0.personName, $0.centerX, $0.centerY) < ($1.personName, $1.centerX, $1.centerY)
+      }
     )
 
     let encoder = JSONEncoder()
@@ -110,6 +117,9 @@ public enum SidecarWriter {
     lines.append(#"        xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/""#)
     lines.append(#"        xmlns:exif="http://ns.adobe.com/exif/1.0/""#)
     lines.append(#"        xmlns:lr="http://ns.adobe.com/lightroom/1.0/""#)
+    lines.append(#"        xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/""#)
+    lines.append(#"        xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#""#)
+    lines.append(#"        xmlns:stDim="http://ns.adobe.com/xmp/sType/Dimensions#""#)
     lines.append(#"        xmlns:macrelay="https://vanroojen.com/ns/mac-relay/1.0/""#)
     lines.append(#"        xmp:CreateDate="\#(xmlEscape(createdISO))""#)
     lines.append(#"        xmp:ModifyDate="\#(xmlEscape(modifiedISO))""#)
@@ -167,6 +177,29 @@ public enum SidecarWriter {
       lines.append(#"      </lr:hierarchicalSubject>"#)
     }
 
+    if !asset.faceRegions.isEmpty {
+      lines.append(#"      <mwg-rs:Regions rdf:parseType="Resource">"#)
+      if let pw = asset.pixelWidth, let ph = asset.pixelHeight, pw > 0, ph > 0 {
+        lines.append(
+          #"        <mwg-rs:AppliedToDimensions stDim:w="\#(pw)" stDim:h="\#(ph)" stDim:unit="pixel"/>"#
+        )
+      }
+      lines.append(#"        <mwg-rs:RegionList>"#)
+      lines.append(#"          <rdf:Bag>"#)
+      for face in asset.faceRegions {
+        lines.append(#"            <rdf:li rdf:parseType="Resource">"#)
+        lines.append(#"              <mwg-rs:Name>\#(xmlEscape(face.personName))</mwg-rs:Name>"#)
+        lines.append(#"              <mwg-rs:Type>Face</mwg-rs:Type>"#)
+        lines.append(
+          #"              <mwg-rs:Area stArea:x="\#(String(format: "%.5f", face.centerX))" stArea:y="\#(String(format: "%.5f", face.centerY))" stArea:w="\#(String(format: "%.5f", face.width))" stArea:h="\#(String(format: "%.5f", face.height))" stArea:unit="normalized"/>"#
+        )
+        lines.append(#"            </rdf:li>"#)
+      }
+      lines.append(#"          </rdf:Bag>"#)
+      lines.append(#"        </mwg-rs:RegionList>"#)
+      lines.append(#"      </mwg-rs:Regions>"#)
+    }
+
     lines.append(#"    </rdf:Description>"#)
     lines.append(#"  </rdf:RDF>"#)
     lines.append(#"</x:xmpmeta>"#)
@@ -215,6 +248,10 @@ public enum SidecarWriter {
       latitude: asset.latitude,
       longitude: asset.longitude,
       altitude: asset.altitude,
+      pixelWidth: asset.pixelWidth,
+      pixelHeight: asset.pixelHeight,
+      isFavorite: asset.isFavorite,
+      faceRegions: asset.faceRegions,
       metadataEnrichmentStatus: asset.metadataEnrichmentStatus.label,
       components: allComponents
     )
@@ -315,6 +352,10 @@ public final class XMPReader: NSObject, XMLParserDelegate {
         } else {
           parsed.albums.append(trimmed)
         }
+      }
+    } else if elementName == "mwg-rs:Name" || elementName == "Name" {
+      if !trimmed.isEmpty {
+        parsed.faceNames.append(trimmed)
       }
     }
     if !elementStack.isEmpty {

@@ -1,6 +1,7 @@
 import Foundation
 
 public enum DestinationKind: String, Codable, Sendable, CaseIterable {
+  case immich = "immich"
   case smbNAS = "smb_nas"
   case localVolume = "local_volume"
   case s3Compatible = "s3_compatible"
@@ -8,6 +9,7 @@ public enum DestinationKind: String, Codable, Sendable, CaseIterable {
 
   public var displayName: String {
     switch self {
+    case .immich: return "Immich Server (Direct API)"
     case .smbNAS: return "Network Share (SMB / NFS)"
     case .localVolume: return "Local / External Volume"
     case .s3Compatible: return "S3 / Backblaze B2"
@@ -50,6 +52,18 @@ public struct DestinationConfig: Codable, Sendable, Equatable, Identifiable {
   public var requireNetworkFilesystem: Bool
   public var offNASStatusRelativePath: String
 
+  // Immich Direct REST API options
+  public var immichEndpoints: [NetworkShareEndpoint]
+  public var immichDeviceID: String
+  public var immichSyncAlbums: Bool
+  public var immichSyncStacks: Bool
+  public var immichSyncTags: Bool
+  public var immichSyncPeopleAndFaces: Bool
+  public var immichTwoWayImportNewAssets: Bool
+  public var immichTwoWayFavorites: Bool
+  public var immichTwoWayAlbums: Bool
+  public var immichTwoWayDatesAndLocations: Bool
+
   // S3-compatible options
   public var s3Endpoint: String
   public var s3Bucket: String
@@ -76,6 +90,16 @@ public struct DestinationConfig: Codable, Sendable, Equatable, Identifiable {
     expectedVolumeUUID: String? = nil,
     requireNetworkFilesystem: Bool = false,
     offNASStatusRelativePath: String = ".mac-relay-backup-status.json",
+    immichEndpoints: [NetworkShareEndpoint] = [],
+    immichDeviceID: String = "mac-relay",
+    immichSyncAlbums: Bool = true,
+    immichSyncStacks: Bool = true,
+    immichSyncTags: Bool = true,
+    immichSyncPeopleAndFaces: Bool = true,
+    immichTwoWayImportNewAssets: Bool = false,
+    immichTwoWayFavorites: Bool = false,
+    immichTwoWayAlbums: Bool = false,
+    immichTwoWayDatesAndLocations: Bool = false,
     s3Endpoint: String = "",
     s3Bucket: String = "",
     s3Region: String = "us-east-1",
@@ -96,6 +120,16 @@ public struct DestinationConfig: Codable, Sendable, Equatable, Identifiable {
     self.expectedVolumeUUID = expectedVolumeUUID
     self.requireNetworkFilesystem = requireNetworkFilesystem
     self.offNASStatusRelativePath = offNASStatusRelativePath
+    self.immichEndpoints = immichEndpoints
+    self.immichDeviceID = immichDeviceID.isEmpty ? "mac-relay" : immichDeviceID
+    self.immichSyncAlbums = immichSyncAlbums
+    self.immichSyncStacks = immichSyncStacks
+    self.immichSyncTags = immichSyncTags
+    self.immichSyncPeopleAndFaces = immichSyncPeopleAndFaces
+    self.immichTwoWayImportNewAssets = immichTwoWayImportNewAssets
+    self.immichTwoWayFavorites = immichTwoWayFavorites
+    self.immichTwoWayAlbums = immichTwoWayAlbums
+    self.immichTwoWayDatesAndLocations = immichTwoWayDatesAndLocations
     self.s3Endpoint = s3Endpoint
     self.s3Bucket = s3Bucket
     self.s3Region = s3Region
@@ -123,6 +157,22 @@ public struct DestinationConfig: Codable, Sendable, Equatable, Identifiable {
     self.offNASStatusRelativePath =
       try c.decodeIfPresent(String.self, forKey: .offNASStatusRelativePath)
       ?? ".mac-relay-backup-status.json"
+    self.immichEndpoints =
+      try c.decodeIfPresent([NetworkShareEndpoint].self, forKey: .immichEndpoints) ?? []
+    let devID = try c.decodeIfPresent(String.self, forKey: .immichDeviceID) ?? "mac-relay"
+    self.immichDeviceID = devID.isEmpty ? "mac-relay" : devID
+    self.immichSyncAlbums = try c.decodeIfPresent(Bool.self, forKey: .immichSyncAlbums) ?? true
+    self.immichSyncStacks = try c.decodeIfPresent(Bool.self, forKey: .immichSyncStacks) ?? true
+    self.immichSyncTags = try c.decodeIfPresent(Bool.self, forKey: .immichSyncTags) ?? true
+    self.immichSyncPeopleAndFaces =
+      try c.decodeIfPresent(Bool.self, forKey: .immichSyncPeopleAndFaces) ?? true
+    self.immichTwoWayImportNewAssets =
+      try c.decodeIfPresent(Bool.self, forKey: .immichTwoWayImportNewAssets) ?? false
+    self.immichTwoWayFavorites =
+      try c.decodeIfPresent(Bool.self, forKey: .immichTwoWayFavorites) ?? false
+    self.immichTwoWayAlbums = try c.decodeIfPresent(Bool.self, forKey: .immichTwoWayAlbums) ?? false
+    self.immichTwoWayDatesAndLocations =
+      try c.decodeIfPresent(Bool.self, forKey: .immichTwoWayDatesAndLocations) ?? false
     self.s3Endpoint = try c.decodeIfPresent(String.self, forKey: .s3Endpoint) ?? ""
     self.s3Bucket = try c.decodeIfPresent(String.self, forKey: .s3Bucket) ?? ""
     self.s3Region = try c.decodeIfPresent(String.self, forKey: .s3Region) ?? "us-east-1"

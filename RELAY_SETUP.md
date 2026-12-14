@@ -29,13 +29,16 @@ For the portable AI Agent Skill, see [skills/imsg-relay/SKILL.md](skills/imsg-re
 # Live Messages + People API smoke test
 "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay smoke-test
 
-# Pass 1: Photos Pilot & idempotency verification (mounted path OR multi-endpoint NFS/SMB failover)
+# Pass 1: Photos Pilot & idempotency verification (Immich Direct API, multi-endpoint NFS/SMB, or mounted path)
+IMMICH_API_KEY="your-key" "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos pilot --album "Pilot" \
+  --immich-url "http://192.0.2.10:2283,https://100.64.0.10:2283"
+"/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos two-way-sync --dest-id "<immich-dest-id>"
 "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos pilot --album "Pilot" --dest "/Volumes/PhotosArchive" --require-network-mount
 "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos pilot --album "Pilot" \
   --endpoint "nfs://192.0.2.10/export/shared" \
   --endpoint "nfs://100.64.0.10/export/shared" \
   --subpath "mac-relay-archive"
-"/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos verify --dest "/Volumes/PhotosArchive"
+"/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos verify --dest-id "<dest-id>" --dest "/Volumes/PhotosArchive"
 
 # Pass 3: Photos baseline inventory, bounded backfill, reconciliation & restore verification
 "/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos backfill --batch-size 50 --dest "/Volumes/PhotosArchive" --require-network-mount
@@ -47,5 +50,5 @@ For the portable AI Agent Skill, see [skills/imsg-relay/SKILL.md](skills/imsg-re
 ./scripts/write-offnas-status.sh --archive-root /mnt/user/PhotosArchive --tool restic --snapshot-id snap001 --target "b2:bucket" --verified true
 
 # Build signed & Apple-notarized DMG release
-VERSION=2.0.1 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh
+VERSION=2.1.0 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh
 ```
