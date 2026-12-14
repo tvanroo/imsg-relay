@@ -14,7 +14,7 @@ struct CloudBridgeView: View {
       ) {
         HStack(spacing: 8) {
           Button("Manage") {
-            mcpVM.openExternalURL(RelayMCPViewModel.manageURL)
+            mcpVM.openExternalURL(mcpVM.activeManageURL)
           }
           Button("Refresh") {
             Task { await mcpVM.refreshAll(from: vm) }
@@ -39,6 +39,12 @@ struct CloudBridgeView: View {
         }
       }
 
+      CloudEnvironmentCard(mcpVM: mcpVM)
+
+      if let incoming = mcpVM.incomingPairRequest {
+        CloudIncomingPairRequestCard(request: incoming, mcpVM: mcpVM)
+      }
+
       CloudActivationCard(mcpVM: mcpVM)
       CloudStatusAndSlotsCard(mcpVM: mcpVM)
       CloudRemoteConsentCard(mcpVM: mcpVM)
@@ -58,7 +64,7 @@ private struct CloudPreviewBanner: View {
     HStack(spacing: 10) {
       RelayIconBadge(systemImage: "flask", tint: .purple, size: 28)
       VStack(alignment: .leading, spacing: 2) {
-        Text("Phase 1 Local Preview / Staging Mode")
+        Text("Local Preview Sandbox Mode")
           .font(.caption.weight(.semibold))
         Text(
           "Using local sandbox Cloud Bridge backend. Demo license: \(RelayMCPViewModel.previewDemoLicenseCode)"
@@ -130,13 +136,13 @@ private struct CloudActivationCard: View {
           }
           Spacer()
           Button("View Pricing") {
-            mcpVM.openExternalURL(RelayMCPViewModel.pricingURL)
+            mcpVM.openExternalURL(mcpVM.activePricingURL)
           }
           .buttonStyle(.link)
           .font(.caption)
 
           Button("Manage Account (/manage)") {
-            mcpVM.openExternalURL(RelayMCPViewModel.manageURL)
+            mcpVM.openExternalURL(mcpVM.activeManageURL)
           }
           .buttonStyle(.link)
           .font(.caption)
@@ -170,6 +176,11 @@ private struct CloudStatusAndSlotsCard: View {
           if mcpVM.verifiedEntitlement != nil {
             RelayPill(text: "JWT Verified", tint: .teal, systemImage: "checkmark.seal.fill")
           }
+          RelayPill(
+            text: mcpVM.tunnelState.displayLabel,
+            tint: mcpVM.tunnelState.tintColor,
+            systemImage: mcpVM.tunnelState.systemImage
+          )
           Spacer()
           if let periodEnd = mcpVM.remoteStatus?.periodEnd {
             Text("Renews \(periodEnd.formatted(date: .abbreviated, time: .omitted))")
@@ -360,20 +371,28 @@ private struct CloudPairingAndGrantsCard: View {
                 tint: mcpVM.pairingSecondsRemaining > 0 ? .orange : .red
               )
             }
-            Text(
-              "Origin: \(request.origin) • Sources: \(request.requestedSources.map(\.displayName).joined(separator: ", "))"
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            HStack {
-              Button("Deny") {
-                Task { await mcpVM.confirmActivePairing(approved: false) }
+            if !request.requestId.isEmpty {
+              Text(
+                "Origin: \(request.origin) • Sources: \(request.requestedSources.map(\.displayName).joined(separator: ", "))"
+              )
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              HStack {
+                Button("Deny") {
+                  Task { await mcpVM.confirmActivePairing(approved: false) }
+                }
+                Button("Approve Client") {
+                  Task { await mcpVM.confirmActivePairing(approved: true) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(mcpVM.pairingSecondsRemaining == 0 || mcpVM.isCloudBusy)
               }
-              Button("Approve Client") {
-                Task { await mcpVM.confirmActivePairing(approved: true) }
-              }
-              .buttonStyle(.borderedProminent)
-              .disabled(mcpVM.pairingSecondsRemaining == 0 || mcpVM.isCloudBusy)
+            } else {
+              Text(
+                "Enter this code in your remote AI client. An approval prompt will appear above when it connects."
+              )
+              .font(.caption)
+              .foregroundStyle(.secondary)
             }
           }
           .padding(10)
@@ -404,53 +423,6 @@ private struct CloudPairingAndGrantsCard: View {
               .disabled(mcpVM.isCloudBusy)
             }
           }
-        }
-      }
-    }
-  }
-}
-
-private struct CloudKeepAwakeCard: View {
-  @ObservedObject var mcpVM: RelayMCPViewModel
-
-  var body: some View {
-    RelayCard(
-      title: "Keep Awake on AC Power",
-      subtitle:
-        "Defaults OFF. Holds an idle-sleep assertion only on AC power when entitled, connected, healthy, and awake.",
-      systemImage: "bolt.shield",
-      tint: .green
-    ) {
-      VStack(alignment: .leading, spacing: 10) {
-        Toggle(
-          "Keep Mac awake while on AC power",
-          isOn: Binding(
-            get: { mcpVM.cloudState.keepAwakeOnAC },
-            set: { mcpVM.setKeepAwakeOnAC($0) }
-          )
-        )
-
-        HStack(spacing: 8) {
-          RelayPill(
-            text: mcpVM.keepAwakeState.onACPower ? "AC Power" : "On Battery",
-            tint: mcpVM.keepAwakeState.onACPower ? .green : .orange
-          )
-          RelayPill(
-            text: mcpVM.keepAwakeState.isAssertionActive
-              ? "Assertion Active" : "Assertion Inactive",
-            tint: mcpVM.keepAwakeState.isAssertionActive ? .green : .gray
-          )
-          RelayPill(
-            text: mcpVM.keepAwakeState.permissionsHealthy
-              ? "Permissions Healthy" : "Permissions Incomplete",
-            tint: mcpVM.keepAwakeState.permissionsHealthy ? .green : .secondary
-          )
-        }
-
-        if let err = mcpVM.keepAwakeState.lastErrorDescription {
-          Text(err)
-            .font(.caption2)
-            .foregroundStyle(.red)
         }
       }
     }

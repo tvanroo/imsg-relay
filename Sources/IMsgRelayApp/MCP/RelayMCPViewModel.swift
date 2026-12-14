@@ -124,6 +124,8 @@ final class RelayMCPViewModel: ObservableObject {
   @Published var isRefreshingHarnesses: Bool = false
 
   // MARK: - Cloud Bridge & Keep Awake
+  @Published var cloudBridgeEnvironment: CloudBridgeEnvironment
+  @Published var customEndpointURLInput: String
   @Published var cloudState: CloudStateSnapshot
   @Published var remoteStatus: CloudRemoteStatus? = nil
   @Published var verifiedEntitlement: VerifiedEntitlement? = nil
@@ -131,10 +133,14 @@ final class RelayMCPViewModel: ObservableObject {
   @Published var grants: [CloudAuthorizedGrant] = []
   @Published var activePairingRequest: CloudPairingRequest? = nil
   @Published var pairingSecondsRemaining: Int = 0
+  @Published var incomingPairRequest: CloudPairingRequest? = nil
+  @Published var incomingPairSecondsRemaining: Int = 0
   @Published var licenseCodeInput: String = ""
   @Published var selectedActivationSlot: Int? = nil
   @Published var isCloudBusy: Bool = false
   @Published var isTunnelConnected: Bool = false
+  @Published var tunnelState: CloudTunnelConnectionState = .disconnected
+  @Published var isUsingMockCloudClient: Bool
   @Published var cloudStatusMessage: String? = nil
   @Published var cloudErrorMessage: String? = nil
   @Published var keepAwakeState: KeepAwakeState
@@ -151,12 +157,23 @@ final class RelayMCPViewModel: ObservableObject {
   let receiptStore: HarnessReceiptStore
   let identityStore: DeviceIdentityStore
   let keepAwakeController: KeepAwakeController
-  let cloudClient: any CloudBridgeClientProtocol
+  let environmentStore: CloudBridgeEnvironmentStore
+  let webSocketFactory: any CloudWebSocketFactory
+  let injectedCloudClient: (any CloudBridgeClientProtocol)?
+  let injectedEntitlementVerifier: EntitlementVerifier?
+  let mockCloudClient: MockCloudBridgeClient
   let tccChecker: any TCCAuthorizationChecking
-  let entitlementVerifier: EntitlementVerifier
-  let isUsingMockCloudClient: Bool
+  var cloudClient: any CloudBridgeClientProtocol
+  var entitlementVerifier: EntitlementVerifier
 
+  var cloudTunnel: CloudTunnelClient?
+  var activeTunnelID: UUID?
+  var activeTunnelEndpointURL: URL?
+  var tunnelLifecycleTask: Task<Void, Never>? = nil
   var pairingCountdownTask: Task<Void, Never>? = nil
+  var incomingPairCountdownTask: Task<Void, Never>? = nil
+  var isSystemSleeping: Bool = false
+  var isTornDown: Bool = false
   nonisolated(unsafe) private var observerTokens: [NSObjectProtocol] = []
 
   init(
@@ -167,33 +184,47 @@ final class RelayMCPViewModel: ObservableObject {
     keepAwakeController: KeepAwakeController? = nil,
     cloudClient: (any CloudBridgeClientProtocol)? = nil,
     tccChecker: any TCCAuthorizationChecking = LiveTCCAuthorizationChecker(),
-    entitlementVerifier: EntitlementVerifier? = nil
+    entitlementVerifier: EntitlementVerifier? = nil,
+    userDefaults: UserDefaults = .standard,
+    webSocketFactory: any CloudWebSocketFactory = URLSessionCloudWebSocketFactory()
   ) {
     self.policyStore = policyStore
     self.harnessService = harnessService
     self.receiptStore = receiptStore
     self.identityStore = identityStore
     self.tccChecker = tccChecker
+    self.webSocketFactory = webSocketFactory
+    self.injectedCloudClient = cloudClient
+    self.injectedEntitlementVerifier = entitlementVerifier
 
-    if let cloudClient {
-      self.cloudClient = cloudClient
-      self.isUsingMockCloudClient = cloudClient is MockCloudBridgeClient
-      self.entitlementVerifier = entitlementVerifier ?? EntitlementVerifier(pinnedKeysByKID: [:])
-    } else {
-      let demoCode = try? CrockfordLicenseCode(parsing: Self.previewDemoLicenseCode)
-      let mock = MockCloudBridgeClient(
-        validCodes: demoCode.map { [$0] } ?? [],
-        validTickets: [Self.previewDemoTicket, "preview-ticket"]
-      )
-      self.cloudClient = mock
-      self.isUsingMockCloudClient = true
-      self.entitlementVerifier =
-        entitlementVerifier
-        ?? EntitlementVerifier(
-          pinnedKeysByKID: ["mock-k1": mock.issuerPublicKey],
-          expectedIssuer: "https://api.mac-relay.com"
-        )
-    }
+    let envStore = CloudBridgeEnvironmentStore(defaults: userDefaults)
+    self.environmentStore = envStore
+    let savedEnvironment = envStore.loadEnvironment()
+    let savedCustomEndpoint = envStore.loadCustomEndpointOverride()
+    let initialEnvironment: CloudBridgeEnvironment =
+      cloudClient is MockCloudBridgeClient ? .localPreview : savedEnvironment
+    self.cloudBridgeEnvironment = initialEnvironment
+    self.customEndpointURLInput = savedCustomEndpoint
+
+    let demoCode = try? CrockfordLicenseCode(parsing: Self.previewDemoLicenseCode)
+    let mock = MockCloudBridgeClient(
+      validCodes: demoCode.map { [$0] } ?? [],
+      validTickets: [Self.previewDemoTicket, "preview-ticket"]
+    )
+    self.mockCloudClient = mock
+
+    let stack = Self.makeClientStack(
+      environment: initialEnvironment,
+      customOverride: savedCustomEndpoint,
+      environmentStore: envStore,
+      identityStore: identityStore,
+      mockCloudClient: mock,
+      injectedCloudClient: cloudClient,
+      injectedEntitlementVerifier: entitlementVerifier
+    )
+    self.cloudClient = stack.client
+    self.entitlementVerifier = stack.verifier
+    self.isUsingMockCloudClient = stack.isMock
 
     let snapshot = identityStore.snapshot()
     let awake = keepAwakeController ?? KeepAwakeController(optedIn: snapshot.keepAwakeOnAC)
@@ -204,6 +235,12 @@ final class RelayMCPViewModel: ObservableObject {
     self.shouldShowOnboarding = OnboardingEligibility.shouldShowOnboarding()
 
     setupObservers()
+
+    if snapshot.deviceId != nil && snapshot.cloudBridgeEnabled && initialEnvironment.isLive {
+      Task { [weak self] in
+        await self?.refreshCloudStatus()
+      }
+    }
   }
 
   deinit {
@@ -216,6 +253,7 @@ final class RelayMCPViewModel: ObservableObject {
 
   func refreshAll(from relayVM: RelayViewModel? = nil) async {
     policy = policyStore.reload()
+    await pushPolicyVersionToTunnel(policy.policyVersion)
     await refreshTCCStatuses(from: relayVM)
     await refreshHarnesses()
     await refreshCloudStatus()
@@ -261,6 +299,7 @@ final class RelayMCPViewModel: ObservableObject {
       refreshKeepAwakeConditions()
       Task {
         await syncRemotePolicyIfBound()
+        await pushPolicyVersionToTunnel(updated.policyVersion)
       }
     } catch {
       mcpErrorMessage = error.localizedDescription
@@ -280,6 +319,7 @@ final class RelayMCPViewModel: ObservableObject {
       refreshKeepAwakeConditions()
       Task {
         await syncRemotePolicyIfBound()
+        await pushPolicyVersionToTunnel(updated.policyVersion)
       }
     } catch {
       cloudErrorMessage = error.localizedDescription
@@ -298,6 +338,7 @@ final class RelayMCPViewModel: ObservableObject {
       cloudErrorMessage = nil
       Task {
         await syncRemotePolicyIfBound()
+        await pushPolicyVersionToTunnel(updated.policyVersion)
       }
     } catch {
       cloudErrorMessage = error.localizedDescription

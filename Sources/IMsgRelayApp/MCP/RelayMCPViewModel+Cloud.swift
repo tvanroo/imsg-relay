@@ -167,6 +167,7 @@ extension RelayMCPViewModel {
       )
       try applyActivationResult(result)
       cancelPendingDeepLinkActivation()
+      await reconcileCloudTunnel()
       cloudStatusMessage = "Activated Mac in Slot \(result.slot)."
       cloudErrorMessage = nil
     } catch {
@@ -195,6 +196,7 @@ extension RelayMCPViewModel {
       )
       try applyActivationResult(result)
       licenseCodeInput = ""
+      await reconcileCloudTunnel()
       cloudStatusMessage = "Activated \(result.maskedCode) in Slot \(result.slot)."
       cloudErrorMessage = nil
     } catch {
@@ -208,7 +210,8 @@ extension RelayMCPViewModel {
       verifiedEntitlement = nil
       slots = []
       grants = []
-      isTunnelConnected = false
+      await stopCloudTunnelNow()
+      tunnelState = .disconnected
       refreshKeepAwakeConditions()
       return
     }
@@ -216,14 +219,17 @@ extension RelayMCPViewModel {
     do {
       let status = try await cloudClient.fetchStatus(deviceId: deviceID)
       try applyRemoteStatus(status, deviceID: deviceID)
+      await reconcileCloudTunnel()
       cloudErrorMessage = nil
     } catch CloudBridgeError.deviceNotBound where isUsingMockCloudClient {
       verifyCachedEntitlementIfPresent()
-      isTunnelConnected = false
+      await stopCloudTunnelNow()
+      tunnelState = .disconnected
       refreshKeepAwakeConditions()
     } catch {
       verifyCachedEntitlementIfPresent()
       cloudErrorMessage = error.localizedDescription
+      await reconcileCloudTunnel()
       refreshKeepAwakeConditions()
     }
   }
@@ -239,6 +245,7 @@ extension RelayMCPViewModel {
         targetDeviceId: slotSummary.deviceId
       )
       if slotSummary.isCurrentDevice {
+        await stopCloudTunnelNow()
         try identityStore.updateSnapshot { snapshot in
           snapshot.selectedSlot = nil
           snapshot.entitlementState = nil
@@ -250,6 +257,9 @@ extension RelayMCPViewModel {
         verifiedEntitlement = nil
         slots = []
         grants = []
+        clearPairingRequest()
+        dismissIncomingPairRequest()
+        tunnelState = .disconnected
         isTunnelConnected = false
         cloudStatusMessage = "Unbound this Mac from Slot \(slotSummary.slot)."
       } else {
@@ -269,9 +279,11 @@ extension RelayMCPViewModel {
         snapshot.cloudBridgeEnabled = enabled
       }
       cloudState = updated
-      isTunnelConnected = enabled && (verifiedEntitlement?.isEntitled ?? false)
       cloudErrorMessage = nil
       refreshKeepAwakeConditions()
+      Task { [weak self] in
+        await self?.reconcileCloudTunnel()
+      }
     } catch {
       cloudErrorMessage = error.localizedDescription
     }
@@ -359,32 +371,15 @@ extension RelayMCPViewModel {
     keepAwakeState = keepAwakeController.state
   }
 
-  func handleWillSleep() {
-    keepAwakeController.handleWillSleep()
-    keepAwakeState = keepAwakeController.state
-  }
-
-  func handleDidWake() {
-    keepAwakeController.handleDidWake()
-    keepAwakeState = keepAwakeController.state
-    refreshKeepAwakeConditions()
-  }
-
-  func teardownKeepAwake() {
-    pairingCountdownTask?.cancel()
-    pairingCountdownTask = nil
-    keepAwakeController.teardown()
-    keepAwakeState = keepAwakeController.state
-  }
-
   func syncRemotePolicyIfBound() async {
     guard let deviceID = cloudState.deviceId else { return }
     do {
-      _ = try await cloudClient.syncRemotePolicy(deviceId: deviceID, policy: policy)
+      let syncedVersion = try await cloudClient.syncRemotePolicy(deviceId: deviceID, policy: policy)
+      await pushPolicyVersionToTunnel(syncedVersion)
     } catch CloudBridgeError.deviceNotBound where isUsingMockCloudClient {
       return
     } catch CloudBridgeError.stalePolicyVersion {
-      return
+      await pushPolicyVersionToTunnel(policy.policyVersion)
     } catch {
       cloudErrorMessage = error.localizedDescription
     }
@@ -393,11 +388,13 @@ extension RelayMCPViewModel {
   // MARK: - Private Cloud Helpers
 
   private func resolvedOrCreatedDeviceID() throws -> String {
-    if let existing = cloudState.deviceId, !existing.isEmpty {
+    if let existing = cloudState.deviceId,
+      !existing.isEmpty,
+      cloudBridgeEnvironment.isLocalPreview || Self.isLowercaseUUID(existing)
+    {
       return existing
     }
-    let thumbprint = try identityStore.jwkThumbprint()
-    let generated = "mac-\(thumbprint.prefix(16))"
+    let generated = UUID().uuidString.lowercased()
     cloudState = try identityStore.updateSnapshot { $0.deviceId = generated }
     return generated
   }
@@ -436,8 +433,9 @@ extension RelayMCPViewModel {
     slots = status.devices
     grants = status.grants
     verifyCachedEntitlementIfPresent(knownGraceEnd: knownGrace)
-    isTunnelConnected =
-      cloudState.cloudBridgeEnabled && (verifiedEntitlement?.isEntitled ?? false)
+    if !cloudBridgeEnvironment.isLive {
+      isTunnelConnected = false
+    }
     refreshKeepAwakeConditions()
   }
 
@@ -472,7 +470,7 @@ extension RelayMCPViewModel {
     }
   }
 
-  private func clearPairingRequest() {
+  func clearPairingRequest() {
     pairingCountdownTask?.cancel()
     pairingCountdownTask = nil
     activePairingRequest = nil
