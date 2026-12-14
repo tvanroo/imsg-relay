@@ -132,60 +132,83 @@ private struct OverviewDashboardView: View {
   @ObservedObject var vm: RelayViewModel
 
   var body: some View {
-    Form {
-      if let mig = vm.migrationReport, mig.legacyConfigDetected || mig.legacyStateDBDetected {
-        Section("Legacy Continuity (com.imsg-relay.app -> com.mac-relay.app)") {
-          HStack(spacing: 10) {
-            Image(systemName: "checkmark.shield.fill")
-              .foregroundStyle(.green)
-            VStack(alignment: .leading, spacing: 2) {
-              Text("Existing Messages -> Gmail state preserved automatically.")
-                .fontWeight(.medium)
-              Text(
-                "Using existing state DB (\(vm.multiConfig.legacyStateDatabasePath)) and Keychain OAuth credentials. Only a one-time macOS TCC toggle for Mac Relay (com.mac-relay.app) is needed below."
-              )
-              .font(.caption)
-              .foregroundStyle(.secondary)
-            }
-          }
+    RelayPageContainer {
+      RelayPageHeader(
+        title: "Overview",
+        subtitle:
+          "Fault-isolated local hub for Messages -> Gmail, Apple Photos -> Immich/NAS, and personal backups."
+      ) {
+        if let last = vm.lastHealthCheckAt {
+          RelayPill(
+            text: "Checked \(last.formatted(.relative(presentation: .named)))",
+            tint: .green,
+            systemImage: "heart.fill"
+          )
         }
       }
 
-      Section("Permissions Bootstrap & Persistent Health Check (com.mac-relay.app)") {
-        PermissionRow(
-          granted: vm.fullDiskAccessGranted,
-          title: vm.fullDiskAccessGranted
-            ? "1. Full Disk Access: Granted"
-            : "1. Full Disk Access: Required for Messages (chat.db), Photos.sqlite, & Notes",
-          secondaryLabel: vm.fullDiskAccessGranted ? nil : "Reveal App",
-          secondaryAction: { vm.revealAppInFinder() },
-          actionLabel: "Open Settings",
-          action: { vm.openFullDiskAccessSettings() }
-        )
-        PermissionRow(
-          granted: vm.contactsAuthorized,
-          title:
-            vm.contactsAuthorized
-            ? "2. Apple Contacts: Authorized (\(vm.indexedContactHandles) handles indexed)"
-            : "2. Apple Contacts: Permission required for names & snapshots",
-          secondaryLabel: vm.contactsAuthorized ? nil : "Prompt Access",
-          secondaryAction: { vm.requestContactsPermission() },
-          actionLabel: "Open Settings",
-          action: { vm.openContactsSettings() }
-        )
-        PermissionRow(
-          granted: vm.photosAuthorization.canReadAssets,
-          title: vm.photosAuthorization.canReadAssets
-            ? "3. Apple Photos: Authorized (\(vm.photosAuthorization.rawValue))"
-            : (vm.photosAuthorization == .notDetermined
-              ? "3. Apple Photos: Not prompted yet — click Prompt Access to register in System Settings"
-              : "3. Apple Photos: \(vm.photosAuthorization.rawValue) — enable in System Settings -> Photos"),
-          secondaryLabel: vm.photosAuthorization.canReadAssets ? nil : "Prompt Access",
-          secondaryAction: { vm.requestPhotosPermission() },
-          actionLabel: "Open Settings",
-          action: { vm.openPhotosSettings() }
-        )
-        HStack {
+      if let mig = vm.migrationReport, mig.legacyConfigDetected || mig.legacyStateDBDetected {
+        RelayCard(
+          title: "Legacy Continuity Preserved",
+          subtitle: "Migrated seamlessly from com.imsg-relay.app -> com.mac-relay.app",
+          systemImage: "checkmark.shield.fill",
+          tint: .green
+        ) {
+          Text(
+            "Using your existing Messages state database (\(vm.multiConfig.legacyStateDatabasePath)) and Keychain OAuth credentials with zero message loss."
+          )
+          .font(.callout)
+          .foregroundStyle(.secondary)
+        }
+      }
+
+      RelayCard(
+        title: "macOS Privacy & Permissions (com.mac-relay.app)",
+        subtitle: "Health check runs automatically on activation and every 30 seconds.",
+        systemImage: "hand.raised.fill",
+        tint: .blue
+      ) {
+        VStack(spacing: 10) {
+          PermissionRow(
+            granted: vm.fullDiskAccessGranted,
+            title: vm.fullDiskAccessGranted
+              ? "Full Disk Access: Granted"
+              : "Full Disk Access: Required for Messages (chat.db), Photos.sqlite, & Notes",
+            secondaryLabel: vm.fullDiskAccessGranted ? nil : "Reveal App",
+            secondaryAction: { vm.revealAppInFinder() },
+            actionLabel: "Open Settings",
+            action: { vm.openFullDiskAccessSettings() }
+          )
+          Divider()
+          PermissionRow(
+            granted: vm.contactsAuthorized,
+            title:
+              vm.contactsAuthorized
+              ? "Apple Contacts: Authorized (\(vm.indexedContactHandles) handles indexed)"
+              : "Apple Contacts: Permission required for contact names & snapshots",
+            secondaryLabel: vm.contactsAuthorized ? nil : "Prompt Access",
+            secondaryAction: { vm.requestContactsPermission() },
+            actionLabel: "Open Settings",
+            action: { vm.openContactsSettings() }
+          )
+          Divider()
+          PermissionRow(
+            granted: vm.photosAuthorization.canReadAssets,
+            title: vm.photosAuthorization.canReadAssets
+              ? "Apple Photos: Authorized (\(vm.photosAuthorization.rawValue))"
+              : (vm.photosAuthorization == .notDetermined
+                ? "Apple Photos: Click Prompt Access to register Mac Relay in System Settings"
+                : "Apple Photos: \(vm.photosAuthorization.rawValue) — enable in System Settings -> Photos"),
+            secondaryLabel: vm.photosAuthorization.canReadAssets ? nil : "Prompt Access",
+            secondaryAction: { vm.requestPhotosPermission() },
+            actionLabel: "Open Settings",
+            action: { vm.openPhotosSettings() }
+          )
+        }
+
+        Divider().padding(.vertical, 2)
+
+        HStack(spacing: 10) {
           Button("Request & Verify All Permissions") {
             Task { await vm.bootstrapPermissions(interactive: true) }
           }
@@ -193,78 +216,96 @@ private struct OverviewDashboardView: View {
           .disabled(vm.isBootstrappingPermissions)
 
           if !vm.fullDiskAccessGranted {
-            Button("Relaunch App") {
-              vm.relaunchApp()
-            }
+            Button("Relaunch App") { vm.relaunchApp() }
           }
 
           Spacer()
 
-          if let last = vm.lastHealthCheckAt {
-            Text("Health monitor active • checked \(last, style: .relative)")
-              .font(.caption2)
-              .foregroundStyle(.secondary)
-          }
+          Toggle("Messages Relay Enabled", isOn: $vm.multiConfig.messagesGmailEnabled)
+            .toggleStyle(.switch)
+            .onChange(of: vm.multiConfig.messagesGmailEnabled) { _, _ in vm.saveMultiConfig() }
         }
-        Toggle("Messages Relay Enabled", isOn: $vm.multiConfig.messagesGmailEnabled)
-          .onChange(of: vm.multiConfig.messagesGmailEnabled) { _, _ in vm.saveMultiConfig() }
       }
 
-      Section("Pipeline Health (Fault-Isolated)") {
+      RelayCard(
+        title: "Supervised Pipeline Health",
+        subtitle:
+          "Each pipeline runs independently — a paused destination never interrupts Messages.",
+        systemImage: "waveform.path.ecg",
+        tint: .teal
+      ) {
         if vm.pipelineSnapshots.isEmpty {
           Text("Messages -> Gmail: \(vm.statusMessage)")
             .font(.callout)
+            .foregroundStyle(.secondary)
         } else {
-          ForEach(vm.pipelineSnapshots) { snap in
-            HStack {
-              Circle()
-                .fill(snap.state.isHealthy ? .green : .orange)
-                .frame(width: 9, height: 9)
-              VStack(alignment: .leading, spacing: 2) {
-                Text(snap.displayName).fontWeight(.medium)
-                Text("State: \(snap.state.rawValue) • Pending: \(snap.pendingCount)")
+          LazyVGrid(
+            columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
+            spacing: 12
+          ) {
+            ForEach(vm.pipelineSnapshots) { snap in
+              VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                  Circle()
+                    .fill(snap.state.isHealthy ? .green : .orange)
+                    .frame(width: 8, height: 8)
+                  Text(snap.displayName)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                  Spacer()
+                  RelayPill(
+                    text: snap.state.rawValue,
+                    tint: snap.state.isHealthy ? .green : .orange
+                  )
+                }
+                Text("Pending queue: \(snap.pendingCount)")
                   .font(.caption)
                   .foregroundStyle(.secondary)
+                if let delivered = snap.lastVerifiedDeliveryAt {
+                  Text("Last delivery: \(delivered, style: .relative)")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                }
                 if let err = snap.errorMessage {
-                  Text(err).font(.caption2).foregroundStyle(.red)
+                  Text(err)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+                    .lineLimit(2)
                 }
               }
-              Spacer()
-              if let delivered = snap.lastVerifiedDeliveryAt {
-                Text(delivered, style: .relative)
-                  .font(.caption2)
-                  .foregroundStyle(.secondary)
-              }
+              .padding(12)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                  .fill(Color(nsColor: .windowBackgroundColor).opacity(0.65))
+              )
+              .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                  .stroke(Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 1)
+              )
             }
           }
         }
       }
 
-      Section("Off-NAS Backup Marker Status") {
-        if let offNAS = vm.offNASStatus {
+      if let offNAS = vm.offNASStatus {
+        RelayCard(
+          title: "Off-NAS Replication Marker",
+          systemImage: offNAS.state == .ok ? "checkmark.icloud.fill" : "exclamationmark.icloud",
+          tint: offNAS.state == .ok ? .green : .orange
+        ) {
           HStack {
-            Image(
-              systemName: offNAS.state == .ok ? "checkmark.icloud.fill" : "exclamationmark.icloud"
+            RelayPill(
+              text: offNAS.state.rawValue.uppercased(),
+              tint: offNAS.state == .ok ? .green : .orange
             )
-            .foregroundStyle(offNAS.state == .ok ? .green : .orange)
-            VStack(alignment: .leading, spacing: 2) {
-              Text("State: \(offNAS.state.rawValue)")
-                .fontWeight(.medium)
-              Text(offNAS.detail)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
+            Text(offNAS.detail)
+              .font(.callout)
+              .foregroundStyle(.secondary)
           }
-        } else {
-          Text(
-            "Configure a primary NAS archive path (and optionally run scripts/write-offnas-status.sh from your NAS backup job) to monitor off-NAS replication health."
-          )
-          .font(.caption)
-          .foregroundStyle(.secondary)
         }
       }
     }
-    .formStyle(.grouped)
   }
 }
 
@@ -277,16 +318,20 @@ private struct PermissionRow: View {
   let action: () -> Void
 
   var body: some View {
-    HStack {
+    HStack(spacing: 10) {
       Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+        .font(.body)
         .foregroundStyle(granted ? .green : .orange)
       Text(title)
+        .font(.callout)
       Spacer()
       if !granted {
         if let secondaryLabel, let secondaryAction {
           Button(secondaryLabel, action: secondaryAction)
+            .controlSize(.small)
         }
         Button(actionLabel, action: action)
+          .controlSize(.small)
       }
     }
   }
@@ -321,28 +366,36 @@ private struct MessagesRelaySectionView: View {
 private struct PhotosArchiveView: View {
   @ObservedObject var vm: RelayViewModel
   @State private var newExcludedAlbum = ""
+  @State private var editingDestination: DestinationConfig? = nil
+
+  private var primaryDestination: DestinationConfig? {
+    guard let id = vm.multiConfig.photos.primaryDestinationID else { return nil }
+    return vm.multiConfig.destinations.first { $0.id == id }
+  }
 
   var body: some View {
-    Form {
+    RelayPageContainer {
+      RelayPageHeader(
+        title: "Photos -> Archive",
+        subtitle:
+          "Sync Apple Photos to Immich Direct API or immutable NAS archives with Live Photos, RAW+JPEG, captions, and faces."
+      ) {
+        Toggle("Pipeline Active", isOn: $vm.multiConfig.photos.enabled)
+          .toggleStyle(.switch)
+          .onChange(of: vm.multiConfig.photos.enabled) { _, _ in vm.saveMultiConfig() }
+      }
+
       if !vm.photosAuthorization.canReadAssets {
-        Section("Apple Photos Access Required") {
+        RelayCard(
+          title: "Apple Photos Access Required",
+          subtitle:
+            vm.photosAuthorization == .notDetermined
+            ? "Click Request Photos Access to trigger the macOS dialog and register Mac Relay in System Settings."
+            : "Photos access is currently '\(vm.photosAuthorization.rawValue)'.",
+          systemImage: "photo.badge.exclamationmark",
+          tint: .orange
+        ) {
           HStack(spacing: 10) {
-            Image(systemName: "photo.badge.exclamationmark")
-              .foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 2) {
-              Text(
-                vm.photosAuthorization == .notDetermined
-                  ? "Photos access has not been requested yet."
-                  : "Photos access is currently '\(vm.photosAuthorization.rawValue)'."
-              )
-              .fontWeight(.medium)
-              Text(
-                "Click Request Photos Access to trigger the macOS permission prompt (which also registers Mac Relay in System Settings -> Privacy & Security -> Photos)."
-              )
-              .font(.caption)
-              .foregroundStyle(.secondary)
-            }
-            Spacer()
             Button("Request Photos Access") { vm.requestPhotosPermission() }
               .buttonStyle(.borderedProminent)
             Button("Open Photos Settings") { vm.openPhotosSettings() }
@@ -350,103 +403,97 @@ private struct PhotosArchiveView: View {
         }
       }
 
-      Section("Apple Photos Pipeline Settings") {
-        Toggle("Enable Apple Photos -> Archive pipeline", isOn: $vm.multiConfig.photos.enabled)
-          .onChange(of: vm.multiConfig.photos.enabled) { _, _ in vm.saveMultiConfig() }
-
-        Toggle(
-          "Watch live Photo library changes (new photos, edits, deletions)",
-          isOn: $vm.multiConfig.photos.liveWatchEnabled
-        )
-        .onChange(of: vm.multiConfig.photos.liveWatchEnabled) { _, _ in vm.saveMultiConfig() }
-
-        Picker(
-          "Primary Destination",
-          selection: Binding(
-            get: { vm.multiConfig.photos.primaryDestinationID ?? "" },
-            set: { newVal in
-              vm.multiConfig.photos.primaryDestinationID = newVal.isEmpty ? nil : newVal
-              vm.saveMultiConfig()
+      RelayCard(
+        title: "Primary Destination & Pipeline Controls",
+        systemImage: primaryDestination?.kind.systemImage ?? "photo.on.rectangle.angled",
+        tint: primaryDestination?.kind.tintColor ?? .blue
+      ) {
+        HStack(alignment: .bottom, spacing: 10) {
+          VStack(alignment: .leading, spacing: 5) {
+            Text("Primary Destination")
+              .font(.caption.weight(.medium))
+              .foregroundStyle(.secondary)
+            Picker(
+              "",
+              selection: Binding(
+                get: { vm.multiConfig.photos.primaryDestinationID ?? "" },
+                set: { newVal in
+                  vm.multiConfig.photos.primaryDestinationID = newVal.isEmpty ? nil : newVal
+                  vm.saveMultiConfig()
+                }
+              )
+            ) {
+              Text("(Select destination)").tag("")
+              ForEach(vm.multiConfig.destinations) { d in
+                Text("\(d.name) [\(d.kind.displayName)]").tag(d.id)
+              }
             }
-          )
-        ) {
-          Text("(Select destination)").tag("")
-          ForEach(vm.multiConfig.destinations) { d in
-            Text("\(d.name) [\(d.kind.displayName)]").tag(d.id)
+            .labelsHidden()
+          }
+
+          if let primary = primaryDestination {
+            Button("Edit Primary") {
+              editingDestination = primary
+            }
           }
         }
 
-        TextField(
-          "Pilot Album Name (Pass 1)",
-          text: $vm.multiConfig.photos.pilotAlbumName,
-          prompt: Text("e.g. Pilot")
-        )
-        .textFieldStyle(.roundedBorder)
-        .onChange(of: vm.multiConfig.photos.pilotAlbumName) { _, _ in vm.saveMultiConfig() }
+        HStack(spacing: 14) {
+          RelayLabeledInput("Pilot Album Name (Pass 1)") {
+            TextField("", text: $vm.multiConfig.photos.pilotAlbumName, prompt: Text("e.g. Pilot"))
+              .onChange(of: vm.multiConfig.photos.pilotAlbumName) { _, _ in vm.saveMultiConfig() }
+          }
 
-        Toggle("Exclude Hidden Photos", isOn: $vm.multiConfig.photos.excludeHidden)
-          .onChange(of: vm.multiConfig.photos.excludeHidden) { _, _ in vm.saveMultiConfig() }
+          Stepper(
+            "Batch Size: \(vm.multiConfig.photos.batchSize)",
+            value: $vm.multiConfig.photos.batchSize,
+            in: 10...200,
+            step: 10
+          )
+          .onChange(of: vm.multiConfig.photos.batchSize) { _, _ in vm.saveMultiConfig() }
 
-        Toggle(
-          "Allow iCloud network download for cloud-only originals",
-          isOn: $vm.multiConfig.photos.allowNetworkDownloadForCloudOriginals
-        )
-        .onChange(of: vm.multiConfig.photos.allowNetworkDownloadForCloudOriginals) { _, _ in
-          vm.saveMultiConfig()
+          Stepper(
+            "Disk Floor: \(Int(vm.multiConfig.photos.stagingMinFreeGB)) GB",
+            value: $vm.multiConfig.photos.stagingMinFreeGB,
+            in: 1...100,
+            step: 1
+          )
+          .onChange(of: vm.multiConfig.photos.stagingMinFreeGB) { _, _ in vm.saveMultiConfig() }
         }
 
-        Stepper(
-          "Bounded backfill batch size: \(vm.multiConfig.photos.batchSize) assets",
-          value: $vm.multiConfig.photos.batchSize,
-          in: 10...200,
-          step: 10
-        )
-        .onChange(of: vm.multiConfig.photos.batchSize) { _, _ in vm.saveMultiConfig() }
+        Divider().padding(.vertical, 2)
 
-        Stepper(
-          "Staging disk free floor: \(Int(vm.multiConfig.photos.stagingMinFreeGB)) GB",
-          value: $vm.multiConfig.photos.stagingMinFreeGB,
-          in: 1...100,
-          step: 1
-        )
-        .onChange(of: vm.multiConfig.photos.stagingMinFreeGB) { _, _ in vm.saveMultiConfig() }
-      }
-
-      Section("Excluded Albums") {
-        HStack {
-          TextField("Album name to exclude", text: $newExcludedAlbum)
-            .textFieldStyle(.roundedBorder)
-          Button("Add") {
-            let t = newExcludedAlbum.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !t.isEmpty else { return }
-            vm.multiConfig.photos.excludedAlbumNames.append(t)
-            newExcludedAlbum = ""
+        LazyVGrid(
+          columns: [GridItem(.flexible()), GridItem(.flexible())],
+          alignment: .leading,
+          spacing: 10
+        ) {
+          Toggle("Watch live Photo library changes", isOn: $vm.multiConfig.photos.liveWatchEnabled)
+            .onChange(of: vm.multiConfig.photos.liveWatchEnabled) { _, _ in vm.saveMultiConfig() }
+          Toggle("Exclude Hidden Photos", isOn: $vm.multiConfig.photos.excludeHidden)
+            .onChange(of: vm.multiConfig.photos.excludeHidden) { _, _ in vm.saveMultiConfig() }
+          Toggle(
+            "Download cloud-only iCloud originals on demand",
+            isOn: $vm.multiConfig.photos.allowNetworkDownloadForCloudOriginals
+          )
+          .onChange(of: vm.multiConfig.photos.allowNetworkDownloadForCloudOriginals) { _, _ in
             vm.saveMultiConfig()
           }
         }
-        ForEach(Array(vm.multiConfig.photos.excludedAlbumNames.enumerated()), id: \.offset) {
-          idx, album in
-          HStack {
-            Text(album)
-            Spacer()
-            Button(role: .destructive) {
-              vm.multiConfig.photos.excludedAlbumNames.remove(at: idx)
-              vm.saveMultiConfig()
-            } label: {
-              Image(systemName: "trash")
-            }
-            .buttonStyle(.borderless)
-          }
-        }
+        .font(.callout)
       }
 
-      Section("Pass 1 / Pass 3 Execution & Reconciliation") {
-        HStack {
+      RelayCard(
+        title: "Pass 1 / Pass 3 Execution & Reconciliation",
+        systemImage: "play.circle.fill",
+        tint: .green
+      ) {
+        HStack(spacing: 8) {
           Button("Run Pilot") { vm.runPhotosPilot() }
             .buttonStyle(.borderedProminent)
             .disabled(vm.isRunningPhotosTask || vm.multiConfig.photos.pilotAlbumName.isEmpty)
 
-          Button("Re-run Idempotency Check") { vm.runPhotosPilot() }
+          Button("Re-run Idempotency") { vm.runPhotosPilot() }
             .disabled(vm.isRunningPhotosTask || vm.multiConfig.photos.pilotAlbumName.isEmpty)
 
           Button("Baseline & Backfill") { vm.runPhotosBackfill() }
@@ -455,18 +502,22 @@ private struct PhotosArchiveView: View {
           Button("Reconcile Now") { vm.runPhotosReconcile() }
             .disabled(vm.isRunningPhotosTask)
 
-          if let primaryID = vm.multiConfig.photos.primaryDestinationID,
-            let primaryCfg = vm.multiConfig.destinations.first(where: { $0.id == primaryID }),
-            primaryCfg.kind == .immich
-          {
+          if let primary = primaryDestination, primary.kind == .immich {
             Button("Two-Way Sync Now") { vm.runImmichTwoWaySync() }
               .disabled(
-                vm.isRunningPhotosTask || !ImmichTwoWaySyncOptions(from: primaryCfg).anyEnabled)
+                vm.isRunningPhotosTask || !ImmichTwoWaySyncOptions(from: primary).anyEnabled)
           }
 
           if vm.isRunningPhotosTask {
             ProgressView().controlSize(.small)
           }
+        }
+
+        if !vm.photosTaskMessage.isEmpty {
+          Text(vm.photosTaskMessage)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
         }
 
         if let twoWay = vm.lastTwoWaySyncReport {
@@ -477,596 +528,409 @@ private struct PhotosArchiveView: View {
           .foregroundStyle(twoWay.errors.isEmpty ? .green : .orange)
         }
 
-        if !vm.photosTaskMessage.isEmpty {
-          Text(vm.photosTaskMessage)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
-
         if let counts = vm.photosCounts {
-          LabeledContent("Baseline Total", value: "\(counts.totalBaseline)")
-          LabeledContent("Verified", value: "\(counts.verifiedCount)")
-          LabeledContent("Pending", value: "\(counts.pendingCount + counts.discoveredCount)")
-          LabeledContent("Excluded", value: "\(counts.excludedCount)")
-          LabeledContent("Conflicts (Not Overwritten)", value: "\(counts.conflictCount)")
-          LabeledContent(
-            "Retained After Source Delete", value: "\(counts.sourceDeletedRetainedCount)")
-          if let last = counts.lastVerifiedDeliveryAt {
-            LabeledContent("Last Verified Delivery", value: last.formatted())
+          LazyVGrid(
+            columns: [
+              GridItem(.flexible(), spacing: 10),
+              GridItem(.flexible(), spacing: 10),
+              GridItem(.flexible(), spacing: 10),
+            ],
+            spacing: 10
+          ) {
+            RelayMetricTile(title: "Baseline Total", value: "\(counts.totalBaseline)")
+            RelayMetricTile(title: "Verified", value: "\(counts.verifiedCount)", tint: .green)
+            RelayMetricTile(
+              title: "Pending",
+              value: "\(counts.pendingCount + counts.discoveredCount)",
+              tint: (counts.pendingCount + counts.discoveredCount) > 0 ? .orange : .primary
+            )
+            RelayMetricTile(title: "Excluded", value: "\(counts.excludedCount)", tint: .secondary)
+            RelayMetricTile(
+              title: "Conflicts",
+              value: "\(counts.conflictCount)",
+              tint: counts.conflictCount > 0 ? .red : .primary
+            )
+            RelayMetricTile(
+              title: "Source-Deleted Kept",
+              value: "\(counts.sourceDeletedRetainedCount)"
+            )
           }
         }
 
         if let report = vm.lastReconciliationReport {
           if let oldest = report.oldestPendingItem {
-            LabeledContent(
-              "Oldest Pending Item",
-              value: "\(oldest.assetID) (\(oldest.reason?.rawValue ?? "pending"))"
-            )
+            Text("Oldest pending: \(oldest.assetID) (\(oldest.reason?.rawValue ?? "pending"))")
+              .font(.caption)
+              .foregroundStyle(.secondary)
           }
           if !report.missingComponents.isEmpty {
             Text(
-              "Missing Components: \(report.missingComponents.count) asset(s) waiting on cloud/missing originals"
+              "Missing components: \(report.missingComponents.count) asset(s) waiting on cloud/missing originals"
             )
             .font(.caption)
             .foregroundStyle(.orange)
           }
           if let path = report.reportFilePath {
             Text("Saved report: \(path)")
-              .font(.caption2)
+              .font(.caption2.monospaced())
+              .foregroundStyle(.secondary)
               .textSelection(.enabled)
           }
         }
       }
 
-      Section("Restore Sample Verification (Snapshot + Independent Copy)") {
-        TextField("NAS Snapshot Path (optional)", text: $vm.restoreSnapshotPathInput)
-          .textFieldStyle(.roundedBorder)
-        TextField("Independent Copy Path (optional)", text: $vm.restoreIndependentCopyPathInput)
-          .textFieldStyle(.roundedBorder)
+      RelayCard(title: "Excluded Albums", systemImage: "eye.slash", tint: .secondary) {
+        HStack(spacing: 8) {
+          TextField("", text: $newExcludedAlbum, prompt: Text("Album name to exclude"))
+            .labelsHidden()
+            .textFieldStyle(.roundedBorder)
+          Button("Add") {
+            let t = newExcludedAlbum.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty else { return }
+            vm.multiConfig.photos.excludedAlbumNames.append(t)
+            newExcludedAlbum = ""
+            vm.saveMultiConfig()
+          }
+          .disabled(newExcludedAlbum.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        if !vm.multiConfig.photos.excludedAlbumNames.isEmpty {
+          FlowLayoutChips(items: vm.multiConfig.photos.excludedAlbumNames) { idx in
+            vm.multiConfig.photos.excludedAlbumNames.remove(at: idx)
+            vm.saveMultiConfig()
+          }
+        }
+      }
+
+      RelayCard(
+        title: "Restore Sample Verification",
+        subtitle: "Verify SHA-256 + XMP integrity across snapshot and independent backup copies.",
+        systemImage: "checkmark.arrow.trianglehead.counterclockwise",
+        tint: .purple
+      ) {
+        HStack(spacing: 12) {
+          RelayLabeledInput("NAS Snapshot Path (optional)") {
+            TextField("", text: $vm.restoreSnapshotPathInput, prompt: Text("/Volumes/Snapshot"))
+          }
+          RelayLabeledInput("Independent Copy Path (optional)") {
+            TextField(
+              "", text: $vm.restoreIndependentCopyPathInput, prompt: Text("/Volumes/Backup"))
+          }
+        }
         HStack {
           Stepper(
             "Sample Count: \(vm.restoreSampleCount)", value: $vm.restoreSampleCount, in: 1...50)
+          Spacer()
           Button("Verify Restore Sample") { vm.runRestoreVerification() }
             .disabled(vm.isRunningPhotosTask)
         }
         if let dual = vm.lastRestoreReport {
-          if let s = dual.snapshotReport {
-            Text(
-              "Snapshot: \(s.passedCount)/\(s.sampledAssetCount) passed (\(s.failedCount) failed)"
-            )
-            .font(.caption)
-            .foregroundStyle(s.allPassed ? .green : .red)
-          }
-          if let c = dual.independentCopyReport {
-            Text(
-              "Independent Copy: \(c.passedCount)/\(c.sampledAssetCount) passed (\(c.failedCount) failed)"
-            )
-            .font(.caption)
-            .foregroundStyle(c.allPassed ? .green : .red)
+          HStack(spacing: 12) {
+            if let s = dual.snapshotReport {
+              RelayPill(
+                text: "Snapshot: \(s.passedCount)/\(s.sampledAssetCount) passed",
+                tint: s.allPassed ? .green : .red
+              )
+            }
+            if let c = dual.independentCopyReport {
+              RelayPill(
+                text: "Independent Copy: \(c.passedCount)/\(c.sampledAssetCount) passed",
+                tint: c.allPassed ? .green : .red
+              )
+            }
           }
         }
       }
     }
-    .formStyle(.grouped)
+    .sheet(item: $editingDestination) { dest in
+      DestinationEditorSheet(vm: vm, existing: dest)
+    }
+  }
+}
+
+private struct FlowLayoutChips: View {
+  let items: [String]
+  let onDelete: (Int) -> Void
+
+  var body: some View {
+    HStack(spacing: 8) {
+      ForEach(Array(items.enumerated()), id: \.offset) { idx, album in
+        HStack(spacing: 4) {
+          Text(album).font(.caption)
+          Button {
+            onDelete(idx)
+          } label: {
+            Image(systemName: "xmark.circle.fill")
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+          }
+          .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(.quaternary.opacity(0.6), in: Capsule())
+      }
+    }
   }
 }
 
 // MARK: - Destinations Manager View
 
+private enum DestinationEditorMode: Identifiable {
+  case add
+  case edit(DestinationConfig)
+
+  var id: String {
+    switch self {
+    case .add: return "add"
+    case .edit(let cfg): return "edit-\(cfg.id)"
+    }
+  }
+}
+
 private struct DestinationsManagerView: View {
   @ObservedObject var vm: RelayViewModel
-  @State private var newName = ""
-  @State private var newKind: DestinationKind = .immich
-  @State private var newPath = ""
-  @State private var newArchiveSubpath = "mac-relay-archive"
-  @State private var newAutoMountEnabled = true
-  @State private var newDraftEndpoints: [NetworkShareEndpoint] = []
-  @State private var draftEndpointLabel = ""
-  @State private var draftEndpointURL = ""
-  @State private var appendLabelByDest: [String: String] = [:]
-  @State private var appendURLByDest: [String: String] = [:]
-  @State private var appendImmichAPIKeyByDest: [String: String] = [:]
-  @State private var newVolumeUUID = ""
-  @State private var requireNetworkMount = true
-  @State private var immichDeviceID = "mac-relay"
-  @State private var immichAPIKey = ""
-  @State private var immichSyncAlbums = true
-  @State private var immichSyncStacks = true
-  @State private var immichSyncTags = true
-  @State private var immichSyncPeopleAndFaces = true
-  @State private var immichTwoWayImportNewAssets = false
-  @State private var immichTwoWayFavorites = false
-  @State private var immichTwoWayAlbums = false
-  @State private var immichTwoWayDatesAndLocations = false
-  @State private var s3Endpoint = ""
-  @State private var s3Bucket = ""
-  @State private var s3Region = "us-east-1"
-  @State private var s3Prefix = "mac-relay"
-  @State private var s3AccessKey = ""
-  @State private var s3SecretKey = ""
-  @State private var resticRepo = ""
-  @State private var resticPassword = ""
+  @State private var editorMode: DestinationEditorMode? = nil
+  @State private var pendingDelete: DestinationConfig? = nil
 
   var body: some View {
-    Form {
-      Section("Configured Destinations") {
-        if vm.multiConfig.destinations.isEmpty {
-          Text(
-            "No destinations configured yet. Add a Network Share (NFS / SMB with multi-address failover), local APFS volume, S3/B2 bucket, or Restic repo below."
-          )
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        } else {
-          ForEach(vm.multiConfig.destinations) { dest in
-            VStack(alignment: .leading, spacing: 6) {
-              HStack {
-                Text(dest.name).fontWeight(.semibold)
-                Text("[\(dest.kind.displayName)]").font(.caption).foregroundStyle(.secondary)
-                if vm.multiConfig.photos.primaryDestinationID == dest.id {
-                  Text("PHOTOS PRIMARY")
-                    .font(.caption2.bold())
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(.blue.opacity(0.18), in: Capsule())
-                    .foregroundStyle(.blue)
-                }
-                Spacer()
-                if vm.multiConfig.photos.primaryDestinationID != dest.id {
-                  Button("Set Photos Primary") {
-                    vm.setPrimaryPhotosDestination(dest.id)
-                  }
-                }
-                Button(
-                  dest.kind == .smbNAS && !dest.shareEndpoints.isEmpty
-                    ? "Test & Auto-Mount"
-                    : (dest.kind == .immich ? "Test Immich API" : "Test Health")
-                ) {
-                  vm.testDestinationHealth(dest)
-                }
-                Button(role: .destructive) {
-                  vm.multiConfig.destinations.removeAll { $0.id == dest.id }
-                  if vm.multiConfig.photos.primaryDestinationID == dest.id {
-                    vm.multiConfig.photos.primaryDestinationID =
-                      vm.multiConfig.destinations.first?.id
-                  }
-                  vm.saveMultiConfig()
-                } label: {
-                  Image(systemName: "trash")
-                }
-                .buttonStyle(.borderless)
-              }
-              Text(destinationSubtitle(dest))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-              if dest.kind == .immich,
-                let idx = vm.multiConfig.destinations.firstIndex(where: { $0.id == dest.id })
-              {
-                ForEach(dest.immichEndpoints) { ep in
-                  HStack {
-                    Text("• [\(ep.label)] \(ep.shareURL)")
-                      .font(.caption2.monospaced())
-                      .textSelection(.enabled)
-                    Spacer()
-                    Button(role: .destructive) {
-                      vm.removeImmichEndpoint(from: dest.id, endpointID: ep.id)
-                    } label: {
-                      Image(systemName: "minus.circle")
-                    }
-                    .buttonStyle(.borderless)
-                  }
-                }
-                HStack(spacing: 6) {
-                  TextField(
-                    "Label (e.g. Tailscale)",
-                    text: Binding(
-                      get: { appendLabelByDest[dest.id] ?? "" },
-                      set: { appendLabelByDest[dest.id] = $0 }
-                    )
-                  )
-                  .textFieldStyle(.roundedBorder)
-                  .frame(maxWidth: 130)
-                  TextField(
-                    "https://immich.example.ts.net or http://192.0.2.10:2283",
-                    text: Binding(
-                      get: { appendURLByDest[dest.id] ?? "" },
-                      set: { appendURLByDest[dest.id] = $0 }
-                    )
-                  )
-                  .textFieldStyle(.roundedBorder)
-                  Button("Add Server URL") {
-                    let lbl = appendLabelByDest[dest.id] ?? ""
-                    let url = appendURLByDest[dest.id] ?? ""
-                    vm.addImmichEndpoint(to: dest.id, label: lbl, serverURL: url)
-                    appendLabelByDest[dest.id] = ""
-                    appendURLByDest[dest.id] = ""
-                  }
-                }
-                HStack(spacing: 6) {
-                  SecureField(
-                    "Update Immich API Key (Keychain)",
-                    text: Binding(
-                      get: { appendImmichAPIKeyByDest[dest.id] ?? "" },
-                      set: { appendImmichAPIKeyByDest[dest.id] = $0 }
-                    )
-                  )
-                  .textFieldStyle(.roundedBorder)
-                  Button("Save API Key") {
-                    let key = appendImmichAPIKeyByDest[dest.id] ?? ""
-                    vm.saveImmichAPIKey(account: dest.keychainAccount, apiKey: key)
-                    appendImmichAPIKeyByDest[dest.id] = ""
-                  }
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                  HStack(spacing: 14) {
-                    Toggle("Albums", isOn: $vm.multiConfig.destinations[idx].immichSyncAlbums)
-                      .onChange(of: vm.multiConfig.destinations[idx].immichSyncAlbums) { _, _ in
-                        vm.saveMultiConfig()
-                      }
-                    Toggle("Stacks", isOn: $vm.multiConfig.destinations[idx].immichSyncStacks)
-                      .onChange(of: vm.multiConfig.destinations[idx].immichSyncStacks) { _, _ in
-                        vm.saveMultiConfig()
-                      }
-                    Toggle("Tags", isOn: $vm.multiConfig.destinations[idx].immichSyncTags)
-                      .onChange(of: vm.multiConfig.destinations[idx].immichSyncTags) { _, _ in
-                        vm.saveMultiConfig()
-                      }
-                    Toggle(
-                      "Apple People & Faces",
-                      isOn: $vm.multiConfig.destinations[idx].immichSyncPeopleAndFaces
-                    )
-                    .onChange(of: vm.multiConfig.destinations[idx].immichSyncPeopleAndFaces) {
-                      _, _ in vm.saveMultiConfig()
-                    }
-                  }
-                  .font(.caption)
-
-                  HStack(spacing: 12) {
-                    Toggle(
-                      "2-Way: Import New",
-                      isOn: $vm.multiConfig.destinations[idx].immichTwoWayImportNewAssets
-                    )
-                    .onChange(of: vm.multiConfig.destinations[idx].immichTwoWayImportNewAssets) {
-                      _, _ in vm.saveMultiConfig()
-                    }
-                    Toggle(
-                      "2-Way: Favorites",
-                      isOn: $vm.multiConfig.destinations[idx].immichTwoWayFavorites
-                    )
-                    .onChange(of: vm.multiConfig.destinations[idx].immichTwoWayFavorites) { _, _ in
-                      vm.saveMultiConfig()
-                    }
-                    Toggle(
-                      "2-Way: Albums",
-                      isOn: $vm.multiConfig.destinations[idx].immichTwoWayAlbums
-                    )
-                    .onChange(of: vm.multiConfig.destinations[idx].immichTwoWayAlbums) { _, _ in
-                      vm.saveMultiConfig()
-                    }
-                    Toggle(
-                      "2-Way: Dates/GPS",
-                      isOn: $vm.multiConfig.destinations[idx].immichTwoWayDatesAndLocations
-                    )
-                    .onChange(of: vm.multiConfig.destinations[idx].immichTwoWayDatesAndLocations) {
-                      _, _ in vm.saveMultiConfig()
-                    }
-                  }
-                  .font(.caption)
-                }
-              } else if dest.kind == .smbNAS {
-                ForEach(dest.shareEndpoints) { ep in
-                  HStack {
-                    Text("• [\(ep.label)] \(ep.shareURL)")
-                      .font(.caption2.monospaced())
-                      .textSelection(.enabled)
-                    Spacer()
-                    Button(role: .destructive) {
-                      vm.removeEndpoint(from: dest.id, endpointID: ep.id)
-                    } label: {
-                      Image(systemName: "minus.circle")
-                    }
-                    .buttonStyle(.borderless)
-                  }
-                }
-                HStack(spacing: 6) {
-                  TextField(
-                    "Label (e.g. Tailscale)",
-                    text: Binding(
-                      get: { appendLabelByDest[dest.id] ?? "" },
-                      set: { appendLabelByDest[dest.id] = $0 }
-                    )
-                  )
-                  .textFieldStyle(.roundedBorder)
-                  .frame(maxWidth: 130)
-                  TextField(
-                    "nfs://host/export/path or smb://host/share",
-                    text: Binding(
-                      get: { appendURLByDest[dest.id] ?? "" },
-                      set: { appendURLByDest[dest.id] = $0 }
-                    )
-                  )
-                  .textFieldStyle(.roundedBorder)
-                  Button("Add Failover") {
-                    let lbl = appendLabelByDest[dest.id] ?? ""
-                    let url = appendURLByDest[dest.id] ?? ""
-                    vm.addEndpoint(to: dest.id, label: lbl, shareURL: url)
-                    appendLabelByDest[dest.id] = ""
-                    appendURLByDest[dest.id] = ""
-                  }
-                }
-              }
-
-              if let status = vm.destinationHealthResults[dest.id] {
-                Text(status)
-                  .font(.caption2)
-                  .foregroundStyle(status.hasPrefix("OK") ? .green : .red)
-              }
-            }
-            .padding(.vertical, 4)
-          }
-        }
-      }
-
-      Section("Add New Destination") {
-        TextField("Display Name", text: $newName, prompt: Text("e.g. NAS Photos Archive"))
-          .textFieldStyle(.roundedBorder)
-        Picker("Kind", selection: $newKind) {
-          ForEach(DestinationKind.allCases, id: \.self) { k in
-            Text(k.displayName).tag(k)
-          }
-        }
-
-        if newKind == .immich {
-          VStack(alignment: .leading, spacing: 6) {
-            Text(
-              "Ordered Immich Server URLs (sticky failover — skips SMB/NFS completely; add LAN + Tailscale URLs)"
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            ForEach(newDraftEndpoints) { ep in
-              HStack {
-                Text("[\(ep.label)] \(ep.shareURL)")
-                  .font(.caption.monospaced())
-                Spacer()
-                Button(role: .destructive) {
-                  newDraftEndpoints.removeAll { $0.id == ep.id }
-                } label: {
-                  Image(systemName: "trash")
-                }
-                .buttonStyle(.borderless)
-              }
-            }
-            HStack(spacing: 6) {
-              TextField("Label (e.g. Home LAN)", text: $draftEndpointLabel)
-                .textFieldStyle(.roundedBorder)
-                .frame(maxWidth: 140)
-              TextField(
-                "http://192.0.2.10:2283 or https://immich.example.ts.net",
-                text: $draftEndpointURL
-              )
-              .textFieldStyle(.roundedBorder)
-              Button("Add URL") {
-                let u = draftEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !u.isEmpty else { return }
-                let lbl =
-                  draftEndpointLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                  ? "Server \(newDraftEndpoints.count + 1)" : draftEndpointLabel
-                newDraftEndpoints.append(NetworkShareEndpoint(label: lbl, shareURL: u))
-                draftEndpointLabel = ""
-                draftEndpointURL = ""
-              }
-            }
-          }
-
-          TextField("Device ID (for Immich dedup)", text: $immichDeviceID)
-            .textFieldStyle(.roundedBorder)
-
-          SecureField("Immich API Key (stored securely in Keychain)", text: $immichAPIKey)
-            .textFieldStyle(.roundedBorder)
-
-          Toggle("Sync Apple Photos Albums -> Immich Albums", isOn: $immichSyncAlbums)
-          Toggle("Stack RAW+JPEG & Edited Versions", isOn: $immichSyncStacks)
-          Toggle("Sync Photos.sqlite Keywords -> Immich Tags", isOn: $immichSyncTags)
-          Toggle(
-            "Match & Name Immich People/Faces from Apple Photos (Photos.sqlite + IoU)",
-            isOn: $immichSyncPeopleAndFaces
-          )
-          Divider()
-          Text("Opt-In Safe Two-Way Sync (Immich -> Apple Photos, non-destructive)")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-          Toggle(
-            "Import new Immich uploads into Apple Photos", isOn: $immichTwoWayImportNewAssets)
-          Toggle("Two-way sync Favorites", isOn: $immichTwoWayFavorites)
-          Toggle("Two-way sync Album membership", isOn: $immichTwoWayAlbums)
-          Toggle("Two-way sync Dates & GPS locations", isOn: $immichTwoWayDatesAndLocations)
-        } else if newKind == .smbNAS {
-          VStack(alignment: .leading, spacing: 6) {
-            Text(
-              "Failover Share Endpoints (sticky until disconnect; automatically mounts & fails over)"
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            ForEach(newDraftEndpoints) { ep in
-              HStack {
-                Text("[\(ep.label)] \(ep.shareURL)")
-                  .font(.caption.monospaced())
-                Spacer()
-                Button(role: .destructive) {
-                  newDraftEndpoints.removeAll { $0.id == ep.id }
-                } label: {
-                  Image(systemName: "trash")
-                }
-                .buttonStyle(.borderless)
-              }
-            }
-            HStack(spacing: 6) {
-              TextField("Label (e.g. LAN)", text: $draftEndpointLabel)
-                .textFieldStyle(.roundedBorder)
-                .frame(maxWidth: 130)
-              TextField(
-                "nfs://192.0.2.10/export/shared or smb://nas.local/photos",
-                text: $draftEndpointURL
-              )
-              .textFieldStyle(.roundedBorder)
-              Button("Add Endpoint") {
-                let u = draftEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !u.isEmpty else { return }
-                let lbl =
-                  draftEndpointLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                  ? "Endpoint \(newDraftEndpoints.count + 1)" : draftEndpointLabel
-                newDraftEndpoints.append(NetworkShareEndpoint(label: lbl, shareURL: u))
-                draftEndpointLabel = ""
-                draftEndpointURL = ""
-              }
-            }
-          }
-
-          TextField(
-            "Archive Subpath inside Share (e.g. mac-relay-archive)",
-            text: $newArchiveSubpath
-          )
-          .textFieldStyle(.roundedBorder)
-
-          Toggle("Auto-mount & failover endpoints silently via NetFS", isOn: $newAutoMountEnabled)
-
-          TextField(
-            "Manual Root Path (optional fallback if not using share URLs)",
-            text: $newPath,
-            prompt: Text("/Volumes/PhotosArchive")
-          )
-          .textFieldStyle(.roundedBorder)
-
-          Toggle(
-            "Require network filesystem (block unmounted local stubs)",
-            isOn: $requireNetworkMount)
-        } else if newKind == .localVolume {
-          TextField("Root Path", text: $newPath, prompt: Text("/Volumes/BackupDrive/Photos"))
-            .textFieldStyle(.roundedBorder)
-          HStack {
-            TextField("Expected Volume UUID", text: $newVolumeUUID)
-              .textFieldStyle(.roundedBorder)
-            Button("Detect UUID") {
-              if let detected = vm.detectVolumeUUID(forPath: newPath) {
-                newVolumeUUID = detected
-              }
-            }
-            .disabled(newPath.isEmpty)
-          }
-        } else if newKind == .s3Compatible {
-          TextField(
-            "Endpoint URL", text: $s3Endpoint,
-            prompt: Text("https://s3.us-west-004.backblazeb2.com")
-          )
-          .textFieldStyle(.roundedBorder)
-          TextField("Bucket", text: $s3Bucket)
-            .textFieldStyle(.roundedBorder)
-          HStack {
-            TextField("Region", text: $s3Region).textFieldStyle(.roundedBorder)
-            TextField("Prefix", text: $s3Prefix).textFieldStyle(.roundedBorder)
-          }
-          TextField("Access Key ID (saved to Keychain)", text: $s3AccessKey)
-            .textFieldStyle(.roundedBorder)
-          SecureField("Secret Access Key (saved to Keychain)", text: $s3SecretKey)
-            .textFieldStyle(.roundedBorder)
-        } else if newKind == .restic {
-          TextField(
-            "Restic Repository", text: $resticRepo,
-            prompt: Text("s3:https://... or /Volumes/Backup/restic")
-          )
-          .textFieldStyle(.roundedBorder)
-          SecureField("Restic Password (saved to Keychain)", text: $resticPassword)
-            .textFieldStyle(.roundedBorder)
-        }
-
-        Button("Add Destination") {
-          let trimmedName = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-          guard !trimmedName.isEmpty else { return }
-          var finalEndpoints = newDraftEndpoints
-          let leftoverURL = draftEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
-          if !leftoverURL.isEmpty {
-            let lbl =
-              draftEndpointLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-              ? "Endpoint \(finalEndpoints.count + 1)" : draftEndpointLabel
-            finalEndpoints.append(NetworkShareEndpoint(label: lbl, shareURL: leftoverURL))
-          }
-          let id = UUID().uuidString.lowercased()
-          let cfg = DestinationConfig(
-            id: id,
-            name: trimmedName,
-            kind: newKind,
-            enabled: true,
-            rootPath: newPath.trimmingCharacters(in: .whitespacesAndNewlines),
-            shareEndpoints: newKind == .smbNAS ? finalEndpoints : [],
-            archiveSubpath: newArchiveSubpath.trimmingCharacters(in: .whitespacesAndNewlines),
-            autoMountEnabled: newAutoMountEnabled,
-            expectedVolumeUUID: newVolumeUUID.isEmpty ? nil : newVolumeUUID,
-            requireNetworkFilesystem: newKind == .smbNAS ? requireNetworkMount : false,
-            immichEndpoints: newKind == .immich ? finalEndpoints : [],
-            immichDeviceID: immichDeviceID,
-            immichSyncAlbums: immichSyncAlbums,
-            immichSyncStacks: immichSyncStacks,
-            immichSyncTags: immichSyncTags,
-            immichSyncPeopleAndFaces: immichSyncPeopleAndFaces,
-            immichTwoWayImportNewAssets: immichTwoWayImportNewAssets,
-            immichTwoWayFavorites: immichTwoWayFavorites,
-            immichTwoWayAlbums: immichTwoWayAlbums,
-            immichTwoWayDatesAndLocations: immichTwoWayDatesAndLocations,
-            s3Endpoint: s3Endpoint,
-            s3Bucket: s3Bucket,
-            s3Region: s3Region,
-            s3Prefix: s3Prefix,
-            resticRepo: resticRepo,
-            keychainAccount: id
-          )
-          if newKind == .immich && !immichAPIKey.isEmpty {
-            vm.saveImmichAPIKey(account: id, apiKey: immichAPIKey)
-          } else if newKind == .s3Compatible && !s3AccessKey.isEmpty {
-            vm.saveS3Credentials(account: id, accessKeyID: s3AccessKey, secretKey: s3SecretKey)
-          } else if newKind == .restic && !resticPassword.isEmpty {
-            vm.saveResticPassword(account: id, password: resticPassword)
-          }
-          vm.multiConfig.destinations.append(cfg)
-          if vm.multiConfig.photos.primaryDestinationID == nil || newKind == .immich {
-            vm.multiConfig.photos.primaryDestinationID = cfg.id
-          }
-          vm.saveMultiConfig()
-          newName = ""
-          newPath = ""
-          newDraftEndpoints = []
-          draftEndpointLabel = ""
-          draftEndpointURL = ""
-          newVolumeUUID = ""
-          immichAPIKey = ""
-          s3AccessKey = ""
-          s3SecretKey = ""
-          resticPassword = ""
+    RelayPageContainer {
+      RelayPageHeader(
+        title: "Destinations",
+        subtitle:
+          "Configure Immich servers, auto-mounted NFS/SMB shares, local APFS drives, S3/B2 buckets, and Restic repos."
+      ) {
+        Button {
+          editorMode = .add
+        } label: {
+          Label("Add Destination", systemImage: "plus")
         }
         .buttonStyle(.borderedProminent)
-        .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      }
+
+      if vm.multiConfig.destinations.isEmpty {
+        RelayCard(
+          title: "No Destinations Configured",
+          subtitle:
+            "Add an Immich Server (Direct API), NFS/SMB Share, External Drive, S3/B2 Bucket, or Restic Repo.",
+          systemImage: "externaldrive.badge.plus",
+          tint: .blue
+        ) {
+          Button("Add Your First Destination") {
+            editorMode = .add
+          }
+          .buttonStyle(.borderedProminent)
+        }
+      } else {
+        ForEach(vm.multiConfig.destinations) { dest in
+          destinationCard(dest)
+        }
       }
     }
-    .formStyle(.grouped)
+    .sheet(item: $editorMode) { mode in
+      switch mode {
+      case .add:
+        DestinationEditorSheet(vm: vm, existing: nil)
+      case .edit(let cfg):
+        DestinationEditorSheet(vm: vm, existing: cfg)
+      }
+    }
+    .alert(
+      "Remove Destination?",
+      isPresented: Binding(
+        get: { pendingDelete != nil },
+        set: { if !$0 { pendingDelete = nil } }
+      ),
+      presenting: pendingDelete
+    ) { dest in
+      Button("Remove", role: .destructive) {
+        vm.deleteDestination(id: dest.id)
+        pendingDelete = nil
+      }
+      Button("Cancel", role: .cancel) {
+        pendingDelete = nil
+      }
+    } message: { dest in
+      Text(
+        "Remove '\(dest.name)' from Mac Relay destinations? Already uploaded or archived files on your server or drive are never deleted."
+      )
+    }
   }
 
-  private func destinationSubtitle(_ dest: DestinationConfig) -> String {
+  private func destinationCard(_ dest: DestinationConfig) -> some View {
+    let isPrimary = vm.multiConfig.photos.primaryDestinationID == dest.id
+    return RelayCard {
+      HStack(alignment: .top, spacing: 12) {
+        RelayIconBadge(systemImage: dest.kind.systemImage, tint: dest.kind.tintColor, size: 38)
+
+        VStack(alignment: .leading, spacing: 6) {
+          HStack(spacing: 8) {
+            Text(dest.name)
+              .font(.headline)
+            RelayPill(text: dest.kind.displayName, tint: dest.kind.tintColor)
+            if isPrimary {
+              RelayPill(text: "PHOTOS PRIMARY", tint: .blue, systemImage: "star.fill")
+            }
+            if !dest.enabled {
+              RelayPill(text: "Disabled", tint: .secondary)
+            }
+          }
+
+          destinationDetails(dest)
+        }
+
+        Spacer(minLength: 8)
+
+        HStack(spacing: 6) {
+          if !isPrimary {
+            Button("Set Primary") {
+              vm.setPrimaryPhotosDestination(dest.id)
+            }
+            .controlSize(.small)
+          }
+
+          Button(dest.kind == .smbNAS && !dest.shareEndpoints.isEmpty ? "Test & Mount" : "Test") {
+            vm.testDestinationHealth(dest)
+          }
+          .controlSize(.small)
+
+          Button("Edit") {
+            editorMode = .edit(dest)
+          }
+          .buttonStyle(.borderedProminent)
+          .controlSize(.small)
+
+          Button(role: .destructive) {
+            pendingDelete = dest
+          } label: {
+            Image(systemName: "trash")
+          }
+          .buttonStyle(.borderless)
+          .help("Remove destination")
+        }
+      }
+
+      if let status = vm.destinationHealthResults[dest.id] {
+        let isOK = status.hasPrefix("OK")
+        HStack(spacing: 8) {
+          Image(systemName: isOK ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+            .foregroundStyle(isOK ? .green : .red)
+          Text(status)
+            .font(.caption)
+            .foregroundStyle(isOK ? Color.primary : Color.red)
+            .textSelection(.enabled)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+          RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill((isOK ? Color.green : Color.red).opacity(0.08))
+        )
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func destinationDetails(_ dest: DestinationConfig) -> some View {
     switch dest.kind {
     case .immich:
-      return
-        "\(dest.immichEndpoints.count) server URL(s) • faces=\(dest.immichSyncPeopleAndFaces) • albums=\(dest.immichSyncAlbums) • 2way=\(ImmichTwoWaySyncOptions(from: dest).anyEnabled)"
+      if dest.immichEndpoints.isEmpty {
+        Text("No server URLs configured yet — click Edit to add LAN or Tailscale URL.")
+          .font(.caption)
+          .foregroundStyle(.orange)
+      } else {
+        VStack(alignment: .leading, spacing: 4) {
+          ForEach(Array(dest.immichEndpoints.enumerated()), id: \.element.id) { idx, ep in
+            HStack(spacing: 6) {
+              Text("#\(idx + 1)")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.tertiary)
+              RelayPill(text: ep.label, tint: .secondary)
+              Text(ImmichDestination.normalizeServerURL(ep.shareURL))
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            }
+          }
+        }
+      }
+      HStack(spacing: 6) {
+        if vm.hasDestinationSecret(account: dest.keychainAccount) {
+          RelayPill(text: "API Key Saved", tint: .green, systemImage: "lock.fill")
+        } else {
+          RelayPill(text: "API Key Missing", tint: .orange, systemImage: "key")
+        }
+        if dest.immichSyncAlbums { RelayPill(text: "Albums", tint: .secondary) }
+        if dest.immichSyncStacks { RelayPill(text: "Stacks", tint: .secondary) }
+        if dest.immichSyncTags { RelayPill(text: "Tags", tint: .secondary) }
+        if dest.immichSyncPeopleAndFaces { RelayPill(text: "People & Faces", tint: .secondary) }
+        if ImmichTwoWaySyncOptions(from: dest).anyEnabled {
+          RelayPill(text: "2-Way Sync On", tint: .teal)
+        }
+      }
+      .padding(.top, 2)
+
     case .smbNAS:
       if !dest.shareEndpoints.isEmpty {
-        let sub = dest.archiveSubpath.isEmpty ? "(share root)" : dest.archiveSubpath
-        return
-          "\(dest.shareEndpoints.count) endpoint(s) • subpath=\(sub) • autoMount=\(dest.autoMountEnabled)"
+        VStack(alignment: .leading, spacing: 4) {
+          ForEach(Array(dest.shareEndpoints.enumerated()), id: \.element.id) { idx, ep in
+            HStack(spacing: 6) {
+              Text("#\(idx + 1)")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.tertiary)
+              RelayPill(text: ep.label, tint: .secondary)
+              Text(ep.shareURL)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            }
+          }
+        }
       }
-      return "\(dest.rootPath) (networkGuard=\(dest.requireNetworkFilesystem))"
+      if !dest.rootPath.isEmpty {
+        Text("Mount path: \(dest.rootPath)")
+          .font(.caption.monospaced())
+          .foregroundStyle(.secondary)
+          .textSelection(.enabled)
+      }
+      HStack(spacing: 6) {
+        let sub = dest.archiveSubpath.isEmpty ? "share root" : dest.archiveSubpath
+        RelayPill(text: "Subpath: \(sub)", tint: .secondary)
+        RelayPill(
+          text: dest.requireNetworkFilesystem ? "Network Mount Guard On" : "Mount Guard Off",
+          tint: dest.requireNetworkFilesystem ? .green : .secondary
+        )
+      }
+
     case .localVolume:
-      return "\(dest.rootPath) (UUID=\(dest.expectedVolumeUUID ?? "unset"))"
+      Text(dest.rootPath.isEmpty ? "(No path set)" : dest.rootPath)
+        .font(.caption.monospaced())
+        .foregroundStyle(.secondary)
+        .textSelection(.enabled)
+      RelayPill(text: "UUID: \(dest.expectedVolumeUUID ?? "Not Locked")", tint: .teal)
+
     case .s3Compatible:
-      return "\(dest.s3Endpoint)/\(dest.s3Bucket)/\(dest.s3Prefix)"
+      Text("\(dest.s3Endpoint)/\(dest.s3Bucket)/\(dest.s3Prefix)")
+        .font(.caption.monospaced())
+        .foregroundStyle(.secondary)
+        .textSelection(.enabled)
+      RelayPill(
+        text: vm.hasDestinationSecret(account: dest.keychainAccount)
+          ? "Keys in Keychain" : "Keys Missing",
+        tint: vm.hasDestinationSecret(account: dest.keychainAccount) ? .green : .orange,
+        systemImage: "lock.fill"
+      )
+
     case .restic:
-      return dest.resticRepo
+      Text(dest.resticRepo.isEmpty ? "(No repository configured)" : dest.resticRepo)
+        .font(.caption.monospaced())
+        .foregroundStyle(.secondary)
+        .textSelection(.enabled)
+      RelayPill(
+        text: vm.hasDestinationSecret(account: dest.keychainAccount)
+          ? "Passphrase in Keychain" : "Passphrase Missing",
+        tint: vm.hasDestinationSecret(account: dest.keychainAccount) ? .green : .orange,
+        systemImage: "lock.fill"
+      )
     }
   }
 }
@@ -1077,16 +941,49 @@ private struct AdditionalSourcesView: View {
   @ObservedObject var vm: RelayViewModel
 
   var body: some View {
-    Form {
-      Section("Voice Memos -> Archive") {
+    RelayPageContainer {
+      RelayPageHeader(
+        title: "Additional Apple Sources",
+        subtitle:
+          "Read-only immutable archival for Voice Memos, Apple Notes, and Contacts snapshots."
+      ) {
+        Button {
+          vm.runAdditionalSourcesNow()
+        } label: {
+          HStack(spacing: 6) {
+            if vm.isRunningAdditionalSources {
+              ProgressView().controlSize(.small)
+            }
+            Text("Sync Enabled Sources Now")
+          }
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(vm.isRunningAdditionalSources)
+      }
+
+      if let res = vm.additionalSourcesResult {
+        RelayCard {
+          Text(res)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+        }
+      }
+
+      RelayCard(
+        title: "Voice Memos -> Archive",
+        systemImage: "waveform",
+        tint: .pink
+      ) {
         Toggle(
           "Enable Voice Memos backup", isOn: $vm.multiConfig.additionalSources.voiceMemosEnabled
         )
         .onChange(of: vm.multiConfig.additionalSources.voiceMemosEnabled) { _, _ in
           vm.saveMultiConfig()
         }
-        TextField("Recordings Path", text: $vm.multiConfig.additionalSources.voiceMemosSourcePath)
-          .textFieldStyle(.roundedBorder)
+        RelayLabeledInput("Recordings Path") {
+          TextField("", text: $vm.multiConfig.additionalSources.voiceMemosSourcePath)
+        }
         destinationPicker(
           "Destination",
           selection: Binding(
@@ -1099,15 +996,18 @@ private struct AdditionalSourcesView: View {
         )
       }
 
-      Section("Apple Notes -> Markdown Archive (Read-Only)") {
+      RelayCard(
+        title: "Apple Notes -> Markdown Archive (Read-Only)",
+        systemImage: "note.text",
+        tint: .yellow
+      ) {
         Toggle("Enable Apple Notes archival", isOn: $vm.multiConfig.additionalSources.notesEnabled)
           .onChange(of: vm.multiConfig.additionalSources.notesEnabled) { _, _ in
             vm.saveMultiConfig()
           }
-        TextField(
-          "NoteStore.sqlite Path", text: $vm.multiConfig.additionalSources.notesDatabasePath
-        )
-        .textFieldStyle(.roundedBorder)
+        RelayLabeledInput("NoteStore.sqlite Path") {
+          TextField("", text: $vm.multiConfig.additionalSources.notesDatabasePath)
+        }
         destinationPicker(
           "Destination",
           selection: Binding(
@@ -1120,7 +1020,11 @@ private struct AdditionalSourcesView: View {
         )
       }
 
-      Section("Apple Contacts -> Periodic vCard + JSON Snapshot") {
+      RelayCard(
+        title: "Apple Contacts -> vCard + JSON Snapshot",
+        systemImage: "person.text.rectangle",
+        tint: .green
+      ) {
         Toggle(
           "Enable periodic Contacts snapshots",
           isOn: $vm.multiConfig.additionalSources.contactsSnapshotEnabled
@@ -1139,30 +1043,21 @@ private struct AdditionalSourcesView: View {
           )
         )
       }
-
-      Section("Run Additional Sources") {
-        HStack {
-          Button("Sync Enabled Sources Now") { vm.runAdditionalSourcesNow() }
-            .buttonStyle(.borderedProminent)
-            .disabled(vm.isRunningAdditionalSources)
-          if vm.isRunningAdditionalSources {
-            ProgressView().controlSize(.small)
-          }
-        }
-        if let res = vm.additionalSourcesResult {
-          Text(res).font(.caption).foregroundStyle(.secondary)
-        }
-      }
     }
-    .formStyle(.grouped)
   }
 
   private func destinationPicker(_ title: String, selection: Binding<String>) -> some View {
-    Picker(title, selection: selection) {
-      Text("(None)").tag("")
-      ForEach(vm.multiConfig.destinations) { d in
-        Text("\(d.name) [\(d.kind.displayName)]").tag(d.id)
+    VStack(alignment: .leading, spacing: 5) {
+      Text(title)
+        .font(.caption.weight(.medium))
+        .foregroundStyle(.secondary)
+      Picker("", selection: selection) {
+        Text("(None)").tag("")
+        ForEach(vm.multiConfig.destinations) { d in
+          Text("\(d.name) [\(d.kind.displayName)]").tag(d.id)
+        }
       }
+      .labelsHidden()
     }
   }
 }
@@ -1173,9 +1068,15 @@ private struct ActivityAndReportsView: View {
   @ObservedObject var vm: RelayViewModel
 
   var body: some View {
-    Form {
-      Section("Quick File Actions") {
-        HStack {
+    RelayPageContainer {
+      RelayPageHeader(
+        title: "Activity & Reports",
+        subtitle:
+          "Live multi-pipeline event log and quick access to local configs, state DBs, and logs."
+      )
+
+      RelayCard(title: "Local Files & Diagnostics", systemImage: "folder", tint: .blue) {
+        HStack(spacing: 8) {
           Button("Reveal Messages Config") { vm.openConfigFile() }
           Button("Reveal Multi-Relay Config") { vm.openMultiConfigFile() }
           Button("Open Logs Folder") { vm.openLogsFolder() }
@@ -1183,30 +1084,39 @@ private struct ActivityAndReportsView: View {
         }
       }
 
-      Section("Unified Multi-Pipeline Activity") {
+      RelayCard(
+        title: "Unified Multi-Pipeline Activity",
+        systemImage: "list.bullet.rectangle",
+        tint: .secondary
+      ) {
         if vm.unifiedEvents.isEmpty {
           Text("No activity logged in this session yet.")
+            .font(.callout)
             .foregroundStyle(.secondary)
         } else {
-          List(vm.unifiedEvents.prefix(150)) { ev in
-            HStack(alignment: .top, spacing: 8) {
-              Text(ev.timestamp, style: .time)
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
-              Text("[\(ev.pipelineID)]")
-                .font(.caption2.bold())
-                .foregroundStyle(.secondary)
-              Text(ev.summary)
-                .font(.caption)
-                .foregroundStyle(
-                  ev.level == .error ? .red : (ev.level == .warning ? .orange : .primary))
+          VStack(alignment: .leading, spacing: 6) {
+            ForEach(vm.unifiedEvents.prefix(150)) { ev in
+              HStack(alignment: .top, spacing: 8) {
+                Text(ev.timestamp, style: .time)
+                  .font(.caption2.monospacedDigit())
+                  .foregroundStyle(.secondary)
+                RelayPill(
+                  text: ev.pipelineID,
+                  tint: ev.level == .error ? .red : (ev.level == .warning ? .orange : .secondary)
+                )
+                Text(ev.summary)
+                  .font(.caption)
+                  .foregroundStyle(
+                    ev.level == .error ? .red : (ev.level == .warning ? .orange : .primary)
+                  )
+                  .textSelection(.enabled)
+              }
+              Divider()
             }
           }
-          .frame(minHeight: 320)
         }
       }
     }
-    .formStyle(.grouped)
   }
 }
 

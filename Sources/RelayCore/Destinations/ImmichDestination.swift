@@ -1035,13 +1035,50 @@ public actor ImmichDestination: ArchiveDestination {
 
   // MARK: - Helpers & Persistence
 
-  public static func buildEndpointURL(base: String, apiPath: String) -> URL? {
-    var trimmed = base.trimmingCharacters(in: .whitespacesAndNewlines)
+  public static func normalizeServerURL(_ raw: String) -> String {
+    var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     while trimmed.hasSuffix("/") {
       trimmed.removeLast()
     }
-    guard !trimmed.isEmpty, URL(string: trimmed)?.host != nil else { return nil }
-    let apiRoot = trimmed.hasSuffix("/api") ? trimmed : "\(trimmed)/api"
+    guard !trimmed.isEmpty else { return "" }
+    let lower = trimmed.lowercased()
+    if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+      return trimmed
+    }
+
+    let firstSlash = trimmed.firstIndex(of: "/")
+    let hostPort = firstSlash.map { String(trimmed[..<$0]) } ?? trimmed
+    let pathSuffix = firstSlash.map { String(trimmed[$0...]) } ?? ""
+
+    if hostPort.contains(":") {
+      return "http://\(hostPort)\(pathSuffix)"
+    }
+
+    let hostLower = hostPort.lowercased()
+    let isIPv4: Bool = {
+      let octets = hostLower.split(separator: ".", omittingEmptySubsequences: false)
+      guard octets.count == 4 else { return false }
+      return octets.allSatisfy { part in
+        guard let v = Int(part), v >= 0, v <= 255, String(v) == part else { return false }
+        return true
+      }
+    }()
+
+    if isIPv4 || hostLower == "localhost" || hostLower.hasSuffix(".local")
+      || !hostLower.contains(".")
+    {
+      return "http://\(hostPort):2283\(pathSuffix)"
+    }
+    return "https://\(hostPort)\(pathSuffix)"
+  }
+
+  public static func buildEndpointURL(base: String, apiPath: String) -> URL? {
+    var normalized = normalizeServerURL(base)
+    while normalized.hasSuffix("/") {
+      normalized.removeLast()
+    }
+    guard !normalized.isEmpty, URL(string: normalized)?.host != nil else { return nil }
+    let apiRoot = normalized.hasSuffix("/api") ? normalized : "\(normalized)/api"
     let cleanPath = apiPath.hasPrefix("/") ? apiPath : "/\(apiPath)"
     return URL(string: apiRoot + cleanPath)
   }

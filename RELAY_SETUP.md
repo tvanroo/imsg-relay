@@ -50,5 +50,5 @@ IMMICH_API_KEY="your-key" "/Applications/Mac Relay.app/Contents/MacOS/imsg" rela
 ./scripts/write-offnas-status.sh --archive-root /mnt/user/PhotosArchive --tool restic --snapshot-id snap001 --target "b2:bucket" --verified true
 
 # Build signed & Apple-notarized DMG release
-VERSION=2.1.1 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh
+VERSION=2.1.2 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh
 ```

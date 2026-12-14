@@ -386,6 +386,23 @@ struct ImmichDestinationTests {
     #expect(authThrown)
   }
 
+  @Test("3. Server URL normalization handles bare IPs, ports, local hostnames, and HTTPS domains")
+  func serverURLNormalization() {
+    #expect(ImmichDestination.normalizeServerURL("192.0.2.10") == "http://192.0.2.10:2283")
+    #expect(ImmichDestination.normalizeServerURL("100.64.0.10/") == "http://100.64.0.10:2283")
+    #expect(ImmichDestination.normalizeServerURL("192.0.2.10:2283") == "http://192.0.2.10:2283")
+    #expect(ImmichDestination.normalizeServerURL("nas.local") == "http://nas.local:2283")
+    #expect(
+      ImmichDestination.normalizeServerURL("immich.example.ts.net")
+        == "https://immich.example.ts.net")
+    #expect(
+      ImmichDestination.normalizeServerURL("https://photos.example.com/immich/")
+        == "https://photos.example.com/immich")
+
+    let endpoint = ImmichDestination.buildEndpointURL(base: "192.0.2.10", apiPath: "/server/ping")
+    #expect(endpoint?.absoluteString == "http://192.0.2.10:2283/api/server/ping")
+  }
+
   @Test(
     "2. Live Photo linking, SHA-1 dedup, XMP sidecar, Stacks, Albums, Tags, Faces IoU, and Restore")
   func fullUploadWorkflowAndFacesIoU() async throws {

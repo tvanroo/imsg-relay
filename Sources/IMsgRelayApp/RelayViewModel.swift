@@ -794,17 +794,84 @@ final class RelayViewModel: ObservableObject {
   }
 
   func addImmichEndpoint(to destinationID: String, label: String, serverURL: String) {
-    let trimmedURL = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmedURL.isEmpty,
+    let normalizedURL = ImmichDestination.normalizeServerURL(serverURL)
+    guard !normalizedURL.isEmpty,
       let idx = multiConfig.destinations.firstIndex(where: { $0.id == destinationID })
     else { return }
     let effectiveLabel =
       label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      ? "Server \(multiConfig.destinations[idx].immichEndpoints.count + 1)" : label
+      ? "Server \(multiConfig.destinations[idx].immichEndpoints.count + 1)"
+      : label.trimmingCharacters(in: .whitespacesAndNewlines)
     multiConfig.destinations[idx].immichEndpoints.append(
-      NetworkShareEndpoint(label: effectiveLabel, shareURL: trimmedURL)
+      NetworkShareEndpoint(label: effectiveLabel, shareURL: normalizedURL)
     )
     saveMultiConfig()
+  }
+
+  func upsertDestination(
+    _ config: DestinationConfig,
+    makePhotosPrimary: Bool? = nil
+  ) {
+    if let idx = multiConfig.destinations.firstIndex(where: { $0.id == config.id }) {
+      multiConfig.destinations[idx] = config
+    } else {
+      multiConfig.destinations.append(config)
+    }
+
+    if let makePhotosPrimary {
+      if makePhotosPrimary {
+        multiConfig.photos.primaryDestinationID = config.id
+      } else if multiConfig.photos.primaryDestinationID == config.id {
+        multiConfig.photos.primaryDestinationID =
+          multiConfig.destinations.first(where: { $0.id != config.id })?.id
+      }
+    } else if multiConfig.photos.primaryDestinationID == nil || config.kind == .immich {
+      multiConfig.photos.primaryDestinationID = config.id
+    }
+
+    saveMultiConfig()
+    appendUnifiedEvent(
+      PipelineEvent(
+        pipelineID: "destinations",
+        level: .info,
+        summary: "Saved destination '\(config.name)' (\(config.kind.displayName))"
+      ))
+  }
+
+  func deleteDestination(id: String) {
+    multiConfig.destinations.removeAll { $0.id == id }
+    if multiConfig.photos.primaryDestinationID == id {
+      multiConfig.photos.primaryDestinationID = multiConfig.destinations.first?.id
+    }
+    multiConfig.photos.secondaryDestinationIDs.removeAll { $0 == id }
+    destinationHealthResults.removeValue(forKey: id)
+    saveMultiConfig()
+  }
+
+  func hasDestinationSecret(account: String) -> Bool {
+    (try? DestinationSecretStore().loadSecret(account: account)) != nil
+  }
+
+  func testDraftDestination(
+    _ cfg: DestinationConfig,
+    transientImmichAPIKey: String? = nil,
+    transientS3AccessKey: String? = nil,
+    transientS3SecretKey: String? = nil,
+    transientResticPassword: String? = nil
+  ) async -> Result<String, Error> {
+    do {
+      let dest = try makeDestination(
+        from: cfg,
+        transientImmichAPIKey: transientImmichAPIKey,
+        transientS3AccessKey: transientS3AccessKey,
+        transientS3SecretKey: transientS3SecretKey,
+        transientResticPassword: transientResticPassword
+      )
+      let health = try await dest.checkHealth()
+      return .success(health.detail)
+    } catch {
+      return .failure(error)
+    }
   }
 
   func removeImmichEndpoint(from destinationID: String, endpointID: String) {
@@ -1029,13 +1096,26 @@ final class RelayViewModel: ObservableObject {
     return multiConfig.destinations.first { $0.id == id && $0.enabled }
   }
 
-  private func makeDestination(from cfg: DestinationConfig) throws -> any ArchiveDestination {
+  private func makeDestination(
+    from cfg: DestinationConfig,
+    transientImmichAPIKey: String? = nil,
+    transientS3AccessKey: String? = nil,
+    transientS3SecretKey: String? = nil,
+    transientResticPassword: String? = nil
+  ) throws -> any ArchiveDestination {
     switch cfg.kind {
     case .immich:
       guard !cfg.immichEndpoints.isEmpty else {
         throw DestinationError.invalidConfiguration(
           "Immich destination '\(cfg.name)' requires at least one server URL.")
       }
+      let cleanKey = transientImmichAPIKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let creds: any ImmichCredentialProviding =
+        if let cleanKey, !cleanKey.isEmpty {
+          StaticImmichCredentialProvider(cleanKey)
+        } else {
+          KeychainImmichCredentialProvider()
+        }
       return ImmichDestination(
         id: cfg.id,
         name: cfg.name,
@@ -1047,7 +1127,8 @@ final class RelayViewModel: ObservableObject {
           syncTags: cfg.immichSyncTags,
           syncPeopleAndFaces: cfg.immichSyncPeopleAndFaces
         ),
-        keychainAccount: cfg.keychainAccount
+        keychainAccount: cfg.keychainAccount,
+        credentialProvider: creds
       )
     case .smbNAS:
       let hasEndpoints = !cfg.shareEndpoints.isEmpty
@@ -1083,6 +1164,13 @@ final class RelayViewModel: ObservableObject {
         expectedVolumeUUID: cfg.expectedVolumeUUID ?? ""
       )
     case .s3Compatible:
+      let cleanAK = transientS3AccessKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let cleanSK = transientS3SecretKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let s3Creds: any S3CredentialProviding =
+        (!cleanAK.isEmpty && !cleanSK.isEmpty)
+        ? StaticS3CredentialProvider(
+          S3Credentials(accessKeyID: cleanAK, secretAccessKey: cleanSK))
+        : KeychainS3CredentialProvider()
       return S3CompatibleDestination(
         id: cfg.id,
         name: cfg.name,
@@ -1091,15 +1179,21 @@ final class RelayViewModel: ObservableObject {
         region: cfg.s3Region,
         prefix: cfg.s3Prefix,
         forcePathStyle: cfg.s3ForcePathStyle,
-        keychainAccount: cfg.keychainAccount
+        keychainAccount: cfg.keychainAccount,
+        credentialProvider: s3Creds
       )
     case .restic:
+      let cleanPW = transientResticPassword?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let resticCreds: any ResticPasswordProviding =
+        !cleanPW.isEmpty
+        ? StaticResticPasswordProvider(cleanPW) : KeychainResticPasswordProvider()
       return ResticDestination(
         id: cfg.id,
         name: cfg.name,
         repository: cfg.resticRepo,
         binaryPath: cfg.resticBinaryPath,
-        keychainAccount: cfg.keychainAccount
+        keychainAccount: cfg.keychainAccount,
+        passwordProvider: resticCreds
       )
     }
   }

@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 APP_NAME="${APP_NAME:-Mac Relay}"
-VERSION="${VERSION:-2.1.1}"
+VERSION="${VERSION:-2.1.2}"
 BUNDLE_ID="${BUNDLE_ID:-com.mac-relay.app}"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/${APP_NAME}.app"
@@ -65,6 +65,13 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
   <string>14.0</string>
   <key>LSUIElement</key>
   <true/>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Mac Relay connects to local LAN servers and NAS shares (such as Immich or NFS/SMB destinations) to archive and sync your photos and backups.</string>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsArbitraryLoads</key>
+    <true/>
+  </dict>
   <key>NSContactsUsageDescription</key>
   <string>Mac Relay reads your Apple Contacts to resolve names/emails on relayed messages, perform light 1-way enrichment to Google Contacts, and create optional contact backups.</string>
   <key>NSPhotoLibraryUsageDescription</key>
