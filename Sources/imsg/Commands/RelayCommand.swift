@@ -1,13 +1,16 @@
+import AdditionalSourcesCore
 import Commander
 import Foundation
 import IMsgCore
 import IMsgRPC
 import IMsgRelayCore
+import PhotosRelayCore
+import RelayCore
 
 enum RelayCommand {
   static let spec = CommandSpec(
     name: "relay",
-    abstract: "Relay iMessages/SMS to Gmail with threading and 1-way contact enrichment",
+    abstract: "Relay iMessages/SMS to Gmail and archive Apple Photos / sources to NAS & backups",
     discussion: """
       Actions:
         auth             Authenticate with Google via browser OAuth PKCE
@@ -18,15 +21,24 @@ enum RelayCommand {
         status           Show relay authentication, database, and LaunchAgent status
         install-agent    Install & load macOS LaunchAgent for background execution
         uninstall-agent  Unload & remove macOS LaunchAgent
+        photos <subaction>   Apple Photos -> Archive (pilot | verify | status | backfill | reconcile | restore-verify)
+        sources <subaction>  Additional Apple Sources (run | status)
       """,
     signature: CommandSignatures.withRuntimeFlags(
       CommandSignature(
         arguments: [
           .make(
             label: "action",
-            help: "action: auth | run | backfill | contacts-sync | status | install-agent | uninstall-agent",
+            help:
+              "action: auth | run | backfill | contacts-sync | smoke-test | status | install-agent | uninstall-agent | photos | sources",
             isOptional: false
-          )
+          ),
+          .make(
+            label: "subaction",
+            help:
+              "subaction for photos/sources (e.g. pilot, verify, status, backfill, reconcile, restore-verify, run)",
+            isOptional: true
+          ),
         ],
         options: CommandSignatures.baseOptions() + [
           .make(label: "clientID", names: [.long("client-id")], help: "Google OAuth Client ID"),
@@ -39,9 +51,32 @@ enum RelayCommand {
           .make(
             label: "days", names: [.long("days")],
             help: "Backfill last N days (alternative to --since)"),
+          .make(
+            label: "album", names: [.long("album")], help: "Photos album name for pilot/filter"),
+          .make(label: "dest", names: [.long("dest")], help: "Archive destination root directory"),
+          .make(
+            label: "snapshot", names: [.long("snapshot")],
+            help: "NAS snapshot root path for restore-verify"),
+          .make(
+            label: "independentCopy", names: [.long("independent-copy")],
+            help: "Independent secondary copy root path for restore-verify"),
+          .make(
+            label: "sample", names: [.long("sample")],
+            help: "Sample asset count for restore-verify (default: 5)"),
+          .make(
+            label: "batchSize", names: [.long("batch-size")],
+            help: "Bounded backfill batch size (default: 50)"),
         ],
         flags: [
-          .make(label: "dryRun", names: [.long("dry-run")], help: "Preview actions without writing to Google")
+          .make(
+            label: "dryRun", names: [.long("dry-run")],
+            help: "Preview actions without writing to Google"),
+          .make(
+            label: "requireNetworkMount", names: [.long("require-network-mount")],
+            help: "Fail closed unless destination is mounted on a network filesystem (smbfs/nfs)"),
+          .make(
+            label: "allowCloudDownload", names: [.long("allow-cloud-download")],
+            help: "Allow downloading cloud-only Photos resources during export"),
         ]
       )
     ),
@@ -51,6 +86,10 @@ enum RelayCommand {
       "imsg relay backfill --days 30",
       "imsg relay contacts-sync --dry-run",
       "imsg relay status",
+      "imsg relay photos pilot --album Pilot --dest /Volumes/Archive/Photos --require-network-mount",
+      "imsg relay photos verify --dest /Volumes/Archive/Photos",
+      "imsg relay photos reconcile --dest /Volumes/Archive/Photos",
+      "imsg relay photos restore-verify --snapshot /Volumes/Archive/Photos --independent-copy /Volumes/BackupDrive/Photos --sample 5",
     ]
   ) { values, runtime in
     try await run(values: values, runtime: runtime)
@@ -90,7 +129,9 @@ enum RelayCommand {
           config.userEmail = email
         }
         try configStore.save(config)
-        StdoutWriter.writeLine("Authenticated successfully as \(config.userEmail.isEmpty ? "(unknown email)" : config.userEmail).")
+        StdoutWriter.writeLine(
+          "Authenticated successfully as \(config.userEmail.isEmpty ? "(unknown email)" : config.userEmail)."
+        )
       #else
         StdoutWriter.writeLine("Interactive browser OAuth is only supported on macOS.")
       #endif
@@ -104,9 +145,13 @@ enum RelayCommand {
       let lastSyncStr = stats.lastRelayedAt.map { formatter.string(from: $0) } ?? "never"
 
       StdoutWriter.writeLine("Config:         \(RelayPaths.configFile.path)")
-      StdoutWriter.writeLine("Account:        \(config.userEmail.isEmpty ? "(not set)" : config.userEmail) [\(config.accountType.displayName)]")
+      StdoutWriter.writeLine(
+        "Account:        \(config.userEmail.isEmpty ? "(not set)" : config.userEmail) [\(config.accountType.displayName)]"
+      )
       StdoutWriter.writeLine("OAuth SignedIn: \(signedIn ? "yes" : "no")")
-      StdoutWriter.writeLine("Root Label:     \(config.rootLabel) (skipInbox=\(config.skipInbox), markAsRead=\(config.markAsRead))")
+      StdoutWriter.writeLine(
+        "Root Label:     \(config.rootLabel) (skipInbox=\(config.skipInbox), markAsRead=\(config.markAsRead))"
+      )
       StdoutWriter.writeLine("Relayed Msgs:   \(stats.totalRelayedMessages)")
       StdoutWriter.writeLine("Tracked Chats:  \(stats.trackedThreads)")
       StdoutWriter.writeLine("Synced Contacts:\(stats.syncedContacts)")
@@ -191,7 +236,8 @@ enum RelayCommand {
       let userEmail = config.userEmail.isEmpty ? "me@imessage.local" : config.userEmail
 
       StdoutWriter.writeLine("1/3 Checking Gmail labels...")
-      let labels = try await gmail.ensureLabels(names: [config.rootLabel], clientID: config.oauthClientID)
+      let labels = try await gmail.ensureLabels(
+        names: [config.rootLabel], clientID: config.oauthClientID)
       guard let rootLabelID = labels[config.rootLabel] else {
         throw GmailClientError.invalidResponse
       }
@@ -204,7 +250,8 @@ enum RelayCommand {
       let subject = "iMessage Relay Smoke Test (\(runID))"
       let now = EmailBuilder.rfc2822Date(Date())
 
-      let mime1 = Data("""
+      let mime1 = Data(
+        """
         From: "iMsg Relay Test" <test@imessage.local>\r
         To: \(userEmail)\r
         Subject: \(subject)\r
@@ -224,7 +271,8 @@ enum RelayCommand {
       )
       StdoutWriter.writeLine("    OK: msg1 id=\(res1.messageID) threadId=\(res1.threadID)")
 
-      let mime2 = Data("""
+      let mime2 = Data(
+        """
         From: \(userEmail)\r
         To: "iMsg Relay Test" <test@imessage.local>\r
         Subject: \(subject)\r
@@ -245,9 +293,11 @@ enum RelayCommand {
         clientID: config.oauthClientID
       )
       let sameThread = (res2.threadID == res1.threadID)
-      StdoutWriter.writeLine("    OK: msg2 id=\(res2.messageID) threadId=\(res2.threadID) (sameThread=\(sameThread))")
+      StdoutWriter.writeLine(
+        "    OK: msg2 id=\(res2.messageID) threadId=\(res2.threadID) (sameThread=\(sameThread))")
       guard sameThread else {
-        throw GmailClientError.httpError(500, "Expected msg2 threadId \(res1.threadID), got \(res2.threadID)")
+        throw GmailClientError.httpError(
+          500, "Expected msg2 threadId \(res1.threadID), got \(res2.threadID)")
       }
 
       StdoutWriter.writeLine("3/3 Checking Google People API...")
@@ -269,11 +319,279 @@ enum RelayCommand {
       try configStore.save(config)
       StdoutWriter.writeLine("Removed LaunchAgent \(RelayPaths.launchAgentPlist.path)")
 
+    case "photos":
+      try await runPhotosSubcommand(values: values, runtime: runtime)
+
+    case "sources":
+      try await runSourcesSubcommand(values: values, runtime: runtime)
+
     default:
       throw ParsedValuesError.invalidOption(
-        "action '\(action)' (expected: auth, run, backfill, contacts-sync, status, install-agent, uninstall-agent)"
+        "action '\(action)' (expected: auth, run, backfill, contacts-sync, smoke-test, status, install-agent, uninstall-agent, photos, sources)"
       )
     }
+  }
+
+  private static func runPhotosSubcommand(values: ParsedValues, runtime: RuntimeOptions)
+    async throws
+  {
+    let subaction = (values.argument(1) ?? "status").lowercased()
+    let multiStore = MultiRelayConfigStore()
+    var multiConfig = try multiStore.load()
+
+    let destPath =
+      values.option("dest")
+      ?? multiConfig.destinations.first(where: { $0.id == multiConfig.photos.primaryDestinationID }
+      )?.rootPath
+      ?? multiConfig.destinations.first?.rootPath
+
+    if let album = values.option("album"), !album.isEmpty {
+      multiConfig.photos.pilotAlbumName = album
+    }
+    if let batchStr = values.option("batchSize"), let b = Int(batchStr), b > 0 {
+      multiConfig.photos.batchSize = b
+    }
+    if values.flag("allowCloudDownload") {
+      multiConfig.photos.allowNetworkDownloadForCloudOriginals = true
+    }
+
+    let requireNet = values.flag("requireNetworkMount")
+    let sampleCount = values.option("sample").flatMap(Int.init) ?? 5
+    let inventoryStore = try PhotosInventoryStore()
+    let journal = try PublicationJournal()
+    let staging = StagingManager(
+      minFreeBytes: Int64(multiConfig.photos.stagingMinFreeGB * 1_073_741_824),
+      maxUsageBytes: Int64(multiConfig.photos.stagingMaxUsageGB * 1_073_741_824)
+    )
+
+    switch subaction {
+    case "verify":
+      guard let destPath, !destPath.isEmpty else {
+        throw ParsedValuesError.invalidOption("--dest is required for `photos verify`")
+      }
+      let verifier = RestoreVerifier()
+      let report = try await verifier.verifyFilesystemSample(
+        from: URL(fileURLWithPath: destPath, isDirectory: true),
+        label: "ArchiveVerify",
+        sampleCount: max(sampleCount, 100_000)
+      )
+      StdoutWriter.writeLine(
+        "Verified \(report.passedCount)/\(report.sampledAssetCount) asset(s) at \(destPath)"
+      )
+      for item in report.assets where !item.passed {
+        StdoutWriter.writeLine(
+          "  FAIL \(item.relativeAssetDir): \(item.failureReason ?? "unknown")")
+      }
+      guard report.allPassed else {
+        throw DestinationError.verificationFailed(
+          "\(report.failedCount) archived asset(s) failed verification at \(destPath)"
+        )
+      }
+
+    case "restore-verify":
+      let snapshotPath = values.option("snapshot") ?? destPath
+      let independentPath = values.option("independentCopy")
+      guard snapshotPath != nil || independentPath != nil else {
+        throw ParsedValuesError.invalidOption(
+          "Provide --snapshot <path> and/or --independent-copy <path> for restore-verify")
+      }
+      let verifier = RestoreVerifier()
+      var snapReport: RestoreVerificationReport?
+      var copyReport: RestoreVerificationReport?
+      if let snapshotPath, !snapshotPath.isEmpty {
+        let r = try await verifier.verifyFilesystemSample(
+          from: URL(fileURLWithPath: snapshotPath, isDirectory: true),
+          label: "Snapshot",
+          sampleCount: sampleCount
+        )
+        snapReport = r
+        StdoutWriter.writeLine(
+          "Snapshot (\(snapshotPath)): \(r.passedCount)/\(r.sampledAssetCount) passed"
+        )
+      }
+      if let independentPath, !independentPath.isEmpty {
+        let r = try await verifier.verifyFilesystemSample(
+          from: URL(fileURLWithPath: independentPath, isDirectory: true),
+          label: "IndependentCopy",
+          sampleCount: sampleCount
+        )
+        copyReport = r
+        StdoutWriter.writeLine(
+          "Independent Copy (\(independentPath)): \(r.passedCount)/\(r.sampledAssetCount) passed"
+        )
+      }
+      let dual = DualRestoreVerificationReport(
+        snapshotReport: snapReport, independentCopyReport: copyReport)
+      guard dual.allPassed else {
+        throw DestinationError.verificationFailed(
+          "One or more restore verification samples failed.")
+      }
+
+    case "pilot", "backfill", "reconcile", "status":
+      let fallbackRoot = URL(
+        fileURLWithPath: destPath
+          ?? FileManager.default.temporaryDirectory.appendingPathComponent("mac-relay-unconfigured")
+          .path, isDirectory: true)
+      let primaryDest = AtomicFilesystemDestination(
+        id: "cli-primary",
+        name: fallbackRoot.path,
+        rootURL: fallbackRoot,
+        requireNetworkFilesystem: requireNet
+      )
+      #if os(macOS)
+        let enricher = LivePhotosSQLiteEnricher(
+          databasePath: multiConfig.photos.resolvedPhotosDatabasePath)
+        let library = LivePhotosLibraryProvider(metadataEnricher: enricher)
+      #else
+        let library = MockPhotosLibraryProvider()
+      #endif
+      let pipeline = PhotosRelayPipeline(
+        library: library,
+        inventoryStore: inventoryStore,
+        journal: journal,
+        stagingManager: staging,
+        primaryDestination: primaryDest,
+        config: multiConfig.photos,
+        offNASMarkerRootURL: destPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+      )
+
+      if subaction == "status" {
+        let auth = await library.authorizationStatus()
+        let report = try await pipeline.generateReconciliationReport(writeReportFile: false)
+        let iso = ISO8601DateFormatter()
+        StdoutWriter.writeLine("Photos TCC:        \(auth.rawValue)")
+        StdoutWriter.writeLine("Baseline Total:    \(report.counts.totalBaseline)")
+        StdoutWriter.writeLine("Verified:          \(report.counts.verifiedCount)")
+        StdoutWriter.writeLine(
+          "Pending:           \(report.counts.pendingCount + report.counts.discoveredCount)")
+        StdoutWriter.writeLine("Excluded:          \(report.counts.excludedCount)")
+        StdoutWriter.writeLine("Conflicts:         \(report.counts.conflictCount)")
+        StdoutWriter.writeLine("Retained Deleted:  \(report.counts.sourceDeletedRetainedCount)")
+        StdoutWriter.writeLine(
+          "Oldest Pending:    \(report.oldestPendingItem.map { "\($0.assetID) (\($0.reason?.rawValue ?? "pending"))" } ?? "none")"
+        )
+        StdoutWriter.writeLine(
+          "Last Delivery:     \(report.lastVerifiedDeliveryAt.map { iso.string(from: $0) } ?? "never")"
+        )
+        StdoutWriter.writeLine(
+          "Off-NAS Backup:    [\(report.lastOffNASBackup.state.rawValue)] \(report.lastOffNASBackup.detail)"
+        )
+        return
+      }
+
+      guard let destPath, !destPath.isEmpty else {
+        throw ParsedValuesError.invalidOption("--dest is required for `photos \(subaction)`")
+      }
+
+      if subaction == "pilot" {
+        let albumName = multiConfig.photos.pilotAlbumName
+        guard !albumName.isEmpty else {
+          throw ParsedValuesError.invalidOption("--album <name> is required for `photos pilot`")
+        }
+        let report = try await pipeline.runPilot(albumName: albumName)
+        StdoutWriter.writeLine(
+          "Pilot '\(albumName)': scanned=\(report.scannedAssets), created=\(report.revisionsCreated), skipped=\(report.skippedIdentical), pending=\(report.pendingAssets), conflicts=\(report.conflictAssets)"
+        )
+      } else if subaction == "backfill" {
+        let baseline = try await pipeline.captureBaselineInventory(
+          albumName: multiConfig.photos.pilotAlbumName.isEmpty
+            ? nil : multiConfig.photos.pilotAlbumName)
+        StdoutWriter.writeLine("Captured baseline inventory: \(baseline) asset(s)")
+        let report = try await pipeline.runBoundedBackfill(batchSize: multiConfig.photos.batchSize)
+        StdoutWriter.writeLine(
+          "Bounded Backfill: created=\(report.revisionsCreated), skipped=\(report.skippedIdentical), pending=\(report.pendingAssets), conflicts=\(report.conflictAssets)"
+        )
+      } else if subaction == "reconcile" {
+        _ = try await pipeline.captureBaselineInventory()
+        let report = try await pipeline.generateReconciliationReport(writeReportFile: true)
+        StdoutWriter.writeLine(
+          "Reconciliation: baseline=\(report.counts.totalBaseline), verified=\(report.counts.verifiedCount), pending=\(report.counts.pendingCount + report.counts.discoveredCount), excluded=\(report.counts.excludedCount), conflicts=\(report.counts.conflictCount), retainedDeleted=\(report.counts.sourceDeletedRetainedCount)"
+        )
+        if let rp = report.reportFilePath {
+          StdoutWriter.writeLine("Report JSON: \(rp)")
+        }
+      }
+
+    default:
+      throw ParsedValuesError.invalidOption(
+        "photos subaction '\(subaction)' (expected: pilot, verify, status, backfill, reconcile, restore-verify)"
+      )
+    }
+  }
+
+  private static func runSourcesSubcommand(values: ParsedValues, runtime: RuntimeOptions)
+    async throws
+  {
+    let subaction = (values.argument(1) ?? "status").lowercased()
+    let multiConfig = try MultiRelayConfigStore().load()
+    let destPath = values.option("dest") ?? multiConfig.destinations.first?.rootPath
+    let inv = try SourcesInventoryStore()
+
+    if subaction == "status" {
+      for kind in [PipelineKind.voiceMemos, .appleNotes, .contactsSnapshot] {
+        let items = try inv.items(sourceKind: kind)
+        let verified = items.filter { $0.status == .verified }.count
+        let retained = items.filter { $0.status == .sourceDeletedRetained }.count
+        StdoutWriter.writeLine(
+          "\(kind.displayName): verified=\(verified), retainedDeleted=\(retained)")
+      }
+      return
+    }
+
+    guard subaction == "run" else {
+      throw ParsedValuesError.invalidOption(
+        "sources subaction '\(subaction)' (expected: run, status)")
+    }
+    guard let destPath, !destPath.isEmpty else {
+      throw ParsedValuesError.invalidOption("--dest is required for `sources run`")
+    }
+
+    let dest = AtomicFilesystemDestination(
+      id: "cli-sources",
+      name: destPath,
+      rootURL: URL(fileURLWithPath: destPath, isDirectory: true),
+      requireNetworkFilesystem: values.flag("requireNetworkMount")
+    )
+    let staging = StagingManager()
+
+    let vmSource = VoiceMemosSource(
+      recordingsDirectory: URL(
+        fileURLWithPath: multiConfig.additionalSources.voiceMemosSourcePath, isDirectory: true),
+      inventoryStore: inv,
+      stagingManager: staging,
+      destination: dest
+    )
+    let vmRes = try await vmSource.syncOnce()
+    StdoutWriter.writeLine(
+      "Voice Memos: scanned=\(vmRes.scanned), created=\(vmRes.revisionsCreated), skipped=\(vmRes.skippedIdentical)"
+    )
+
+    let notesSource = AppleNotesSource(
+      noteStoreDatabasePath: multiConfig.additionalSources.notesDatabasePath,
+      inventoryStore: inv,
+      stagingManager: staging,
+      destination: dest
+    )
+    let notesRes = try await notesSource.syncOnce()
+    StdoutWriter.writeLine(
+      "Apple Notes: scanned=\(notesRes.scanned), created=\(notesRes.revisionsCreated), skipped=\(notesRes.skippedIdentical)"
+    )
+
+    #if os(macOS)
+      let contactsProvider = LiveAppleContactsSnapshotProvider()
+    #else
+      let contactsProvider = InMemoryContactsSnapshotProvider(records: [])
+    #endif
+    let contactsSource = ContactsSnapshotSource(
+      provider: contactsProvider,
+      inventoryStore: inv,
+      stagingManager: staging,
+      destination: dest
+    )
+    let csRes = try await contactsSource.snapshotNow()
+    StdoutWriter.writeLine(
+      "Contacts Snapshot: contacts=\(csRes.contactCount), newRevision=\(csRes.createdNewRevision), rev=\(csRes.revisionName)"
+    )
   }
 
   private static func parseSinceDate(sinceOption: String?, daysOption: String?) throws -> Date {

@@ -1,14 +1,19 @@
+import AdditionalSourcesCore
 import Foundation
 import IMsgCore
 import IMsgRelayCore
+import PhotosRelayCore
+import RelayCore
 import SwiftUI
 
 #if os(macOS)
   import AppKit
+  import Photos
 #endif
 
 @MainActor
 final class RelayViewModel: ObservableObject {
+  // MARK: - Legacy Messages -> Gmail State
   @Published var config: RelayConfig
   @Published var clientSecretInput: String = ""
   @Published var hasStoredClientSecret: Bool = false
@@ -24,7 +29,8 @@ final class RelayViewModel: ObservableObject {
   @Published var activityLog: [RelayActivityEvent] = []
   @Published var recentChats: [Chat] = []
   @Published var contactSyncPreview: ContactSyncReport? = nil
-  @Published var backfillSinceDate: Date = Calendar.current.date(byAdding: .day, value: -14, to: Date()) ?? Date()
+  @Published var backfillSinceDate: Date =
+    Calendar.current.date(byAdding: .day, value: -14, to: Date()) ?? Date()
   @Published var backfillProgress: BackfillProgress? = nil
   @Published var launchAgentInstalled: Bool = false
   @Published var fullDiskAccessGranted: Bool = false
@@ -33,26 +39,64 @@ final class RelayViewModel: ObservableObject {
   @Published var isRunningSmokeTest: Bool = false
   @Published var smokeTestResult: String? = nil
 
+  // MARK: - Multi-Relay State (Photos, Destinations, Additional Sources)
+  @Published var multiConfig: MultiRelayConfig
+  @Published var migrationReport: LegacyMigrationReport? = nil
+  @Published var pipelineSnapshots: [PipelineHealthSnapshot] = []
+  @Published var unifiedEvents: [PipelineEvent] = []
+  @Published var photosAuthorization: PhotosAuthorizationState = .notDetermined
+  @Published var photosCounts: PhotosInventoryCounts? = nil
+  @Published var lastPilotReport: PilotRunReport? = nil
+  @Published var lastReconciliationReport: ReconciliationReport? = nil
+  @Published var lastRestoreReport: DualRestoreVerificationReport? = nil
+  @Published var offNASStatus: OffNASBackupStatus? = nil
+  @Published var isRunningPhotosTask: Bool = false
+  @Published var photosTaskMessage: String = ""
+  @Published var restoreSnapshotPathInput: String = ""
+  @Published var restoreIndependentCopyPathInput: String = ""
+  @Published var restoreSampleCount: Int = 5
+  @Published var destinationHealthResults: [String: String] = [:]
+  @Published var isRunningAdditionalSources: Bool = false
+  @Published var additionalSourcesResult: String? = nil
+
   private let configStore = RelayConfigStore()
+  private let multiConfigStore = MultiRelayConfigStore()
   private let oauth = GoogleOAuthClient()
   private let launchAgent = LaunchAgentManager()
   private let contactsDirectory = AppleContactsDirectory()
+  private let offNASMonitor = OffNASBackupMonitor()
+  private var supervisor: PipelineSupervisor?
   private var relayService: RelayService?
+  private var messagesPipeline: MessagesGmailPipeline?
+  private var photosPipeline: PhotosRelayPipeline?
+  private var photosObserver: PhotosLiveObserver?
   private var backfillTask: Task<Void, Never>?
   private var workspaceObservers: [NSObjectProtocol] = []
   private var sigtermSource: DispatchSourceSignal?
 
   init() {
+    self.migrationReport = try? multiConfigStore.migrateFromLegacyIfNeeded()
     self.config = (try? configStore.load()) ?? RelayConfig()
+    self.multiConfig = (try? multiConfigStore.load()) ?? MultiRelayConfig()
     self.launchAgentInstalled = launchAgent.isInstalled()
+
+    let sup = PipelineSupervisor { [weak self] event in
+      Task { @MainActor in
+        self?.appendUnifiedEvent(event)
+      }
+    }
+    self.supervisor = sup
+
     setupLifecycleObservers()
     Task {
       await refreshStatus()
       await loadRecentChats()
+      await setupSupervisedPipelines()
       if isSignedIn {
         await startRelayIfPossible()
         await checkAndResumeBackfillIfNeeded()
       }
+      await refreshPipelineSnapshots()
     }
   }
 
@@ -63,7 +107,7 @@ final class RelayViewModel: ObservableObject {
         forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
       ) { [weak self] _ in
         Task { @MainActor in
-          self?.handleWillSleep()
+          await self?.handleWillSleep()
         }
       }
       let wakeObs = wsCenter.addObserver(
@@ -82,13 +126,12 @@ final class RelayViewModel: ObservableObject {
       }
       workspaceObservers = [sleepObs, wakeObs, termObs]
 
-      // Also catch SIGTERM (e.g. during app updates / pkill / launchctl bootout)
       signal(SIGTERM, SIG_IGN)
       let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
       source.setEventHandler { [weak self] in
         Task { @MainActor in
           self?.markCleanShutdownSync()
-          await self?.stopRelay()
+          await self?.stopAllPipelines()
           NSApplication.shared.terminate(nil)
         }
       }
@@ -101,14 +144,24 @@ final class RelayViewModel: ObservableObject {
     if let rStore = try? RelayStore() {
       try? rStore.markActiveBackfillCleanlyInterrupted()
     }
+    if let pStore = try? PhotosInventoryStore(),
+      var cp = try? pStore.loadBackfillCheckpoint()
+    {
+      cp.cleanlyInterrupted = true
+      cp.updatedAt = Date()
+      try? pStore.saveBackfillCheckpoint(cp)
+    }
   }
 
-  private func handleWillSleep() {
+  private func handleWillSleep() async {
     markCleanShutdownSync()
     if let service = relayService {
-      Task { await service.flushAllBatches() }
+      await service.flushAllBatches()
     }
-    appendEvent(.info, "System going to sleep — flushed pending batches & saved checkpoint")
+    if let supervisor {
+      await supervisor.handleSystemSleep()
+    }
+    appendEvent(.info, "System going to sleep — flushed pending batches & saved checkpoints")
   }
 
   private func handleDidWake() async {
@@ -117,9 +170,13 @@ final class RelayViewModel: ObservableObject {
     } else if isSignedIn {
       await startRelayIfPossible()
     }
+    if let supervisor {
+      await supervisor.handleSystemWake()
+    }
     if !isBackfilling {
       await checkAndResumeBackfillIfNeeded()
     }
+    await refreshPipelineSnapshots()
   }
 
   private func checkAndResumeBackfillIfNeeded() async {
@@ -136,10 +193,37 @@ final class RelayViewModel: ObservableObject {
       runBackfill(sinceOverride: job.sinceDate)
     } else {
       try? rStore.clearActiveBackfillJob()
-      let msg = "Previous backfill crashed repeatedly — auto-resume paused to prevent a crash loop. Click Run Backfill to retry manually."
+      let msg =
+        "Previous backfill crashed repeatedly — auto-resume paused to prevent a crash loop. Click Run Backfill to retry manually."
       lastError = msg
       appendEvent(.warning, msg)
     }
+  }
+
+  private func setupSupervisedPipelines() async {
+    guard let supervisor else { return }
+    if let pipe = await rebuildPhotosPipelineIfConfigured() {
+      await supervisor.register(pipe)
+      if multiConfig.photos.enabled && multiConfig.photos.liveWatchEnabled {
+        startPhotosObserverIfAuthorized(pipeline: pipe)
+      }
+    }
+  }
+
+  private func startPhotosObserverIfAuthorized(pipeline: PhotosRelayPipeline) {
+    #if os(macOS)
+      guard photosAuthorization.canReadAssets else { return }
+      photosObserver?.stopObserving()
+      let obs = PhotosLiveObserver { [weak self] changedIDs in
+        Task { @MainActor in
+          guard let self, !self.isRunningPhotosTask else { return }
+          _ = try? await pipeline.processLiveChanges(localIdentifiers: changedIDs)
+          await self.refreshPhotosMetricsOnly()
+        }
+      }
+      obs.startObserving()
+      photosObserver = obs
+    #endif
   }
 
   func saveConfig() {
@@ -149,7 +233,21 @@ final class RelayViewModel: ObservableObject {
         let updated = config
         Task { await relayService.updateConfig(updated) }
       }
-      appendEvent(.info, "Settings saved")
+      appendEvent(.info, "Messages relay settings saved")
+    } catch {
+      lastError = error.localizedDescription
+    }
+  }
+
+  func saveMultiConfig() {
+    do {
+      try multiConfigStore.save(multiConfig)
+      appendEvent(.info, "Mac Relay configuration saved")
+      Task {
+        _ = await rebuildPhotosPipelineIfConfigured()
+        await refreshPhotosMetricsOnly()
+        await refreshPipelineSnapshots()
+      }
     } catch {
       lastError = error.localizedDescription
     }
@@ -162,7 +260,10 @@ final class RelayViewModel: ObservableObject {
         try await oauth.saveClientSecret(secret)
         hasStoredClientSecret = await oauth.hasClientSecret()
         clientSecretInput = ""
-        appendEvent(.info, hasStoredClientSecret ? "Client secret saved to Keychain" : "Client secret cleared")
+        appendEvent(
+          .info,
+          hasStoredClientSecret ? "Client secret saved to Keychain" : "Client secret cleared"
+        )
       } catch {
         lastError = error.localizedDescription
       }
@@ -254,15 +355,25 @@ final class RelayViewModel: ObservableObject {
         }
       )
       self.relayService = service
+      let msgPipe = MessagesGmailPipeline(
+        relayService: service,
+        statsProvider: { try? RelayStore().statsSnapshot() },
+        serviceFactory: { service }
+      )
+      self.messagesPipeline = msgPipe
+      if let supervisor {
+        await supervisor.register(msgPipe)
+      }
       await service.start()
       isRelayRunning = true
       isPaused = false
       statusMessage = config.dryRun ? "Running (Dry-Run)" : "Active"
       lastError = nil
+      await refreshPipelineSnapshots()
     } catch {
       lastError = error.localizedDescription
       statusMessage = "Error (check Full Disk Access)"
-      appendEvent(.error, "Could not start relay: \(error.localizedDescription)")
+      appendEvent(.error, "Could not start Messages relay: \(error.localizedDescription)")
     }
   }
 
@@ -276,6 +387,14 @@ final class RelayViewModel: ObservableObject {
     statusMessage = "Stopped"
   }
 
+  func stopAllPipelines() async {
+    photosObserver?.stopObserving()
+    await stopRelay()
+    if let supervisor {
+      await supervisor.stopAll()
+    }
+  }
+
   func togglePause() {
     guard let service = relayService else {
       Task { await startRelayIfPossible() }
@@ -284,7 +403,10 @@ final class RelayViewModel: ObservableObject {
     let nextPaused = !isPaused
     isPaused = nextPaused
     statusMessage = nextPaused ? "Paused" : (config.dryRun ? "Running (Dry-Run)" : "Active")
-    Task { await service.setPaused(nextPaused) }
+    Task {
+      await service.setPaused(nextPaused)
+      await refreshPipelineSnapshots()
+    }
   }
 
   func runContactsSync(dryRun: Bool) {
@@ -353,6 +475,371 @@ final class RelayViewModel: ObservableObject {
     appendEvent(.info, "Backfill cancelled by user")
   }
 
+  // MARK: - Photos & Multi-Destination Actions
+
+  func rebuildPhotosPipelineIfConfigured() async -> PhotosRelayPipeline? {
+    guard let primaryCfg = selectedPrimaryDestinationConfig() else {
+      photosPipeline = nil
+      return nil
+    }
+    do {
+      let primary = try makeDestination(from: primaryCfg)
+      let secondaries: [any ArchiveDestination] = multiConfig.photos.secondaryDestinationIDs
+        .compactMap { sid in multiConfig.destinations.first { $0.id == sid && $0.enabled } }
+        .compactMap { try? makeDestination(from: $0) }
+      let inv = try PhotosInventoryStore()
+      let journal = try PublicationJournal()
+      let staging = StagingManager(
+        minFreeBytes: Int64(multiConfig.photos.stagingMinFreeGB * 1_073_741_824),
+        maxUsageBytes: Int64(multiConfig.photos.stagingMaxUsageGB * 1_073_741_824)
+      )
+      #if os(macOS)
+        let enricher = LivePhotosSQLiteEnricher(
+          databasePath: multiConfig.photos.resolvedPhotosDatabasePath)
+        let library = LivePhotosLibraryProvider(metadataEnricher: enricher)
+      #else
+        let library = MockPhotosLibraryProvider()
+      #endif
+      let pipe = PhotosRelayPipeline(
+        library: library,
+        inventoryStore: inv,
+        journal: journal,
+        stagingManager: staging,
+        primaryDestination: primary,
+        secondaryDestinations: secondaries,
+        config: multiConfig.photos,
+        offNASMarkerRootURL: primaryCfg.rootPath.isEmpty
+          ? nil : URL(fileURLWithPath: primaryCfg.rootPath, isDirectory: true),
+        onEvent: { [weak self] event in
+          Task { @MainActor in
+            self?.appendUnifiedEvent(event)
+          }
+        }
+      )
+      photosPipeline = pipe
+      return pipe
+    } catch {
+      appendUnifiedEvent(
+        PipelineEvent(
+          pipelineID: "photos_archive", level: .error,
+          summary: "Photos pipeline setup error: \(error.localizedDescription)"))
+      return nil
+    }
+  }
+
+  func runPhotosPilot() {
+    guard !isRunningPhotosTask else { return }
+    let album = multiConfig.photos.pilotAlbumName.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !album.isEmpty else {
+      lastError = "Set a Pilot Album Name first in Photos -> Archive."
+      return
+    }
+    isRunningPhotosTask = true
+    photosTaskMessage = "Running Pilot on album '\(album)'…"
+    lastError = nil
+
+    Task {
+      defer { isRunningPhotosTask = false }
+      guard let pipe = await rebuildPhotosPipelineIfConfigured() else {
+        lastError = "Configure and select a Primary Destination first."
+        return
+      }
+      do {
+        let report = try await pipe.runPilot(albumName: album)
+        lastPilotReport = report
+        photosTaskMessage =
+          "Pilot done: scanned=\(report.scannedAssets), created=\(report.revisionsCreated), skipped=\(report.skippedIdentical), pending=\(report.pendingAssets), conflicts=\(report.conflictAssets)"
+        lastReconciliationReport = try await pipe.generateReconciliationReport(
+          writeReportFile: false)
+        await refreshPhotosMetricsOnly()
+        await refreshPipelineSnapshots()
+      } catch {
+        lastError = error.localizedDescription
+        photosTaskMessage = "Pilot failed: \(error.localizedDescription)"
+      }
+    }
+  }
+
+  func runPhotosBackfill() {
+    guard !isRunningPhotosTask else { return }
+    isRunningPhotosTask = true
+    photosTaskMessage = "Capturing baseline inventory & running bounded backfill…"
+    lastError = nil
+
+    Task {
+      defer { isRunningPhotosTask = false }
+      guard let pipe = await rebuildPhotosPipelineIfConfigured() else {
+        lastError = "Configure and select a Primary Destination first."
+        return
+      }
+      do {
+        _ = try await pipe.captureBaselineInventory()
+        let report = try await pipe.runBoundedBackfill(batchSize: multiConfig.photos.batchSize)
+        lastPilotReport = report
+        lastReconciliationReport = try await pipe.generateReconciliationReport(
+          writeReportFile: true)
+        photosTaskMessage =
+          "Backfill finished: created=\(report.revisionsCreated), skipped=\(report.skippedIdentical), pending=\(report.pendingAssets)"
+        await refreshPhotosMetricsOnly()
+        await refreshPipelineSnapshots()
+      } catch {
+        lastError = error.localizedDescription
+        photosTaskMessage = "Backfill failed: \(error.localizedDescription)"
+      }
+    }
+  }
+
+  func runPhotosReconcile() {
+    guard !isRunningPhotosTask else { return }
+    isRunningPhotosTask = true
+    photosTaskMessage = "Reconciling Photos inventory & off-NAS status…"
+    lastError = nil
+
+    Task {
+      defer { isRunningPhotosTask = false }
+      guard let pipe = await rebuildPhotosPipelineIfConfigured() else {
+        lastError = "Configure and select a Primary Destination first."
+        return
+      }
+      do {
+        _ = try await pipe.captureBaselineInventory()
+        let report = try await pipe.generateReconciliationReport(writeReportFile: true)
+        lastReconciliationReport = report
+        offNASStatus = report.lastOffNASBackup
+        photosTaskMessage =
+          "Reconciled \(report.counts.totalBaseline) assets (\(report.counts.verifiedCount) verified, \(report.counts.pendingCount + report.counts.discoveredCount) pending, \(report.counts.excludedCount) excluded)"
+        await refreshPhotosMetricsOnly()
+        await refreshPipelineSnapshots()
+      } catch {
+        lastError = error.localizedDescription
+        photosTaskMessage = "Reconciliation failed: \(error.localizedDescription)"
+      }
+    }
+  }
+
+  func runRestoreVerification() {
+    let snapPath = restoreSnapshotPathInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    let copyPath = restoreIndependentCopyPathInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !snapPath.isEmpty || !copyPath.isEmpty else {
+      lastError = "Enter a Snapshot path and/or Independent Copy path to verify restore."
+      return
+    }
+    isRunningPhotosTask = true
+    photosTaskMessage = "Verifying restore samples…"
+    lastError = nil
+
+    Task {
+      defer { isRunningPhotosTask = false }
+      do {
+        let verifier = RestoreVerifier()
+        var snapReport: RestoreVerificationReport?
+        var copyReport: RestoreVerificationReport?
+        if !snapPath.isEmpty {
+          snapReport = try await verifier.verifyFilesystemSample(
+            from: URL(fileURLWithPath: snapPath, isDirectory: true),
+            label: "Snapshot",
+            sampleCount: restoreSampleCount
+          )
+        }
+        if !copyPath.isEmpty {
+          copyReport = try await verifier.verifyFilesystemSample(
+            from: URL(fileURLWithPath: copyPath, isDirectory: true),
+            label: "Independent Copy",
+            sampleCount: restoreSampleCount
+          )
+        }
+        let dual = DualRestoreVerificationReport(
+          snapshotReport: snapReport, independentCopyReport: copyReport)
+        lastRestoreReport = dual
+        photosTaskMessage =
+          dual.allPassed
+          ? "Restore verification PASSED across sampled files."
+          : "Restore verification reported failures — inspect Details."
+      } catch {
+        lastError = error.localizedDescription
+        photosTaskMessage = "Restore verify error: \(error.localizedDescription)"
+      }
+    }
+  }
+
+  func testDestinationHealth(_ destConfig: DestinationConfig) {
+    Task {
+      do {
+        let dest = try makeDestination(from: destConfig)
+        let health = try await dest.checkHealth()
+        destinationHealthResults[destConfig.id] = "OK: \(health.detail)"
+      } catch {
+        destinationHealthResults[destConfig.id] = "ERROR: \(error.localizedDescription)"
+      }
+    }
+  }
+
+  func detectVolumeUUID(forPath path: String) -> String? {
+    AtomicFilesystemDestination.defaultVolumeUUID(for: URL(fileURLWithPath: path))
+  }
+
+  func saveS3Credentials(account: String, accessKeyID: String, secretKey: String) {
+    do {
+      let creds = S3Credentials(accessKeyID: accessKeyID, secretAccessKey: secretKey)
+      let data = try JSONEncoder().encode(creds)
+      try DestinationSecretStore().saveSecret(data, account: account)
+      appendUnifiedEvent(
+        PipelineEvent(
+          pipelineID: "destinations", level: .info,
+          summary: "Saved S3 credentials to Keychain for '\(account)'"))
+    } catch {
+      lastError = error.localizedDescription
+    }
+  }
+
+  func saveResticPassword(account: String, password: String) {
+    do {
+      try DestinationSecretStore().saveSecret(Data(password.utf8), account: account)
+      appendUnifiedEvent(
+        PipelineEvent(
+          pipelineID: "destinations", level: .info,
+          summary: "Saved Restic passphrase to Keychain for '\(account)'"))
+    } catch {
+      lastError = error.localizedDescription
+    }
+  }
+
+  func runAdditionalSourcesNow() {
+    guard !isRunningAdditionalSources else { return }
+    isRunningAdditionalSources = true
+    additionalSourcesResult = nil
+    lastError = nil
+
+    Task {
+      defer { isRunningAdditionalSources = false }
+      do {
+        let inv = try SourcesInventoryStore()
+        let staging = StagingManager()
+        var parts: [String] = []
+
+        if multiConfig.additionalSources.voiceMemosEnabled,
+          let destCfg = destinationConfig(id: multiConfig.additionalSources.voiceMemosDestinationID)
+        {
+          let dest = try makeDestination(from: destCfg)
+          let vm = VoiceMemosSource(
+            recordingsDirectory: URL(
+              fileURLWithPath: multiConfig.additionalSources.voiceMemosSourcePath, isDirectory: true
+            ),
+            inventoryStore: inv,
+            stagingManager: staging,
+            destination: dest
+          )
+          let r = try await vm.syncOnce()
+          parts.append("VoiceMemos: +\(r.revisionsCreated)/\(r.scanned)")
+        }
+
+        if multiConfig.additionalSources.notesEnabled,
+          let destCfg = destinationConfig(id: multiConfig.additionalSources.notesDestinationID)
+        {
+          let dest = try makeDestination(from: destCfg)
+          let notes = AppleNotesSource(
+            noteStoreDatabasePath: multiConfig.additionalSources.notesDatabasePath,
+            inventoryStore: inv,
+            stagingManager: staging,
+            destination: dest
+          )
+          let r = try await notes.syncOnce()
+          parts.append("Notes: +\(r.revisionsCreated)/\(r.scanned)")
+        }
+
+        if multiConfig.additionalSources.contactsSnapshotEnabled,
+          let destCfg = destinationConfig(
+            id: multiConfig.additionalSources.contactsSnapshotDestinationID)
+        {
+          let dest = try makeDestination(from: destCfg)
+          #if os(macOS)
+            let provider = LiveAppleContactsSnapshotProvider(defaultRegion: config.defaultRegion)
+          #else
+            let provider = InMemoryContactsSnapshotProvider(records: [])
+          #endif
+          let cs = ContactsSnapshotSource(
+            provider: provider,
+            inventoryStore: inv,
+            stagingManager: staging,
+            destination: dest
+          )
+          let r = try await cs.snapshotNow()
+          parts.append(
+            "Contacts: \(r.contactCount) (\(r.createdNewRevision ? "new rev" : "unchanged"))")
+        }
+
+        additionalSourcesResult =
+          parts.isEmpty
+          ? "No additional sources enabled/configured." : parts.joined(separator: " • ")
+      } catch {
+        lastError = error.localizedDescription
+        additionalSourcesResult = "Error: \(error.localizedDescription)"
+      }
+    }
+  }
+
+  private func selectedPrimaryDestinationConfig() -> DestinationConfig? {
+    if let pid = multiConfig.photos.primaryDestinationID,
+      let match = multiConfig.destinations.first(where: { $0.id == pid && $0.enabled })
+    {
+      return match
+    }
+    return multiConfig.destinations.first(where: { $0.enabled })
+  }
+
+  private func destinationConfig(id: String?) -> DestinationConfig? {
+    guard let id else { return nil }
+    return multiConfig.destinations.first { $0.id == id && $0.enabled }
+  }
+
+  private func makeDestination(from cfg: DestinationConfig) throws -> any ArchiveDestination {
+    switch cfg.kind {
+    case .smbNAS:
+      guard !cfg.rootPath.isEmpty else {
+        throw DestinationError.invalidConfiguration("Destination '\(cfg.name)' has empty path.")
+      }
+      return AtomicFilesystemDestination(
+        id: cfg.id,
+        name: cfg.name,
+        kind: .smbNAS,
+        rootURL: URL(fileURLWithPath: cfg.rootPath, isDirectory: true),
+        requireNetworkFilesystem: cfg.requireNetworkFilesystem,
+        expectedVolumeUUID: cfg.expectedVolumeUUID
+      )
+    case .localVolume:
+      guard !cfg.rootPath.isEmpty else {
+        throw DestinationError.invalidConfiguration("Destination '\(cfg.name)' has empty path.")
+      }
+      return LocalVolumeDestination(
+        id: cfg.id,
+        name: cfg.name,
+        rootURL: URL(fileURLWithPath: cfg.rootPath, isDirectory: true),
+        expectedVolumeUUID: cfg.expectedVolumeUUID ?? ""
+      )
+    case .s3Compatible:
+      return S3CompatibleDestination(
+        id: cfg.id,
+        name: cfg.name,
+        endpoint: cfg.s3Endpoint,
+        bucket: cfg.s3Bucket,
+        region: cfg.s3Region,
+        prefix: cfg.s3Prefix,
+        forcePathStyle: cfg.s3ForcePathStyle,
+        keychainAccount: cfg.keychainAccount
+      )
+    case .restic:
+      return ResticDestination(
+        id: cfg.id,
+        name: cfg.name,
+        repository: cfg.resticRepo,
+        binaryPath: cfg.resticBinaryPath,
+        keychainAccount: cfg.keychainAccount
+      )
+    }
+  }
+
+  // MARK: - LaunchAgent, URLs, Permissions
+
   func setLaunchAtLogin(_ enabled: Bool) {
     do {
       if enabled {
@@ -372,8 +859,8 @@ final class RelayViewModel: ObservableObject {
   func openLogsFolder() {
     #if os(macOS)
       try? FileManager.default.createDirectory(
-        at: RelayPaths.logsDirectory, withIntermediateDirectories: true)
-      NSWorkspace.shared.open(RelayPaths.logsDirectory)
+        at: RelayCorePaths.logsDirectory, withIntermediateDirectories: true)
+      NSWorkspace.shared.open(RelayCorePaths.logsDirectory)
     #endif
   }
 
@@ -386,11 +873,20 @@ final class RelayViewModel: ObservableObject {
     #endif
   }
 
+  func openMultiConfigFile() {
+    #if os(macOS)
+      if !FileManager.default.fileExists(atPath: RelayCorePaths.configFile.path) {
+        saveMultiConfig()
+      }
+      NSWorkspace.shared.activateFileViewerSelecting([RelayCorePaths.configFile])
+    #endif
+  }
+
   func openStateFolder() {
     #if os(macOS)
       try? FileManager.default.createDirectory(
-        at: RelayPaths.appSupportDirectory, withIntermediateDirectories: true)
-      NSWorkspace.shared.open(RelayPaths.appSupportDirectory)
+        at: RelayCorePaths.appSupportDirectory, withIntermediateDirectories: true)
+      NSWorkspace.shared.open(RelayCorePaths.appSupportDirectory)
     #endif
   }
 
@@ -404,7 +900,8 @@ final class RelayViewModel: ObservableObject {
 
   var cloudAgentBootstrapPrompt: String {
     let label = config.rootLabel.isEmpty ? "iMessage" : config.rootLabel
-    return "My iMessage and SMS text messages are archived read-only in my Gmail under the `\(label)` label (plus `\(label)/Group` for group chats and `\(label)/SMS` for SMS). Whenever I ask about my texts, messages, or conversations with someone, search my Gmail using `label:\(label)` or `from:email OR to:email` (phone-only contacts use `<digits>@imessage.local`, and long threads roll over into `Part 2`, `Part 3`, etc. with a quoted recap). Never attempt to reply to `@imessage.local` addresses — they are read-only archives."
+    return
+      "My iMessage and SMS text messages are archived read-only in my Gmail under the `\(label)` label (plus `\(label)/Group` for group chats and `\(label)/SMS` for SMS). Whenever I ask about my texts, messages, or conversations with someone, search my Gmail using `label:\(label)` or `from:email OR to:email` (phone-only contacts use `<digits>@imessage.local`, and long threads roll over into `Part 2`, `Part 3`, etc. with a quoted recap). Never attempt to reply to `@imessage.local` addresses — they are read-only archives."
   }
 
   func copyCloudAgentPrompt() {
@@ -425,7 +922,33 @@ final class RelayViewModel: ObservableObject {
           indexedContactHandles = contactsDirectory.indexedHandleCount
           appendEvent(.info, "Apple Contacts authorized (\(indexedContactHandles) handles indexed)")
         } else {
-          lastError = "Apple Contacts access denied. Enable iMsg Relay in System Settings -> Privacy & Security -> Contacts."
+          lastError =
+            "Apple Contacts access denied. Enable Mac Relay in System Settings -> Privacy & Security -> Contacts."
+        }
+      #endif
+    }
+  }
+
+  func requestPhotosPermission() {
+    Task {
+      #if os(macOS)
+        let enricher = LivePhotosSQLiteEnricher(
+          databasePath: multiConfig.photos.resolvedPhotosDatabasePath)
+        let lib = LivePhotosLibraryProvider(metadataEnricher: enricher)
+        let state = await lib.requestAuthorizationIfNeeded()
+        photosAuthorization = state
+        if state.canReadAssets {
+          appendUnifiedEvent(
+            PipelineEvent(
+              pipelineID: "photos_archive", level: .info,
+              summary: "Apple Photos access authorized (\(state.rawValue))"))
+          if let pipe = await rebuildPhotosPipelineIfConfigured() {
+            await supervisor?.register(pipe)
+            startPhotosObserverIfAuthorized(pipeline: pipe)
+          }
+        } else {
+          lastError =
+            "Apple Photos access denied. Enable Mac Relay in System Settings -> Privacy & Security -> Photos."
         }
       #endif
     }
@@ -442,7 +965,14 @@ final class RelayViewModel: ObservableObject {
       contactsDirectory.reload()
       indexedContactHandles = contactsDirectory.indexedHandleCount
     }
+    #if os(macOS)
+      let enricher = LivePhotosSQLiteEnricher(
+        databasePath: multiConfig.photos.resolvedPhotosDatabasePath)
+      photosAuthorization = await LivePhotosLibraryProvider(metadataEnricher: enricher)
+        .authorizationStatus()
+    #endif
     await refreshStatsOnly()
+    await refreshPhotosMetricsOnly()
   }
 
   func openFullDiskAccessSettings() {
@@ -459,6 +989,16 @@ final class RelayViewModel: ObservableObject {
     #if os(macOS)
       if let url = URL(
         string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Contacts")
+      {
+        NSWorkspace.shared.open(url)
+      }
+    #endif
+  }
+
+  func openPhotosSettings() {
+    #if os(macOS)
+      if let url = URL(
+        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Photos")
       {
         NSWorkspace.shared.open(url)
       }
@@ -492,7 +1032,8 @@ final class RelayViewModel: ObservableObject {
         let subject = "iMessage Relay Smoke Test (\(runID))"
         let now = EmailBuilder.rfc2822Date(Date())
 
-        let mime1 = Data("""
+        let mime1 = Data(
+          """
           From: "iMsg Relay Test" <test@imessage.local>\r
           To: \(email)\r
           Subject: \(subject)\r
@@ -506,7 +1047,8 @@ final class RelayViewModel: ObservableObject {
         let res1 = try await gmail.importMessage(
           rawMime: mime1, labelIDs: [labelID], threadID: nil, clientID: cid)
 
-        let mime2 = Data("""
+        let mime2 = Data(
+          """
           From: \(email)\r
           To: "iMsg Relay Test" <test@imessage.local>\r
           Subject: \(subject)\r
@@ -537,7 +1079,6 @@ final class RelayViewModel: ObservableObject {
     }
   }
 
-  /// Extracts a Google Cloud Console activation URL if present in a 403 SERVICE_DISABLED error.
   func extractActivationURL(from errorText: String) -> URL? {
     let pattern = #"https://console\.(?:developers|cloud)\.google\.com/[^\s"\\]+"#
     guard let regex = try? NSRegularExpression(pattern: pattern),
@@ -552,6 +1093,24 @@ final class RelayViewModel: ObservableObject {
     if let rStore = try? RelayStore(), let snap = try? rStore.statsSnapshot() {
       stats = snap
     }
+  }
+
+  func refreshPhotosMetricsOnly() async {
+    if let inv = try? PhotosInventoryStore(), let counts = try? inv.countsSummary() {
+      photosCounts = counts
+    }
+    if let primary = selectedPrimaryDestinationConfig(), !primary.rootPath.isEmpty {
+      offNASStatus = offNASMonitor.evaluate(
+        archiveRootURL: URL(fileURLWithPath: primary.rootPath, isDirectory: true),
+        markerRelativePath: primary.offNASStatusRelativePath,
+        maxStaleHours: multiConfig.photos.offNASMaxStaleHours
+      )
+    }
+  }
+
+  func refreshPipelineSnapshots() async {
+    guard let supervisor else { return }
+    pipelineSnapshots = await supervisor.healthSnapshots()
   }
 
   func loadRecentChats() async {
@@ -590,6 +1149,22 @@ final class RelayViewModel: ObservableObject {
     activityLog.insert(RelayActivityEvent(level: level, summary: summary), at: 0)
     if activityLog.count > 200 {
       activityLog.removeLast(activityLog.count - 200)
+    }
+    let mapped: PipelineEvent.Level
+    switch level {
+    case .info: mapped = .info
+    case .relayed: mapped = .relayed
+    case .skipped: mapped = .skipped
+    case .warning: mapped = .warning
+    case .error: mapped = .error
+    }
+    appendUnifiedEvent(PipelineEvent(pipelineID: "messages_gmail", level: mapped, summary: summary))
+  }
+
+  private func appendUnifiedEvent(_ event: PipelineEvent) {
+    unifiedEvents.insert(event, at: 0)
+    if unifiedEvents.count > 300 {
+      unifiedEvents.removeLast(unifiedEvents.count - 300)
     }
   }
 }

@@ -4,9 +4,9 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-APP_NAME="iMsg Relay"
-VERSION="${VERSION:-1.0.7}"
-BUNDLE_ID="${BUNDLE_ID:-com.imsg-relay.app}"
+APP_NAME="${APP_NAME:-Mac Relay}"
+VERSION="${VERSION:-2.0.0}"
+BUNDLE_ID="${BUNDLE_ID:-com.mac-relay.app}"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/${APP_NAME}.app"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
@@ -66,7 +66,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
   <key>LSUIElement</key>
   <true/>
   <key>NSContactsUsageDescription</key>
-  <string>iMsg Relay reads your Apple Contacts to resolve names/emails on relayed messages and perform light 1-way enrichment to Google Contacts.</string>
+  <string>Mac Relay reads your Apple Contacts to resolve names/emails on relayed messages, perform light 1-way enrichment to Google Contacts, and create optional contact backups.</string>
+  <key>NSPhotoLibraryUsageDescription</key>
+  <string>Mac Relay reads your Apple Photos library to archive bit-exact originals, edits, and metadata sidecars to your configured destinations.</string>
 </dict>
 </plist>
 EOF

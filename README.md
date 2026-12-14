@@ -1,12 +1,17 @@
-# iMsg Relay
+# Mac Relay (formerly iMsg Relay)
 
-**Give any AI agent with Gmail access unified read access to your iMessage and SMS history — locally, privately, and in a single API.**
+**Give any AI agent unified read access to your iMessage/SMS history via Gmail, and archive your Apple Photos, Voice Memos, Notes, and Contacts to immutable, Apple-independent storage on NAS, local drives, S3/B2, or Restic.**
 
-`iMsg Relay` is a native Apple Silicon macOS menu-bar app and CLI (built as a clean fork of [`openclaw/imsg`](https://github.com/openclaw/imsg)) that watches your local macOS Messages database (`~/Library/Messages/chat.db`) in read-only mode, resolves names and emails from Apple Contacts, and archives conversations into your Gmail mailbox as natural back-and-forth email threads under a fixed label (default: `iMessage`).
+`Mac Relay` (`com.mac-relay.app`, v2.0+) expands `iMsg Relay` (fork of [`openclaw/imsg`](https://github.com/openclaw/imsg)) into a fault-isolated multi-source / multi-destination local macOS archive & relay hub:
 
-- **Zero third-party servers:** Runs 100% locally on your Mac. Talks directly from your Mac to Google's official Gmail API and People API using your own OAuth client.
-- **Zero extra MCP servers or custom bridges needed for AI agents:** Any assistant that already has Gmail access (Claude, ChatGPT, Gemini, OpenClaw, Antigravity, Codex, Zapier, custom agents) can immediately search your emails **and** your text messages in one query.
-- **Read-only on Messages:** Never sends iMessages or outbound SMTP emails. Uses Gmail's `users.messages.insert` API directly.
+1. **Messages → Gmail:** Watches `~/Library/Messages/chat.db` read-only, resolves contacts, batches same-sender bursts, rolls over long threads cleanly under Gmail's 100-message cap, and inserts read-only email threads under a fixed label (default: `iMessage`) so any AI assistant with Gmail access searches emails and texts in a single API call.
+2. **Apple Photos → SMB/NAS & Backups:** Exports bit-exact originals (HEIC, Video, Live Photo `.heic`+`.mov`, RAW+JPEG), rendered edits + `.aae` adjustments, backdated creation dates, GPS coordinates, captions, titles, and keywords (via read-only `Photos.sqlite` enrichment) into human-browsable `YYYY/MM/YYYY-MM-DD_<assetID>/rev-NNNN_<hash>/` folders with Adobe/IPTC `.xmp` sidecars and canonical SHA-256 `manifest.json` files.
+3. **Independent Secondary Destinations:** Fan out independently to UUID-verified local/external APFS volumes, S3 / Backblaze B2 / Cloudflare R2 (native AWS SigV4 with Keychain secrets), or Restic repositories (env-injected passphrase).
+4. **Additional Apple Sources:** Read-only immutable archival for **Voice Memos**, **Apple Notes** (Markdown + metadata), and **Apple Contacts** (`.vcf` + `.json`).
+
+- **Fault Isolation:** Each pipeline runs in its own supervised actor + dedicated SQLite state DB. A disconnected SMB mount, full staging volume, or Photos TCC denial never interrupts `Messages → Gmail`.
+- **Non-Destructive Guarantee:** Source deletions never delete archived revisions (`source_deleted_retained`), destination conflicts never overwrite (`conflict`), and cloud-only missing originals stay `pending` (never falsely reported as backed up).
+- **100% Backwards-Compatible CLI & Live Upgrade:** Existing `imsg relay ...` commands, `~/.config/imsg-relay/config.json`, `~/Library/Application Support/imsg-relay/state.sqlite`, and Keychain `com.imsg-relay.google-oauth` credentials carry over seamlessly on first launch.
 
 ---
 
@@ -14,69 +19,65 @@
 
 ```mermaid
 flowchart LR
-    ChatDB["macOS Messages\nchat.db (Read-Only)"] --> IMsgCore["IMsgCore\n(kqueue + poll)"]
-    Contacts["Apple Contacts\nCNContactStore"] --> Core["IMsgRelayCore\nFilter • Batch • MIME • Rollover"]
-    IMsgCore --> Core
-    Core --> State["Local SQLite\nDedup • Thread Map • Resume"]
-    Core --> Gmail["Gmail API\nusers.messages.insert"]
-    Core --> People["Google People API\nOptional 1-Way Enrichment"]
-    GUI["iMsg Relay.app\nSwiftUI Menu Bar + Settings"] <--> Core
+    subgraph Sources["Read-Only Local Sources"]
+        ChatDB["Messages\nchat.db"]
+        PhotosLib["Apple Photos\nPhotoKit + Photos.sqlite (RO)"]
+        NotesVM["Voice Memos • Notes • Contacts"]
+    end
+
+    Supervisor["PipelineSupervisor (Fault-Isolated Actors)\nStaging Quota Guard • SQLite WAL PublicationJournal"]
+    ChatDB --> Supervisor
+    PhotosLib --> Supervisor
+    NotesVM --> Supervisor
+
+    Supervisor --> Gmail["Gmail API + People API\nNatural Threading & Enrichment"]
+    Supervisor --> SMB["Primary SMB / NAS Archive\nAtomic Rename • XMP • manifest.json"]
+    Supervisor --> Secondary["Independent Copy\nAPFS UUID • S3/B2 SigV4 • Restic"]
+    NASMarker[".mac-relay-backup-status.json\nOff-NAS Replication Monitor"] -.-> Supervisor
 ```
-
----
-
-## Key Features
-
-- **Natural Back-and-Forth Gmail Threading:**
-  - Incoming texts from contacts with an email in Apple Contacts use their real email (`From: "Jane Doe" <jane@example.com>`), so Gmail natively links their Contact card and `from:jane@example.com` returns both emails and texts.
-  - Phone-only contacts use `"Jane Doe (+15550100200)" <15550100200@imessage.local>`.
-  - Outgoing texts (and any handle matching your configured **My Identity** or your Apple Contact card) use `From: "Your Name" <you@domain.com>`.
-  - **Same-sender burst batching:** Combines consecutive texts from the same sender within a configurable window (default `60s`) and flushes immediately when the other person replies.
-  - **Smart 90-message thread rollover:** Gmail caps threads at 100 messages. At 90 emails (configurable), `iMsg Relay` starts `Subject (Part 2)` with a quoted recap of the previous thread's recent messages so AI agents keep continuity.
-- **AI-Agent Metadata Built In:**
-  - Every email includes structured headers (`X-IMsg-Chat-ID`, `X-IMsg-Service`, `X-IMsg-GUID`, `X-IMsg-Part`, `X-IMsg-Participants`) and a compact plain-text/HTML footer listing channel, sender handle, and all group chat participants.
-- **Smart Filtering & Privacy Controls:**
-  - Built-in **2FA / OTP & short-code auto-exclusion** so verification codes never reach Gmail or AI agents.
-  - **Denylist or Allowlist** mode for specific senders, phone numbers, or group chats.
-  - **Keyword and `/regex/`** exclusion rules.
-  - Separate toggles for **images** (with automatic **HEIC → JPEG** conversion for Gmail inline previews), **other attachments**, max attachment size cap (default `15 MB`), **tapbacks**, and **edits/unsends**.
-  - Configurable **Skip Inbox** (default: archive immediately under `iMessage`) and **Mark as Read**.
-- **Optional Light 1-Way Contact Enrichment (Google People API):**
-  - Scoped strictly to handles seen in your iMessage chats.
-  - Matches existing Google Contacts by phone **or** email and appends missing values without overwriting or duplicating.
-  - Supports **Update existing Google Contacts only (never create new)** to avoid cluttering your phone's address book, plus an optional `<phone>@imessage.local` alias for phone-only contacts.
-- **Set-and-Forget Reliability:**
-  - **Sleep / Wake catch-up** via macOS workspace notifications.
-  - **Crash-loop-safe resumable backfill:** Long backfills interrupted by sleep, reboot, or app updates resume automatically on launch, but halt with a warning if 2+ consecutive crashes occur without progress.
-  - **Native macOS Menu Bar + Settings GUI** (`iMsg Relay.app`) with an interactive **Setup Checklist**, **Live Smoke Test** button, and built-in **README & Guide**.
 
 ---
 
 ## Quick Start (macOS Apple Silicon, macOS 14+)
 
 ### 1. Download or Build & Install
-- **Download prebuilt `.dmg`:** Grab `iMsg-Relay-*-arm64.dmg` from [GitHub Releases](https://github.com/tvanroo/imsg-relay/releases/latest), open it, and drag **iMsg Relay.app** to **Applications**.
+- **Download prebuilt `.dmg`:** Grab `Mac-Relay-*-arm64.dmg` from [GitHub Releases](https://github.com/tvanroo/imsg-relay/releases/latest), open it, and drag **Mac Relay.app** to **Applications**.
 - **Or build from source** *(requires Xcode / Swift 6.1+)*:
 ```bash
 git clone https://github.com/tvanroo/imsg-relay.git
 cd imsg-relay
 ./scripts/build-app.sh
-cp -R "build/iMsg Relay.app" "/Applications/iMsg Relay.app"
-open "/Applications/iMsg Relay.app"
+cp -R "build/Mac Relay.app" "/Applications/Mac Relay.app"
+open "/Applications/Mac Relay.app"
 ```
-*(If you have an Apple Developer certificate in your keychain, `build-app.sh` signs with it automatically so macOS permissions persist across rebuilds. For distribution, run `./scripts/release-dmg.sh`.)*
+*(For distribution, `VERSION=2.0.0 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh` builds a Developer ID–signed, Apple-notarized, stapled `.dmg`.)*
 
-### 2. Configure Google Cloud OAuth (~2 minutes)
+### 2. Configure Google Cloud OAuth (~2 minutes, for Messages → Gmail)
 Follow [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md) to create a **Desktop app** OAuth Client ID with **Gmail API** and **Google People API** enabled:
-- **Google Workspace:** Set Audience to **Internal** (no verification review; refresh tokens never expire).
-- **Personal `@gmail.com`:** Set Audience to **External** and Publishing Status to **Production** (avoids 7-day Testing token expiration).
+- **Google Workspace:** Audience = **Internal** (refresh tokens persist indefinitely).
+- **Personal `@gmail.com`:** Audience = **External**, Publishing Status = **Production** (avoids 7-day Testing expiry).
 
-### 3. Complete the 4-Step In-App Setup Checklist
-Click the **iMsg Relay** icon in your macOS menu bar → **Open Settings… → Account**:
-1. **Full Disk Access:** Click **Open Settings** → add `/Applications/iMsg Relay.app` → toggle ON → quit & reopen.
-2. **Apple Contacts:** Click **Grant Access** so phone numbers resolve to names & emails.
-3. **Google Account:** Paste your OAuth Client ID + Client Secret → **Save Secret** (stored in macOS Keychain) → **Sign in with Google**.
-4. **Live Smoke Test:** Click **Run Smoke Test** to verify Gmail labels, 2-message threading, and People API end-to-end.
+### 3. Complete the One-Time Permissions Checklist (`com.mac-relay.app`)
+Click **Mac Relay** in your menu bar → **Open Mac Relay… → Overview**:
+1. **Full Disk Access:** Add `/Applications/Mac Relay.app` (required for `chat.db`, `Photos.sqlite`, `NoteStore.sqlite`).
+2. **Apple Contacts:** Grant access for contact resolution & snapshots.
+3. **Apple Photos:** Grant access for bit-exact Photos archival & live observer sync.
+
+*(Upgrading from `iMsg Relay.app`? Your existing Messages state DB, config, and OAuth Keychain tokens are preserved automatically — just enable the macOS permissions above for `Mac Relay.app`.)*
+
+---
+
+## Apple Photos 3-Pass Rollout & Off-NAS Verification
+
+`Mac Relay` is designed around a strict 3-pass validation flow before running a full-library backfill:
+
+1. **Pass 1 — Pilot (`imsg relay photos pilot` & `verify`):**
+   Export a small album containing HEIC, video, Live Photo (`.heic`+`.mov`), RAW+JPEG, an edited asset (+`.aae`), a backdated import, and a location/caption edit. Verify files and `.xmp` / `manifest.json` from a machine signed out of Apple; run twice to prove **0 duplicate revisions**.
+2. **Pass 2 — Failure Recovery:**
+   Atomic `.tmp.<intentID>` upload + `fsync` + read-back SHA-256 verification before atomic `rename` & `latest.json`; `statfs` network-mount guard blocking writes into unmounted `/Volumes/<share>` stubs; SQLite `PublicationJournal` recovery across pre- and post-publish crashes; staging disk floor guard (`ENOSPC`); cloud-only missing original classification (`pending: cloud_original_missing`); non-overwriting conflicts; and `source_deleted_retained` archive retention.
+3. **Pass 3 — Baseline Inventory, Bounded Backfill, Reconciliation & Dual Restore:**
+   Capture baseline inventory, backfill in bounded batches, and reconcile every asset exhaustively into `verified`, `pending`, `excluded`, `conflict`, or `source_deleted_retained` with `oldestPendingItem`, `missingComponents`, `lastVerifiedDeliveryAt`, and `lastOffNASBackup` reporting.
+   Run [`scripts/write-offnas-status.sh`](scripts/write-offnas-status.sh) from your NAS Restic/PBS/rclone job to report off-NAS replication health, and run `imsg relay photos restore-verify` against both a NAS snapshot and an independent copy.
 
 ---
 
@@ -95,36 +96,15 @@ AI agents with Gmail access can query relayed iMessages and SMS using standard G
 | Recent texts about a topic | `label:iMessage "car repair" newer_than:14d` |
 | Continuation parts of a long thread | `label:iMessage subject:"iMessage: Jane Doe"` |
 
-### Email Schema for Parsers & Agents
-- **Subject:** `iMessage: <Contact or Group Name>` (or `iMessage: <Name> (Part 2)` after rollover)
-- **Headers:** `X-IMsg-Chat-ID`, `X-IMsg-Service`, `X-IMsg-GUID`, `X-IMsg-Part`, `X-IMsg-Participants`
-- **Body Footer:**
-  ```text
-  --
-  Channel: iMessage
-  Sender: Jane Doe (+15550100200)
-  Participants: Me: Alex Rivera <alex@example.com> (+15550100100); Jane Doe (+15550100200, jane@example.com)
-  Chat ID: +15550100200
-  ```
-
 ---
 
 ## Agent Skill & Harness Integration
 
 This repository ships a portable Agent Skill at [`skills/imsg-relay/SKILL.md`](skills/imsg-relay/SKILL.md), Claude Code plugin manifests (`.claude-plugin/`), and a machine-readable overview at [`llms.txt`](llms.txt) compatible with **Claude Code**, **OpenAI Codex**, **Google Antigravity**, **Cursor**, **Gemini CLI**, and **OpenClaw**.
 
-- **Universal (`skills.sh` — Codex, Claude Code, Cursor, Antigravity, Gemini CLI):**
-  ```bash
-  npx skills add tvanroo/imsg-relay
-  ```
-- **Claude Code Marketplace:**
-  ```text
-  /plugin marketplace add tvanroo/imsg-relay
-  /plugin install imsg-relay@imsg-relay
-  ```
-- **Manual install:** Copy `skills/imsg-relay/` into your harness's skills directory (e.g. `~/.agents/skills/imsg-relay/`, `~/.codex/skills/imsg-relay/`, `~/.claude/skills/imsg-relay/`, or `~/.gemini/config/skills/imsg-relay/`).
-- **Cloud Assistants (ChatGPT / ChatGPT Dot, Claude.ai, Gemini web):** Cloud assistants don't read local `SKILL.md` files. Click **Copy Cloud AI Prompt** inside `iMsg Relay → Menu Bar → README & Guide…` (or paste into Custom Instructions / Memory):
-  > My iMessage and SMS text messages are archived read-only in my Gmail under the `iMessage` label (plus `iMessage/Group` for group chats and `iMessage/SMS` for SMS). Whenever I ask about my texts, messages, or conversations with someone, search my Gmail using `label:iMessage` or `from:email OR to:email` (phone-only contacts use `<digits>@imessage.local`, and long threads roll over into `Part 2`, `Part 3`, etc. with a quoted recap). Never attempt to reply to `@imessage.local` addresses — they are read-only archives.
+```bash
+npx skills add tvanroo/imsg-relay
+```
 
 Product page: [vanroojen.com/products/imsg-relay.html](https://www.vanroojen.com/products/imsg-relay.html)
 
@@ -132,9 +112,10 @@ Product page: [vanroojen.com/products/imsg-relay.html](https://www.vanroojen.com
 
 ## CLI Reference
 
-The bundled CLI lives at `/Applications/iMsg Relay.app/Contents/MacOS/imsg`:
+The bundled CLI lives at `/Applications/Mac Relay.app/Contents/MacOS/imsg`:
 
 ```bash
+# Messages -> Gmail (unchanged)
 imsg relay auth --client-id YOUR_CLIENT_ID.apps.googleusercontent.com
 imsg relay status
 imsg relay smoke-test
@@ -143,6 +124,18 @@ imsg relay backfill --days 30 [--dry-run]
 imsg relay contacts-sync [--dry-run]
 imsg relay install-agent
 imsg relay uninstall-agent
+
+# Apple Photos -> Archive (Pass 1-3)
+imsg relay photos pilot --album "Pilot" --dest /Volumes/PhotosArchive --require-network-mount
+imsg relay photos verify --dest /Volumes/PhotosArchive
+imsg relay photos status [--dest /Volumes/PhotosArchive]
+imsg relay photos backfill --batch-size 50 --dest /Volumes/PhotosArchive --require-network-mount
+imsg relay photos reconcile --dest /Volumes/PhotosArchive
+imsg relay photos restore-verify --snapshot /Volumes/PhotosArchive --independent-copy /Volumes/BackupDrive/Photos --sample 5
+
+# Additional Apple Sources (Voice Memos, Apple Notes, Contacts Snapshot)
+imsg relay sources run --dest /Volumes/AppleBackups
+imsg relay sources status
 ```
 
 All upstream `openclaw/imsg` commands (`chats`, `history`, `watch`, `rpc`, etc.) remain available; see [docs/UPSTREAM_IMSG.md](docs/UPSTREAM_IMSG.md).
@@ -153,11 +146,16 @@ All upstream `openclaw/imsg` commands (`chats`, `history`, `watch`, `rpc`, etc.)
 
 | Item | Location |
 |---|---|
-| Config JSON | `~/.config/imsg-relay/config.json` |
-| SQLite State / Dedup DB | `~/Library/Application Support/imsg-relay/state.sqlite` |
-| Logs | `~/Library/Logs/imsg-relay/` |
-| LaunchAgent | `~/Library/LaunchAgents/com.imsg-relay.agent.plist` |
-| OAuth Tokens & Client Secret | macOS Keychain (`com.imsg-relay.google-oauth`) |
+| Multi-Relay Config JSON | `~/.config/mac-relay/config.json` |
+| Legacy Messages Config JSON | `~/.config/imsg-relay/config.json` |
+| Messages Dedup / State DB | `~/Library/Application Support/imsg-relay/state.sqlite` |
+| Photos Inventory DB | `~/Library/Application Support/mac-relay/photos-state.sqlite` |
+| Two-Phase Publication Journal | `~/Library/Application Support/mac-relay/journal.sqlite` |
+| Staging Directory | `~/Library/Caches/mac-relay/staging/` |
+| Logs | `~/Library/Logs/mac-relay/` |
+| LaunchAgent | `~/Library/LaunchAgents/com.mac-relay.agent.plist` |
+| OAuth Keychain | macOS Keychain (`com.imsg-relay.google-oauth`) |
+| Destination Secrets Keychain | macOS Keychain (`com.mac-relay.destinations`) |
 
 ---
 

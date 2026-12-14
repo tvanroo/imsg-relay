@@ -4,10 +4,10 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-VERSION="${VERSION:-1.0.7}"
-APP_NAME="iMsg Relay"
+VERSION="${VERSION:-2.0.0}"
+APP_NAME="${APP_NAME:-Mac Relay}"
 APP_BUNDLE="$ROOT_DIR/build/${APP_NAME}.app"
-DMG_NAME="iMsg-Relay-${VERSION}-arm64.dmg"
+DMG_NAME="Mac-Relay-${VERSION}-arm64.dmg"
 DMG_PATH="$ROOT_DIR/dist/${DMG_NAME}"
 STAGE_DIR="$(mktemp -d)"
 

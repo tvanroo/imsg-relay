@@ -1,6 +1,6 @@
-# iMsg Relay — Operations & Maintenance Quick Reference
+# Mac Relay (iMsg Relay v2.0+) — Operations & Maintenance Quick Reference
 
-For full overview, Quick Start, and AI Agent Gmail Search Cookbook, see [README.md](README.md).
+For full overview, Quick Start, Pass 1–3 Photos rollout, and AI Agent Gmail Search Cookbook, see [README.md](README.md).
 For click-by-click Google Cloud OAuth setup, see [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
 For the portable AI Agent Skill, see [skills/imsg-relay/SKILL.md](skills/imsg-relay/SKILL.md).
 
@@ -8,33 +8,38 @@ For the portable AI Agent Skill, see [skills/imsg-relay/SKILL.md](skills/imsg-re
 
 | Item | Path / Identifier |
 |---|---|
-| Installed GUI App | `/Applications/iMsg Relay.app` |
-| Bundled CLI Binary | `/Applications/iMsg Relay.app/Contents/MacOS/imsg` |
-| Config File | `~/.config/imsg-relay/config.json` |
-| SQLite State / Dedup DB | `~/Library/Application Support/imsg-relay/state.sqlite` |
-| Logs Directory | `~/Library/Logs/imsg-relay/` |
-| LaunchAgent Plist | `~/Library/LaunchAgents/com.imsg-relay.agent.plist` |
-| OAuth Tokens & Secret | macOS Keychain service `com.imsg-relay.google-oauth` |
+| Installed GUI App | `/Applications/Mac Relay.app` (`com.mac-relay.app`) |
+| Bundled CLI Binary | `/Applications/Mac Relay.app/Contents/MacOS/imsg` |
+| Multi-Relay Config File | `~/.config/mac-relay/config.json` |
+| Messages Config File (preserved) | `~/.config/imsg-relay/config.json` |
+| Messages Dedup DB (preserved) | `~/Library/Application Support/imsg-relay/state.sqlite` |
+| Photos Inventory & Journal DBs | `~/Library/Application Support/mac-relay/photos-state.sqlite`, `journal.sqlite` |
+| Staging Workspace | `~/Library/Caches/mac-relay/staging/` |
+| Logs Directory | `~/Library/Logs/mac-relay/` |
+| LaunchAgent Plist | `~/Library/LaunchAgents/com.mac-relay.agent.plist` |
+| Keychain Services | `com.imsg-relay.google-oauth`, `com.mac-relay.destinations` |
 
 ## Common Maintenance Commands
 
 ```bash
-# Check status (auth, relayed count, tracked threads, LaunchAgent)
-"/Applications/iMsg Relay.app/Contents/MacOS/imsg" relay status
+# Check Messages -> Gmail status (auth, relayed count, tracked threads, LaunchAgent)
+"/Applications/Mac Relay.app/Contents/MacOS/imsg" relay status
 
-# Live end-to-end smoke test (Gmail labels + 2-message threading + People API)
-"/Applications/iMsg Relay.app/Contents/MacOS/imsg" relay smoke-test
+# Live Messages + People API smoke test
+"/Applications/Mac Relay.app/Contents/MacOS/imsg" relay smoke-test
 
-# Dry-run 1-way Contacts enrichment preview
-"/Applications/iMsg Relay.app/Contents/MacOS/imsg" relay contacts-sync --dry-run
+# Pass 1: Photos Pilot & idempotency verification
+"/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos pilot --album "Pilot" --dest "/Volumes/PhotosArchive" --require-network-mount
+"/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos verify --dest "/Volumes/PhotosArchive"
 
-# Build signed DMG release
-./scripts/release-dmg.sh
+# Pass 3: Photos baseline inventory, bounded backfill, reconciliation & restore verification
+"/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos backfill --batch-size 50 --dest "/Volumes/PhotosArchive" --require-network-mount
+"/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos reconcile --dest "/Volumes/PhotosArchive"
+"/Applications/Mac Relay.app/Contents/MacOS/imsg" relay photos restore-verify --snapshot "/Volumes/PhotosArchive" --independent-copy "/Volumes/BackupDrive/Photos" --sample 5
 
-# Pull upstream openclaw/imsg updates & rebuild
-git fetch upstream && git merge upstream/main
-./scripts/build-app.sh
-pkill -x IMsgRelayApp || true
-rm -rf "/Applications/iMsg Relay.app" && cp -R "build/iMsg Relay.app" "/Applications/iMsg Relay.app"
-open "/Applications/iMsg Relay.app"
+# Off-NAS backup marker (run on NAS after Restic/PBS/rclone job completes)
+./scripts/write-offnas-status.sh --archive-root /mnt/user/PhotosArchive --tool restic --snapshot-id snap001 --target "b2:bucket" --verified true
+
+# Build signed & Apple-notarized DMG release
+VERSION=2.0.0 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh
 ```

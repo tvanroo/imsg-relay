@@ -7,7 +7,10 @@ let package = Package(
   products: [
     .library(name: "IMsgCore", targets: ["IMsgCore"]),
     .library(name: "IMsgRPC", targets: ["IMsgRPC"]),
+    .library(name: "RelayCore", targets: ["RelayCore"]),
     .library(name: "IMsgRelayCore", targets: ["IMsgRelayCore"]),
+    .library(name: "PhotosRelayCore", targets: ["PhotosRelayCore"]),
+    .library(name: "AdditionalSourcesCore", targets: ["AdditionalSourcesCore"]),
     .executable(name: "imsg", targets: ["imsg"]),
     .executable(name: "IMsgRelayApp", targets: ["IMsgRelayApp"]),
   ],
@@ -44,9 +47,21 @@ let package = Package(
         ]
       ),
       .target(
+        name: "RelayCore",
+        dependencies: [
+          .product(name: "SQLite", package: "SQLite.swift"),
+          .product(
+            name: "SQLiteSwiftCSQLite", package: "CSQLite", condition: .when(platforms: [.linux])),
+        ],
+        linkerSettings: [
+          .linkedFramework("Security", .when(platforms: [.macOS]))
+        ]
+      ),
+      .target(
         name: "IMsgRelayCore",
         dependencies: [
           "IMsgCore",
+          "RelayCore",
           .product(name: "SQLite", package: "SQLite.swift"),
           .product(name: "PhoneNumberKit", package: "PhoneNumberKit"),
         ],
@@ -58,10 +73,41 @@ let package = Package(
           .linkedFramework("Network", .when(platforms: [.macOS])),
         ]
       ),
+      .target(
+        name: "PhotosRelayCore",
+        dependencies: [
+          "RelayCore",
+          .product(name: "SQLite", package: "SQLite.swift"),
+          .product(
+            name: "SQLiteSwiftCSQLite", package: "CSQLite", condition: .when(platforms: [.linux])),
+        ],
+        linkerSettings: [
+          .linkedFramework("Photos", .when(platforms: [.macOS])),
+          .linkedFramework("ImageIO", .when(platforms: [.macOS])),
+          .linkedFramework("UniformTypeIdentifiers", .when(platforms: [.macOS])),
+          .linkedFramework("CoreLocation", .when(platforms: [.macOS])),
+        ]
+      ),
+      .target(
+        name: "AdditionalSourcesCore",
+        dependencies: [
+          "RelayCore",
+          "IMsgRelayCore",
+          .product(name: "SQLite", package: "SQLite.swift"),
+          .product(
+            name: "SQLiteSwiftCSQLite", package: "CSQLite", condition: .when(platforms: [.linux])),
+        ],
+        linkerSettings: [
+          .linkedFramework("Contacts", .when(platforms: [.macOS]))
+        ]
+      ),
       .executableTarget(
         name: "IMsgRelayApp",
         dependencies: [
+          "RelayCore",
           "IMsgRelayCore",
+          "PhotosRelayCore",
+          "AdditionalSourcesCore",
           "IMsgCore",
         ]
       ),
@@ -70,7 +116,10 @@ let package = Package(
         dependencies: [
           "IMsgCore",
           "IMsgRPC",
+          "RelayCore",
           "IMsgRelayCore",
+          "PhotosRelayCore",
+          "AdditionalSourcesCore",
           .product(name: "Commander", package: "Commander"),
         ],
         exclude: [
@@ -108,7 +157,33 @@ let package = Package(
           name: "IMsgRelayCoreTests",
           dependencies: [
             "IMsgRelayCore",
+            "RelayCore",
             "IMsgCore",
+          ]
+        ),
+        .testTarget(
+          name: "RelayCoreTests",
+          dependencies: [
+            "RelayCore",
+            "IMsgRelayCore",
+            "PhotosRelayCore",
+          ]
+        ),
+        .testTarget(
+          name: "PhotosRelayCoreTests",
+          dependencies: [
+            "PhotosRelayCore",
+            "RelayCore",
+            "IMsgRelayCore",
+            "IMsgCore",
+          ]
+        ),
+        .testTarget(
+          name: "AdditionalSourcesCoreTests",
+          dependencies: [
+            "AdditionalSourcesCore",
+            "RelayCore",
+            "IMsgRelayCore",
           ]
         ),
         .testTarget(

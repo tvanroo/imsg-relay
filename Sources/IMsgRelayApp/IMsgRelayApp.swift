@@ -1,4 +1,5 @@
 import IMsgRelayCore
+import RelayCore
 import SwiftUI
 
 #if os(macOS)
@@ -17,18 +18,29 @@ struct IMsgRelayApp: App {
           Circle()
             .fill(statusColor)
             .frame(width: 8, height: 8)
-          Text("iMsg Relay — \(vm.statusMessage)")
+          Text("Mac Relay — \(vm.statusMessage)")
             .fontWeight(.semibold)
         }
         if let stats = vm.stats {
-          Text("\(stats.totalRelayedMessages) messages • \(stats.trackedThreads) threads")
+          Text("Messages: \(stats.totalRelayedMessages) relayed • \(stats.trackedThreads) threads")
             .font(.caption)
             .foregroundStyle(.secondary)
+        }
+        if let counts = vm.photosCounts {
+          Text(
+            "Photos: \(counts.verifiedCount) verified • \(counts.pendingCount + counts.discoveredCount) pending"
+          )
+          .font(.caption)
+          .foregroundStyle(.secondary)
         }
 
         Divider()
 
-        Button(vm.isRelayRunning ? (vm.isPaused ? "Resume Relay" : "Pause Relay") : "Start Relay") {
+        Button(
+          vm.isRelayRunning
+            ? (vm.isPaused ? "Resume Messages Relay" : "Pause Messages Relay")
+            : "Start Messages Relay"
+        ) {
           vm.togglePause()
         }
         .disabled(!vm.isSignedIn)
@@ -38,9 +50,16 @@ struct IMsgRelayApp: App {
         }
         .disabled(!vm.isSignedIn || vm.isSyncingContacts)
 
+        Button("Run Photos Pilot") {
+          vm.runPhotosPilot()
+        }
+        .disabled(
+          vm.isRunningPhotosTask || !vm.multiConfig.photos.enabled
+            || vm.multiConfig.photos.pilotAlbumName.isEmpty)
+
         Divider()
 
-        Button("Open Settings…") {
+        Button("Open Mac Relay…") {
           #if os(macOS)
             NSApp.activate(ignoringOtherApps: true)
           #endif
@@ -61,9 +80,9 @@ struct IMsgRelayApp: App {
 
         Divider()
 
-        Button("Quit iMsg Relay") {
+        Button("Quit Mac Relay") {
           Task {
-            await vm.stopRelay()
+            await vm.stopAllPipelines()
             #if os(macOS)
               NSApplication.shared.terminate(nil)
             #endif
@@ -76,27 +95,27 @@ struct IMsgRelayApp: App {
       Image(systemName: menuBarIcon)
     }
 
-    Window("iMsg Relay Settings", id: "settings") {
+    Window("Mac Relay", id: "settings") {
       SettingsView(vm: vm)
     }
-    .defaultSize(width: 720, height: 560)
+    .defaultSize(width: 980, height: 680)
 
-    Window("iMsg Relay — README & Guide", id: "readme") {
+    Window("Mac Relay — README & Guide", id: "readme") {
       ReadmeGuideView(vm: vm)
     }
-    .defaultSize(width: 700, height: 600)
+    .defaultSize(width: 760, height: 640)
   }
 
   private var statusColor: Color {
     if vm.lastError != nil { return .red }
-    if !vm.isSignedIn { return .orange }
+    if vm.pipelineSnapshots.contains(where: { !$0.state.isHealthy }) { return .orange }
     if vm.isPaused { return .yellow }
-    return vm.isRelayRunning ? .green : .gray
+    return (vm.isRelayRunning || vm.multiConfig.photos.enabled) ? .green : .gray
   }
 
   private var menuBarIcon: String {
-    if vm.lastError != nil { return "exclamationmark.bubble" }
-    if !vm.isSignedIn { return "bubble.left.and.exclamationmark.bubble.right" }
-    return vm.isPaused ? "pause.circle" : "bubble.left.and.text.bubble.right"
+    if vm.lastError != nil { return "exclamationmark.triangle" }
+    if vm.isPaused { return "pause.circle" }
+    return "arrow.triangle.2.circlepath.circle"
   }
 }
