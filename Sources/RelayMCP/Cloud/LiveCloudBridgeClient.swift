@@ -75,13 +75,38 @@ public protocol CloudTunnelNegotiating: Sendable {
   ) async throws -> CloudTunnelCredentials
 }
 
-public enum LiveCloudClientError: Error, Equatable, Sendable {
+public enum LiveCloudClientError: Error, LocalizedError, Equatable, Sendable {
   case invalidBaseURL, missingLicenseContext
   case invalidDeviceID(String)
   case invalidResponse(String)
   case insecureTunnelURL(String)
   case rateLimited(retryAfterSeconds: Int?)
   case httpError(statusCode: Int, code: String?, retryAfterSeconds: Int?)
+
+  public var errorDescription: String? {
+    switch self {
+    case .invalidBaseURL:
+      return "Cloud Bridge endpoint URL is invalid."
+    case .missingLicenseContext:
+      return "This Mac is not activated with a Mac Relay Cloud license yet."
+    case .invalidDeviceID:
+      return "Local device identity is invalid. Reset and re-activate this Mac."
+    case .invalidResponse(let detail):
+      return "Unexpected response from Mac Relay Cloud (\(detail))."
+    case .insecureTunnelURL:
+      return "Cloud Bridge rejected an insecure tunnel URL."
+    case .rateLimited(let retry):
+      if let retry {
+        return "Too many requests to Mac Relay Cloud. Try again in \(retry)s."
+      }
+      return "Too many requests to Mac Relay Cloud. Please wait a moment and try again."
+    case .httpError(let statusCode, let code, _):
+      if let code, !code.isEmpty {
+        return "Mac Relay Cloud returned HTTP \(statusCode) (\(code))."
+      }
+      return "Mac Relay Cloud returned HTTP \(statusCode)."
+    }
+  }
 }
 
 public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegotiating {

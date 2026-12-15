@@ -11,7 +11,7 @@ struct CloudClientStack {
 
 extension RelayMCPViewModel {
   var isCloudDeviceBound: Bool {
-    cloudState.deviceId != nil || cloudState.selectedSlot != nil
+    cloudState.selectedSlot != nil || cloudState.cachedEntitlementJWT != nil
   }
 
   var activeEndpointResolution: CloudBridgeEndpointResolution {
@@ -27,6 +27,12 @@ extension RelayMCPViewModel {
 
   var activePricingURL: URL {
     cloudBridgeEnvironment.defaultPricingURL
+  }
+
+  var activeRecoverURL: URL {
+    var comps = URLComponents(url: cloudBridgeEnvironment.defaultManageURL, resolvingAgainstBaseURL: false)
+    comps?.path = "/recover"
+    return comps?.url ?? URL(string: "https://mac-relay.com/recover")!
   }
 
   var shouldRunCloudTunnel: Bool {

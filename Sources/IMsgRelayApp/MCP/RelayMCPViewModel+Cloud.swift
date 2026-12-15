@@ -205,11 +205,15 @@ extension RelayMCPViewModel {
   }
 
   func refreshCloudStatus() async {
-    guard let deviceID = cloudState.deviceId else {
+    guard
+      let deviceID = cloudState.deviceId,
+      cloudState.selectedSlot != nil || cloudState.cachedEntitlementJWT != nil
+    else {
       remoteStatus = nil
       verifiedEntitlement = nil
       slots = []
       grants = []
+      cloudErrorMessage = nil
       await stopCloudTunnelNow()
       tunnelState = .disconnected
       refreshKeepAwakeConditions()
@@ -221,8 +225,21 @@ extension RelayMCPViewModel {
       try applyRemoteStatus(status, deviceID: deviceID)
       await reconcileCloudTunnel()
       cloudErrorMessage = nil
-    } catch CloudBridgeError.deviceNotBound where isUsingMockCloudClient {
-      verifyCachedEntitlementIfPresent()
+    } catch LiveCloudClientError.missingLicenseContext {
+      remoteStatus = nil
+      verifiedEntitlement = nil
+      slots = []
+      grants = []
+      cloudErrorMessage = nil
+      await stopCloudTunnelNow()
+      tunnelState = .disconnected
+      refreshKeepAwakeConditions()
+    } catch CloudBridgeError.deviceNotBound {
+      remoteStatus = nil
+      verifiedEntitlement = nil
+      slots = []
+      grants = []
+      cloudErrorMessage = nil
       await stopCloudTunnelNow()
       tunnelState = .disconnected
       refreshKeepAwakeConditions()

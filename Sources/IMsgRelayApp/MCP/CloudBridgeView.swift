@@ -5,6 +5,7 @@ import SwiftUI
 struct CloudBridgeView: View {
   @ObservedObject var vm: RelayViewModel
   @ObservedObject var mcpVM: RelayMCPViewModel
+  @State private var showEnvironmentCard: Bool = false
 
   var body: some View {
     RelayPageContainer {
@@ -13,13 +14,25 @@ struct CloudBridgeView: View {
         subtitle: "Optional encrypted remote relay for Claude.ai, ChatGPT, and mobile AI clients."
       ) {
         HStack(spacing: 8) {
+          if !mcpVM.isCloudDeviceBound {
+            Button("Buy License") {
+              mcpVM.openExternalURL(mcpVM.activePricingURL)
+            }
+            .buttonStyle(.borderedProminent)
+          }
           Button("Manage") {
             mcpVM.openExternalURL(mcpVM.activeManageURL)
           }
-          Button("Refresh") {
-            Task { await mcpVM.refreshAll(from: vm) }
+          if mcpVM.isCloudDeviceBound {
+            Button("Refresh") {
+              Task { await mcpVM.refreshAll(from: vm) }
+            }
+            .buttonStyle(.borderedProminent)
+          } else {
+            Button("Refresh") {
+              Task { await mcpVM.refreshAll(from: vm) }
+            }
           }
-          .buttonStyle(.borderedProminent)
         }
       }
 
@@ -39,7 +52,9 @@ struct CloudBridgeView: View {
         }
       }
 
-      CloudEnvironmentCard(mcpVM: mcpVM)
+      if !mcpVM.isCloudDeviceBound {
+        CloudGetStartedCard(mcpVM: mcpVM)
+      }
 
       if let incoming = mcpVM.incomingPairRequest {
         CloudIncomingPairRequestCard(request: incoming, mcpVM: mcpVM)
@@ -50,9 +65,62 @@ struct CloudBridgeView: View {
       CloudRemoteConsentCard(mcpVM: mcpVM)
       CloudPairingAndGrantsCard(mcpVM: mcpVM)
       CloudKeepAwakeCard(mcpVM: mcpVM)
+
+      DisclosureGroup("Advanced: Cloud Bridge Environment & Endpoint", isExpanded: $showEnvironmentCard) {
+        CloudEnvironmentCard(mcpVM: mcpVM)
+          .padding(.top, 8)
+      }
+      .font(.caption.weight(.medium))
+      .foregroundStyle(.secondary)
+      .padding(.horizontal, 4)
+    }
+    .onAppear {
+      if mcpVM.cloudBridgeEnvironment != .production || !mcpVM.customEndpointURLInput.isEmpty {
+        showEnvironmentCard = true
+      }
     }
     .task {
       await mcpVM.refreshAll(from: vm)
+    }
+  }
+}
+
+private struct CloudGetStartedCard: View {
+  @ObservedObject var mcpVM: RelayMCPViewModel
+
+  var body: some View {
+    RelayCard(
+      title: "Get Mac Relay Cloud",
+      subtitle:
+        "Connect Claude.ai, ChatGPT, Dot, and mobile AI clients to this Mac over an encrypted, zero-storage bridge.",
+      systemImage: "cloud.fill",
+      tint: .teal
+    ) {
+      VStack(alignment: .leading, spacing: 12) {
+        Text(
+          "Includes up to 3 active Macs, per-source remote opt-in, and instant one-click revocation. $5/month or $49/year — cancel anytime with automatic prorated refunds."
+        )
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+
+        HStack(spacing: 10) {
+          Button {
+            mcpVM.openExternalURL(mcpVM.activePricingURL)
+          } label: {
+            Label("Buy License ($5/mo or $49/yr)", systemImage: "cart.fill")
+          }
+          .buttonStyle(.borderedProminent)
+
+          Button {
+            mcpVM.openExternalURL(mcpVM.activeRecoverURL)
+          } label: {
+            Label("Recover Lost License Key", systemImage: "envelope.badge.shield.half.filled")
+          }
+          .buttonStyle(.bordered)
+
+          Spacer()
+        }
+      }
     }
   }
 }
