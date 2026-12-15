@@ -52,6 +52,10 @@ struct CloudBridgeView: View {
         }
       }
 
+      if let trialExpiresAt = mcpVM.activeTrialExpiresAt, mcpVM.isCloudTrialActive {
+        CloudTrialActiveBanner(expiresAt: trialExpiresAt, mcpVM: mcpVM)
+      }
+
       if !mcpVM.isCloudDeviceBound {
         CloudGetStartedCard(mcpVM: mcpVM)
       }
@@ -112,16 +116,77 @@ private struct CloudGetStartedCard: View {
           .buttonStyle(.borderedProminent)
 
           Button {
-            mcpVM.openExternalURL(mcpVM.activeRecoverURL)
+            Task { await mcpVM.startCloudTrial() }
           } label: {
-            Label("Recover Lost License Key", systemImage: "envelope.badge.shield.half.filled")
+            Label(
+              mcpVM.isCloudBusy ? "Starting Test Drive…" : "Try Free for 90 Minutes",
+              systemImage: "timer"
+            )
           }
           .buttonStyle(.bordered)
+          .disabled(mcpVM.isCloudBusy)
+
+          Button {
+            mcpVM.openExternalURL(mcpVM.activeRecoverURL)
+          } label: {
+            Label("Recover Key", systemImage: "envelope.badge.shield.half.filled")
+          }
+          .buttonStyle(.link)
 
           Spacer()
         }
+
+        Text(
+          "No signup required for the 90-minute test drive. When it expires, all temporary OAuth grants and remote source opt-ins are automatically deactivated."
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
       }
     }
+  }
+}
+
+private struct CloudTrialActiveBanner: View {
+  let expiresAt: Date
+  @ObservedObject var mcpVM: RelayMCPViewModel
+
+  var body: some View {
+    HStack(spacing: 12) {
+      RelayIconBadge(systemImage: "timer", tint: .orange, size: 30)
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 6) {
+          Text("90-Minute Free Test Drive")
+            .font(.subheadline.weight(.semibold))
+          Text("· ends \(expiresAt, style: .relative)")
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.orange)
+        }
+        Text(
+          "All temporary OAuth grants and remote source opt-ins automatically deactivate when the timer ends."
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      }
+      Spacer()
+      Button("Buy License ($5/mo)") {
+        mcpVM.openExternalURL(mcpVM.activePricingURL)
+      }
+      .buttonStyle(.borderedProminent)
+      .controlSize(.small)
+
+      Button("End Test Drive") {
+        Task { await mcpVM.endCloudTrial(expired: false) }
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      .disabled(mcpVM.isCloudBusy)
+    }
+    .padding(12)
+    .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+    .overlay(
+      RoundedRectangle(cornerRadius: 10)
+        .stroke(Color.orange.opacity(0.35), lineWidth: 1)
+    )
   }
 }
 

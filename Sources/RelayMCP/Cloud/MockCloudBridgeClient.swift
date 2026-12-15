@@ -154,6 +154,29 @@ public actor MockCloudBridgeClient: CloudBridgeClientProtocol {
     )
   }
 
+  public func startTrial(
+    deviceId: String,
+    publicKey: Curve25519.Signing.PublicKey
+  ) async throws -> CloudActivationResult {
+    let trialEnd = now().addingTimeInterval(90 * 60)
+    self.periodEnd = trialEnd
+    self.state = .active
+    let res = try bindDevice(
+      deviceId: deviceId,
+      publicKey: publicKey,
+      requestedSlot: 1,
+      maskedCode: "TRIAL-90MIN"
+    )
+    return CloudActivationResult(
+      licenseId: res.licenseId,
+      deviceId: res.deviceId,
+      slot: res.slot,
+      maskedCode: res.maskedCode,
+      status: res.status,
+      trialExpiresAt: trialEnd
+    )
+  }
+
   public func requestActivationChallenge(
     ticket: String,
     deviceId: String,

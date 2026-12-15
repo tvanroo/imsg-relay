@@ -172,7 +172,18 @@ final class RelayMCPViewModel: ObservableObject {
   var tunnelLifecycleTask: Task<Void, Never>? = nil
   var pairingCountdownTask: Task<Void, Never>? = nil
   var incomingPairCountdownTask: Task<Void, Never>? = nil
+  var trialExpiryTask: Task<Void, Never>? = nil
   var isSystemSleeping: Bool = false
+
+  var activeTrialExpiresAt: Date? {
+    guard let epoch = cloudState.trialExpiresAtEpoch else { return nil }
+    return Date(timeIntervalSince1970: TimeInterval(epoch))
+  }
+
+  var isCloudTrialActive: Bool {
+    guard let expires = activeTrialExpiresAt else { return false }
+    return expires > Date()
+  }
   var isTornDown: Bool = false
   nonisolated(unsafe) private var observerTokens: [NSObjectProtocol] = []
 

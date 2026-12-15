@@ -166,6 +166,29 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
       "activationTicket", ticket, "MRLY-••••-••••-••••-TICK", slot, deviceId, publicKey, .bindTkt)
   }
 
+  public func startTrial(
+    deviceId: String, publicKey: Curve25519.Signing.PublicKey
+  ) async throws -> CloudActivationResult {
+    try validateDevice(id: deviceId, key: publicKey, slot: nil)
+    let res = try await req(
+      "POST", "/v1/devices/trial",
+      ["deviceId": deviceId, "publicKey": Base64URLCodec.encode(publicKey.rawRepresentation)],
+      .device("trial", deviceId), .bind)
+    guard let licId = res["licenseId"]?.stringValue, let resDev = res["deviceId"]?.stringValue,
+      let assigned = res["slot"]?.intValue, let jwt = res["entitlement"]?["jwt"]?.stringValue
+    else { throw badRes("Missing /v1/devices/trial fields.") }
+    let trialExp = res["trialExpiresAt"]?.epochDate ?? now().addingTimeInterval(90 * 60)
+    let v = try verifyAndPersist(jwt, deviceId: resDev, slot: Int(assigned), masked: "TRIAL-90MIN")
+    try identityStore.updateSnapshot { snapshot in
+      snapshot.trialExpiresAtEpoch = Int64(trialExp.timeIntervalSince1970)
+      snapshot.periodEndEpoch = Int64(trialExp.timeIntervalSince1970)
+    }
+    return CloudActivationResult(
+      licenseId: licId, deviceId: resDev, slot: Int(assigned), maskedCode: "TRIAL-90MIN",
+      status: makeStatus(v, devId: resDev, slot: Int(assigned), jwt: jwt, snap: nil),
+      trialExpiresAt: trialExp)
+  }
+
   public func requestActivationChallenge(
     ticket: String, deviceId: String, publicKey: Curve25519.Signing.PublicKey
   ) async throws -> CloudActivationChallenge {
@@ -338,6 +361,9 @@ extension LiveCloudBridgeClient {
       let assigned = res["slot"]?.intValue, let jwt = res["entitlement"]?["jwt"]?.stringValue
     else { throw badRes("Missing /v1/devices fields.") }
     let v = try verifyAndPersist(jwt, deviceId: resDev, slot: Int(assigned), masked: masked)
+    try identityStore.updateSnapshot { snapshot in
+      snapshot.trialExpiresAtEpoch = nil
+    }
     return CloudActivationResult(
       licenseId: licId, deviceId: resDev, slot: Int(assigned), maskedCode: masked,
       status: makeStatus(v, devId: resDev, slot: Int(assigned), jwt: jwt, snap: nil))

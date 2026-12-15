@@ -229,19 +229,22 @@ public struct CloudActivationResult: Equatable, Sendable {
   public let slot: Int
   public let maskedCode: String
   public let status: CloudRemoteStatus
+  public let trialExpiresAt: Date?
 
   public init(
     licenseId: String,
     deviceId: String,
     slot: Int,
     maskedCode: String,
-    status: CloudRemoteStatus
+    status: CloudRemoteStatus,
+    trialExpiresAt: Date? = nil
   ) {
     self.licenseId = licenseId
     self.deviceId = deviceId
     self.slot = slot
     self.maskedCode = maskedCode
     self.status = status
+    self.trialExpiresAt = trialExpiresAt
   }
 }
 
@@ -311,6 +314,11 @@ public protocol CloudBridgeClientProtocol: Sendable {
   func activate(
     ticket: String,
     slot: Int?,
+    deviceId: String,
+    publicKey: Curve25519.Signing.PublicKey
+  ) async throws -> CloudActivationResult
+
+  func startTrial(
     deviceId: String,
     publicKey: Curve25519.Signing.PublicKey
   ) async throws -> CloudActivationResult

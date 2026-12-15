@@ -204,7 +204,99 @@ extension RelayMCPViewModel {
     }
   }
 
+  func startCloudTrial() async {
+    isCloudBusy = true
+    defer { isCloudBusy = false }
+
+    do {
+      let deviceID = try resolvedOrCreatedDeviceID()
+      let publicKey = try identityStore.publicKey()
+      let result = try await cloudClient.startTrial(
+        deviceId: deviceID,
+        publicKey: publicKey
+      )
+      try applyActivationResult(result)
+      await reconcileCloudTunnel()
+      scheduleTrialExpiryWatchdog()
+      cloudStatusMessage =
+        "90-minute Free Test Drive active! Enable remote sources below and pair your AI client."
+      cloudErrorMessage = nil
+    } catch {
+      cloudErrorMessage = error.localizedDescription
+    }
+  }
+
+  func endCloudTrial(expired: Bool) async {
+    trialExpiryTask?.cancel()
+    trialExpiryTask = nil
+
+    if let deviceID = cloudState.deviceId {
+      try? await cloudClient.unbindSlot(deviceId: deviceID, targetDeviceId: deviceID)
+    }
+
+    await stopCloudTunnelNow()
+
+    // Deactivate all remote MCP opt-ins so each new test drive requires explicit manual setup.
+    for source in policy.remote {
+      _ = try? policyStore.setRemoteEnabled(source, enabled: false)
+    }
+    policy = policyStore.reload()
+
+    _ = try? identityStore.updateSnapshot { snapshot in
+      snapshot.selectedSlot = nil
+      snapshot.maskedCode = nil
+      snapshot.plan = nil
+      snapshot.entitlementState = nil
+      snapshot.periodEndEpoch = nil
+      snapshot.graceEndEpoch = nil
+      snapshot.trialExpiresAtEpoch = nil
+      snapshot.cachedEntitlementJWT = nil
+      snapshot.cloudBridgeEnabled = false
+    }
+    cloudState = identityStore.snapshot()
+    remoteStatus = nil
+    verifiedEntitlement = nil
+    slots = []
+    grants = []
+    activePairingRequest = nil
+    incomingPairRequest = nil
+    tunnelState = .disconnected
+    refreshKeepAwakeConditions()
+    cloudErrorMessage = nil
+    cloudStatusMessage =
+      expired
+      ? "Your 90-minute Cloud Bridge test drive ended. All temporary OAuth grants and remote source opt-ins were deactivated."
+      : "Test drive ended. All temporary OAuth grants and remote source opt-ins were deactivated."
+  }
+
+  func scheduleTrialExpiryWatchdog() {
+    trialExpiryTask?.cancel()
+    guard let expiresAt = activeTrialExpiresAt else {
+      trialExpiryTask = nil
+      return
+    }
+    trialExpiryTask = Task { [weak self] in
+      let remaining = expiresAt.timeIntervalSinceNow
+      if remaining > 0 {
+        let nanos = UInt64(min(remaining, 24 * 3600) * 1_000_000_000)
+        try? await Task.sleep(nanoseconds: nanos)
+      }
+      guard !Task.isCancelled, let self else { return }
+      if let currentExp = self.activeTrialExpiresAt, currentExp <= Date() {
+        await self.endCloudTrial(expired: true)
+      }
+    }
+  }
+
   func refreshCloudStatus() async {
+    if let expiresAt = activeTrialExpiresAt {
+      if expiresAt <= Date() {
+        await endCloudTrial(expired: true)
+        return
+      }
+      scheduleTrialExpiryWatchdog()
+    }
+
     guard
       let deviceID = cloudState.deviceId,
       cloudState.selectedSlot != nil || cloudState.cachedEntitlementJWT != nil
@@ -421,7 +513,14 @@ extension RelayMCPViewModel {
       snapshot.deviceId = result.deviceId
       snapshot.selectedSlot = result.slot
       snapshot.maskedCode = result.maskedCode
+      snapshot.trialExpiresAtEpoch = result.trialExpiresAt.map {
+        Int64($0.timeIntervalSince1970.rounded(.down))
+      }
       snapshot.cloudBridgeEnabled = true
+    }
+    if result.trialExpiresAt == nil {
+      trialExpiryTask?.cancel()
+      trialExpiryTask = nil
     }
     try applyRemoteStatus(result.status, deviceID: result.deviceId)
     if !policy.remote.isEmpty {
