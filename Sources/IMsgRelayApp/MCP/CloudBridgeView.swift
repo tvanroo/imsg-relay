@@ -487,25 +487,56 @@ private struct CloudPairingAndGrantsCard: View {
     return "https://mcp.mac-relay.com/mcp"
   }
 
+  private var appMarketingVersion: String {
+    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.5"
+  }
+
+  private var docsURLString: String {
+    let base = mcpEndpointURLString.hasSuffix("/mcp")
+      ? String(mcpEndpointURLString.dropLast(4))
+      : mcpEndpointURLString
+    return "\(base)/docs?v=\(appMarketingVersion)"
+  }
+
   private func buildAssistantPrompt(pairCode: String?) -> String {
     let sources =
       mcpVM.policy.remote.isEmpty
-      ? "none enabled yet (remind me to enable Messages/Contacts/Notes in Mac Relay -> Local MCP & Cloud Bridge)"
+      ? "none enabled yet (fetch the public UI docs URL below to guide me to enable Messages/Contacts/Notes in Mac Relay -> Local MCP & Cloud Bridge)"
       : mcpVM.policy.remote.map(\.displayName).sorted().joined(separator: ", ")
     let codeLine =
       pairCode.map {
-        "My one-time pairing code (valid for ~2 minutes): \($0)\n"
-      } ?? "When prompted for a one-time pairing code during OAuth authorization, ask me and I will generate a fresh one in Mac Relay.\n"
+        """
+        One-Time Pairing Token (single-use, expires in ~2 minutes): \($0)
+        - Direct connect (fastest): Send `Authorization: Bearer \($0)` on your first MCP request to \(mcpEndpointURLString) to pair and call tools immediately.
+        - Or via OAuth 2.1 + PKCE: Auto-discover via /.well-known/oauth-protected-resource/mcp and have me enter `\($0)` on the authorization page, then click Approve Client in Mac Relay.
+        """
+      } ?? "Authentication: OAuth 2.1 + PKCE + Dynamic Client Registration (auto-discovered via /.well-known/oauth-protected-resource/mcp). Ask me for a fresh one-time pairing code when prompted."
     return """
       Connect to my personal Mac Relay Cloud MCP server so you can read my approved Mac data on demand (read-only, zero cloud storage).
 
+      App Version: Mac Relay v\(appMarketingVersion)
+      Public UI & Setup Docs (read this first if you need exact Mac Relay UI instructions): \(docsURLString)
       Remote MCP Server URL: \(mcpEndpointURLString)
       Transport: Streamable HTTP MCP (protocol 2026-07-28 or 2025-11-25)
-      Authentication: OAuth 2.1 + PKCE + Dynamic Client Registration (auto-discovered via /.well-known/oauth-protected-resource/mcp)
-      \(codeLine)Currently approved remote sources: \(sources)
+      \(codeLine)
+      Currently approved remote sources: \(sources)
 
       Once connected, call `sources_list` first to confirm access, then summarize my 5 most recent items from my approved source.
       """
+  }
+
+  private func generateAndCopyPrompt() {
+    Task {
+      if mcpVM.isCloudDeviceBound,
+        mcpVM.activePairingRequest == nil || mcpVM.pairingSecondsRemaining <= 15
+      {
+        await mcpVM.issuePairingCode()
+      }
+      copyToClipboard(
+        buildAssistantPrompt(pairCode: mcpVM.activePairingRequest?.pairCode),
+        label: "prompt"
+      )
+    }
   }
 
   private func copyToClipboard(_ text: String, label: String) {
@@ -557,18 +588,16 @@ private struct CloudPairingAndGrantsCard: View {
             .controlSize(.small)
 
             Button {
-              copyToClipboard(
-                buildAssistantPrompt(pairCode: mcpVM.activePairingRequest?.pairCode),
-                label: "prompt"
-              )
+              generateAndCopyPrompt()
             } label: {
               Label(
                 copiedLabel == "prompt" ? "Copied Prompt!" : "Copy AI Prompt",
                 systemImage: copiedLabel == "prompt" ? "checkmark" : "sparkles"
               )
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.borderedProminent)
             .controlSize(.small)
+            .disabled(mcpVM.isCloudBusy)
           }
         }
 
