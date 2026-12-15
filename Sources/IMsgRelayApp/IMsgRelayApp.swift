@@ -7,6 +7,7 @@ import SwiftUI
 
 #if os(macOS)
   import AppKit
+  import Darwin
 #endif
 
 @main
@@ -19,6 +20,11 @@ struct IMsgRelayApp: App {
 
   init() {
     #if os(macOS)
+      if let holdReason = ProcessInfo.processInfo.environment["MACRELAY_C04_HOLD_ASSERTION"],
+        !holdReason.isEmpty
+      {
+        Self.runC04AssertionHoldProcess(reason: holdReason)
+      }
       if Bundle.main.bundlePath.hasSuffix(".app") {
         self.updaterController = SPUStandardUpdaterController(
           startingUpdater: true,
@@ -32,6 +38,29 @@ struct IMsgRelayApp: App {
       self.updaterController = nil
     #endif
   }
+
+  #if os(macOS)
+    @MainActor
+    private static func runC04AssertionHoldProcess(reason: String) -> Never {
+      let provider = SystemPowerAssertionProvider()
+      let controller = KeepAwakeController(
+        powerProvider: provider,
+        optedIn: false,
+        reason: reason
+      )
+      controller.setEntitled(true)
+      controller.setTunnelConnected(true)
+      controller.setPermissionsHealthy(true)
+      controller.setOnACPower(true)
+      controller.setOptedIn(true)
+      let status = controller.isAssertionActive ? "ASSERTION_READY" : "ASSERTION_INACTIVE"
+      fputs("\(status)\n", stdout)
+      fflush(stdout)
+      Thread.sleep(forTimeInterval: 30)
+      controller.teardown()
+      exit(0)
+    }
+  #endif
 
   var body: some Scene {
     MenuBarExtra {

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 
@@ -72,6 +73,92 @@ struct PhysicalMacKeepAwakeTests {
     controller?.teardown()
     controller = nil
     #expect(try matchingAssertionCount(reason: reason) == 0)
+  }
+
+  @Test("C04 SIGTERM and SIGKILL against IMsgRelayApp release pmset assertions with zero leaks")
+  func terminateSignalsReleaseAssertions() throws {
+    let provider = SystemPowerAssertionProvider()
+    guard provider.isOnACPower(), let appBinaryURL = locateIMsgRelayAppBinary() else {
+      return
+    }
+
+    for useSIGKILL in [false, true] {
+      let reason = "Mac Relay C04 \(useSIGKILL ? "SIGKILL" : "SIGTERM") \(UUID().uuidString)"
+      let proc = Process()
+      proc.executableURL = appBinaryURL
+      var env = ProcessInfo.processInfo.environment
+      env["MACRELAY_C04_HOLD_ASSERTION"] = reason
+      proc.environment = env
+      let outPipe = Pipe()
+      proc.standardOutput = outPipe
+      proc.standardError = Pipe()
+      try proc.run()
+      defer {
+        if proc.isRunning {
+          kill(proc.processIdentifier, SIGKILL)
+          proc.waitUntilExit()
+        }
+      }
+
+      let ready = waitForAssertionReady(pipe: outPipe, process: proc)
+      #expect(ready)
+      #expect(try matchingAssertionCount(reason: reason) == 1)
+
+      if useSIGKILL {
+        kill(proc.processIdentifier, SIGKILL)
+      } else {
+        proc.terminate()
+      }
+      proc.waitUntilExit()
+      try waitUntilZeroAssertions(reason: reason)
+      #expect(try matchingAssertionCount(reason: reason) == 0)
+    }
+  }
+
+  private func locateIMsgRelayAppBinary() -> URL? {
+    let testExec = URL(fileURLWithPath: CommandLine.arguments[0])
+    var dir = testExec.deletingLastPathComponent()
+    for _ in 0..<5 {
+      let candidate = dir.appendingPathComponent("IMsgRelayApp")
+      if FileManager.default.isExecutableFile(atPath: candidate.path) {
+        return candidate
+      }
+      dir = dir.deletingLastPathComponent()
+    }
+    return nil
+  }
+
+  private func waitForAssertionReady(pipe: Pipe, process: Process) -> Bool {
+    let deadline = Date().addingTimeInterval(5)
+    var buffer = Data()
+    while Date() < deadline {
+      let chunk = pipe.fileHandleForReading.availableData
+      if !chunk.isEmpty {
+        buffer.append(chunk)
+        let text = String(decoding: buffer, as: UTF8.self)
+        if text.contains("ASSERTION_READY") {
+          return true
+        }
+        if text.contains("ASSERTION_INACTIVE") {
+          return false
+        }
+      }
+      if !process.isRunning {
+        return false
+      }
+      Thread.sleep(forTimeInterval: 0.05)
+    }
+    return false
+  }
+
+  private func waitUntilZeroAssertions(reason: String) throws {
+    let deadline = Date().addingTimeInterval(3)
+    while Date() < deadline {
+      if try matchingAssertionCount(reason: reason) == 0 {
+        return
+      }
+      Thread.sleep(forTimeInterval: 0.05)
+    }
   }
 
   private func matchingAssertionCount(reason: String) throws -> Int {

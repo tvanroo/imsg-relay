@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import RelayMCP
 import SwiftUI
@@ -76,6 +77,28 @@ enum CloudBridgeEnvironment: String, CaseIterable, Identifiable, Codable, Sendab
       return URL(string: "https://mac-relay.com/pricing")!
     case .staging:
       return URL(string: "https://staging.mac-relay.com/pricing")!
+    }
+  }
+
+  var pinnedEntitlementPublicKeysByKID: [String: Curve25519.Signing.PublicKey] {
+    switch self {
+    case .staging:
+      return CloudPinnedTrustDefaults.entitlementPublicKeys(for: .staging)
+    case .production:
+      return CloudPinnedTrustDefaults.entitlementPublicKeys(for: .production)
+    case .localPreview:
+      return [:]
+    }
+  }
+
+  var pinnedGatewayPublicKey: Curve25519.Signing.PublicKey? {
+    switch self {
+    case .staging:
+      return CloudPinnedTrustDefaults.gatewayPublicKey(for: .staging)
+    case .production:
+      return CloudPinnedTrustDefaults.gatewayPublicKey(for: .production)
+    case .localPreview:
+      return nil
     }
   }
 }

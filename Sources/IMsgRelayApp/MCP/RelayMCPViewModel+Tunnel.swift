@@ -73,16 +73,22 @@ extension RelayMCPViewModel {
       for: environment,
       customOverride: customOverride
     )
+    let portSuffix = endpoint.apiOrigin.port.map { ":\($0)" } ?? ""
+    let normalizedIssuer =
+      endpoint.apiOrigin.scheme.flatMap { scheme in
+        endpoint.apiOrigin.host.map { "\(scheme)://\($0)\(portSuffix)" }
+      } ?? endpoint.apiOrigin.absoluteString
     let verifier =
       injectedEntitlementVerifier
       ?? EntitlementVerifier(
-        pinnedKeysByKID: [:],
-        expectedIssuer: endpoint.apiOrigin.absoluteString
+        pinnedKeysByKID: environment.pinnedEntitlementPublicKeysByKID,
+        expectedIssuer: normalizedIssuer
       )
     let liveClient = LiveCloudBridgeClient(
       baseURL: endpoint.apiOrigin,
       identityStore: identityStore,
       entitlementVerifier: verifier,
+      gatewayPublicKey: environment.pinnedGatewayPublicKey,
       allowInsecureLocalTunnelURL: endpoint.allowsInsecureLocalTransport
     )
     return CloudClientStack(client: liveClient, verifier: verifier, isMock: false)
@@ -272,6 +278,7 @@ extension RelayMCPViewModel {
     let config = CloudTunnelConfiguration(
       deviceId: deviceID,
       initialPolicyVersion: policy.policyVersion,
+      pinnedGatewayPublicKey: cloudBridgeEnvironment.pinnedGatewayPublicKey,
       allowInsecureLocalWS: endpoint.allowsInsecureLocalTransport
     )
     let tunnelID = UUID()

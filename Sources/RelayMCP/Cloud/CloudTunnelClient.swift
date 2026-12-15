@@ -175,7 +175,6 @@ extension CloudTunnelClient {
       if Duration.seconds(now().timeIntervalSince(lastActivityAt)) > cfg.heartbeatTimeout {
         throw CloudTunnelError.heartbeatTimedOut
       }
-      try await sendJSON(["type": "ping"], over: s.conn)
       try await s.conn.sendPing()
       try await emitPresence(.awake, on: s)
     }
