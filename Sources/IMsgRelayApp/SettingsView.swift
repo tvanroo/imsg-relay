@@ -36,13 +36,49 @@ enum SidebarSection: String, CaseIterable, Identifiable {
 struct SettingsView: View {
   @ObservedObject var vm: RelayViewModel
   @ObservedObject var mcpVM: RelayMCPViewModel
+  @ObservedObject var updater: AppUpdaterModel
   @State private var selection: SidebarSection? = .overview
 
   var body: some View {
     NavigationSplitView {
-      List(SidebarSection.allCases, selection: $selection) { section in
-        Label(section.rawValue, systemImage: section.icon)
-          .tag(section)
+      VStack(spacing: 0) {
+        List(SidebarSection.allCases, selection: $selection) { section in
+          Label(section.rawValue, systemImage: section.icon)
+            .tag(section)
+        }
+
+        Divider()
+
+        VStack(alignment: .leading, spacing: 8) {
+          HStack {
+            Text("Mac Relay \(updater.currentVersionLabel)")
+              .font(.caption2.monospaced())
+              .foregroundStyle(.secondary)
+            Spacer()
+          }
+
+          Button {
+            updater.checkForUpdates()
+          } label: {
+            Label("Check for Updates", systemImage: "arrow.triangle.2.circlepath")
+              .frame(maxWidth: .infinity)
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+          .disabled(!updater.canCheckForUpdates)
+
+          Toggle(
+            "Auto-update",
+            isOn: Binding(
+              get: { updater.automaticallyChecksForUpdates },
+              set: { updater.setAutomaticUpdatesEnabled($0) }
+            )
+          )
+          .toggleStyle(.switch)
+          .controlSize(.mini)
+          .font(.caption)
+        }
+        .padding(12)
       }
       .navigationSplitViewColumnWidth(min: 190, ideal: 215, max: 250)
     } detail: {

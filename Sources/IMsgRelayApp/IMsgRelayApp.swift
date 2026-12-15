@@ -10,13 +10,74 @@ import SwiftUI
   import Darwin
 #endif
 
+@MainActor
+final class AppUpdaterModel: ObservableObject {
+  @Published var canCheckForUpdates: Bool = false
+  @Published var automaticallyChecksForUpdates: Bool = true
+  @Published var automaticallyDownloadsUpdates: Bool = true
+
+  private let controller: SPUStandardUpdaterController?
+  private var canCheckObservation: NSKeyValueObservation?
+
+  var currentVersionLabel: String {
+    let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+    let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
+    return "v\(short) (\(build))"
+  }
+
+  init() {
+    #if os(macOS)
+      if Bundle.main.bundlePath.hasSuffix(".app") {
+        let ctrl = SPUStandardUpdaterController(
+          startingUpdater: true,
+          updaterDelegate: nil,
+          userDriverDelegate: nil
+        )
+        ctrl.updater.updateCheckInterval = 3600
+        if UserDefaults.standard.object(forKey: "SUAutomaticallyUpdate") == nil {
+          ctrl.updater.automaticallyDownloadsUpdates = true
+        }
+        self.controller = ctrl
+        self.canCheckForUpdates = ctrl.updater.canCheckForUpdates
+        self.automaticallyChecksForUpdates = ctrl.updater.automaticallyChecksForUpdates
+        self.automaticallyDownloadsUpdates = ctrl.updater.automaticallyDownloadsUpdates
+        self.canCheckObservation = ctrl.updater.observe(
+          \.canCheckForUpdates, options: [.new]
+        ) { [weak self] updater, _ in
+          let value = updater.canCheckForUpdates
+          Task { @MainActor [weak self] in
+            self?.canCheckForUpdates = value
+          }
+        }
+      } else {
+        self.controller = nil
+      }
+    #else
+      self.controller = nil
+    #endif
+  }
+
+  func checkForUpdates() {
+    #if os(macOS)
+      NSApp.activate(ignoringOtherApps: true)
+    #endif
+    controller?.checkForUpdates(nil)
+  }
+
+  func setAutomaticUpdatesEnabled(_ enabled: Bool) {
+    automaticallyChecksForUpdates = enabled
+    automaticallyDownloadsUpdates = enabled
+    controller?.updater.automaticallyChecksForUpdates = enabled
+    controller?.updater.automaticallyDownloadsUpdates = enabled
+  }
+}
+
 @main
 struct IMsgRelayApp: App {
   @StateObject private var vm = RelayViewModel()
   @StateObject private var mcpVM = RelayMCPViewModel()
+  @StateObject private var updater = AppUpdaterModel()
   @Environment(\.openWindow) private var openWindow
-
-  private let updaterController: SPUStandardUpdaterController?
 
   init() {
     #if os(macOS)
@@ -25,17 +86,6 @@ struct IMsgRelayApp: App {
       {
         Self.runC04AssertionHoldProcess(reason: holdReason)
       }
-      if Bundle.main.bundlePath.hasSuffix(".app") {
-        self.updaterController = SPUStandardUpdaterController(
-          startingUpdater: true,
-          updaterDelegate: nil,
-          userDriverDelegate: nil
-        )
-      } else {
-        self.updaterController = nil
-      }
-    #else
-      self.updaterController = nil
     #endif
   }
 
@@ -130,9 +180,9 @@ struct IMsgRelayApp: App {
         }
 
         Button("Check for Updates…") {
-          updaterController?.checkForUpdates(nil)
+          updater.checkForUpdates()
         }
-        .disabled(!(updaterController?.updater.canCheckForUpdates ?? false))
+        .disabled(!updater.canCheckForUpdates)
 
         Divider()
 
@@ -153,7 +203,7 @@ struct IMsgRelayApp: App {
     }
 
     Window("Mac Relay", id: "settings") {
-      SettingsView(vm: vm, mcpVM: mcpVM)
+      SettingsView(vm: vm, mcpVM: mcpVM, updater: updater)
         .onOpenURL { url in
           mcpVM.handleIncomingURL(url)
           #if os(macOS)
