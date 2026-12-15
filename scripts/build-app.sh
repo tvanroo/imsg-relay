@@ -255,6 +255,8 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
   <true/>
   <key>SURequireSignedFeed</key>
   <true/>
+  <key>SUVerifyUpdateBeforeExtraction</key>
+  <true/>
   <key>NSLocalNetworkUsageDescription</key>
   <string>Mac Relay connects to local LAN servers and NAS shares (such as Immich or NFS/SMB destinations) to archive and sync your photos and backups.</string>
   <key>NSAppTransportSecurity</key>

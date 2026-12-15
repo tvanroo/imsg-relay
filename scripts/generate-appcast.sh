@@ -80,7 +80,7 @@ else
   KEY_NAME="SPARKLE_PROD_EDDSA_KEY"
   EXPECTED_PUB_B64="$PROD_PUBKEY_B64"
   CHANNEL_LINK="https://mac-relay.com/appcast.xml"
-  DEFAULT_URL="https://github.com/tvanroo/mac-relay/releases/download/${TAG}/${DMG_BASENAME}"
+  DEFAULT_URL="https://github.com/tvanroo/imsg-relay/releases/download/${TAG}/${DMG_BASENAME}"
 fi
 
 ENCLOSURE_URL="${ENCLOSURE_URL:-$DEFAULT_URL}"
@@ -139,5 +139,19 @@ cat > "$OUT_PATH" <<EOF
 EOF
 
 xmllint --noout "$OUT_PATH"
-echo "Generated verified Sparkle appcast ($FEED_ENV): $OUT_PATH"
+
+# Embed and verify Sparkle signed-feed signature (required when SURequireSignedFeed=true).
+codex-bws run MacRelay -- bash -c '
+  set -euo pipefail
+  key_name="$1"
+  sign_bin="$2"
+  xml_path="$3"
+  key_val="${!key_name:-}"
+  [[ -n "$key_val" ]] || { echo "Missing BSM key: $key_name" >&2; exit 1; }
+  printf "%s\n" "$key_val" | "$sign_bin" --ed-key-file - "$xml_path" >/dev/null
+  printf "%s\n" "$key_val" | "$sign_bin" --verify --ed-key-file - "$xml_path" >/dev/null
+' _ "$KEY_NAME" "$SIGN_UPDATE" "$OUT_PATH"
+
+xmllint --noout "$OUT_PATH"
+echo "Generated verified Sparkle signed appcast ($FEED_ENV): $OUT_PATH"
 echo "  version=${VERSION} build=${BUILD_NUMBER} bytes=${DMG_LEN} sha256=${DMG_SHA}"
