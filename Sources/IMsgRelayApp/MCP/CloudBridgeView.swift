@@ -1,3 +1,4 @@
+import AppKit
 import RelayMCP
 import RelayReadModel
 import SwiftUI
@@ -473,23 +474,124 @@ private struct CloudRemoteConsentCard: View {
 
 private struct CloudPairingAndGrantsCard: View {
   @ObservedObject var mcpVM: RelayMCPViewModel
+  @State private var copiedLabel: String? = nil
+
+  private var mcpEndpointURLString: String {
+    let host = mcpVM.activeEndpointResolution.apiOrigin.host ?? "api.mac-relay.com"
+    if host.hasPrefix("staging-") {
+      return "https://staging-mcp.mac-relay.com/mcp"
+    }
+    if host == "127.0.0.1" || host == "localhost" {
+      return mcpVM.activeEndpointResolution.apiOrigin.absoluteString + "/mcp"
+    }
+    return "https://mcp.mac-relay.com/mcp"
+  }
+
+  private func buildAssistantPrompt(pairCode: String?) -> String {
+    let sources =
+      mcpVM.policy.remote.isEmpty
+      ? "none enabled yet (remind me to enable Messages/Contacts/Notes in Mac Relay -> Local MCP & Cloud Bridge)"
+      : mcpVM.policy.remote.map(\.displayName).sorted().joined(separator: ", ")
+    let codeLine =
+      pairCode.map {
+        "My one-time pairing code (valid for ~2 minutes): \($0)\n"
+      } ?? "When prompted for a one-time pairing code during OAuth authorization, ask me and I will generate a fresh one in Mac Relay.\n"
+    return """
+      Connect to my personal Mac Relay Cloud MCP server so you can read my approved Mac data on demand (read-only, zero cloud storage).
+
+      Remote MCP Server URL: \(mcpEndpointURLString)
+      Transport: Streamable HTTP MCP (protocol 2026-07-28 or 2025-11-25)
+      Authentication: OAuth 2.1 + PKCE + Dynamic Client Registration (auto-discovered via /.well-known/oauth-protected-resource/mcp)
+      \(codeLine)Currently approved remote sources: \(sources)
+
+      Once connected, call `sources_list` first to confirm access, then summarize my 5 most recent items from my approved source.
+      """
+  }
+
+  private func copyToClipboard(_ text: String, label: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
+    copiedLabel = label
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+      if copiedLabel == label {
+        copiedLabel = nil
+      }
+    }
+  }
 
   var body: some View {
     RelayCard(
-      title: "Remote Client Pairing & Authorized Grants",
-      subtitle: "Generate a short-lived 6-digit pairing code to authorize a remote AI client.",
+      title: "Connect Your Cloud AI Client & Pairing",
+      subtitle:
+        "Add the Remote MCP URL to Claude.ai, ChatGPT, Dot, or any OAuth 2.1 MCP client, then pair with a one-time code.",
       systemImage: "person.badge.key",
       tint: .orange
     ) {
       VStack(alignment: .leading, spacing: 12) {
-        HStack {
-          Button("Generate 6-Digit Pairing Code") {
-            Task { await mcpVM.issuePairingCode() }
-          }
-          .buttonStyle(.borderedProminent)
-          .disabled(mcpVM.isCloudBusy || mcpVM.cloudState.deviceId == nil)
+        // Step 1: Remote MCP Endpoint URL
+        VStack(alignment: .leading, spacing: 6) {
+          Text("1. Remote MCP Server URL")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+          HStack(spacing: 8) {
+            Text(mcpEndpointURLString)
+              .font(.callout.monospaced())
+              .textSelection(.enabled)
+              .padding(.horizontal, 10)
+              .padding(.vertical, 6)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .background(
+                Color(nsColor: .windowBackgroundColor).opacity(0.7),
+                in: RoundedRectangle(cornerRadius: 6)
+              )
 
-          Spacer()
+            Button {
+              copyToClipboard(mcpEndpointURLString, label: "url")
+            } label: {
+              Label(
+                copiedLabel == "url" ? "Copied URL" : "Copy URL",
+                systemImage: copiedLabel == "url" ? "checkmark" : "doc.on.doc"
+              )
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+            Button {
+              copyToClipboard(
+                buildAssistantPrompt(pairCode: mcpVM.activePairingRequest?.pairCode),
+                label: "prompt"
+              )
+            } label: {
+              Label(
+                copiedLabel == "prompt" ? "Copied Prompt!" : "Copy AI Prompt",
+                systemImage: copiedLabel == "prompt" ? "checkmark" : "sparkles"
+              )
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+          }
+        }
+
+        // Step 2: Quick guidance + Generate Pairing Code
+        VStack(alignment: .leading, spacing: 6) {
+          Text("2. Pair & Authorize")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+          Text(
+            "Make sure at least one source is enabled in Local MCP and toggled ON in Remote Source Consent above. Then generate a one-time pairing code and either enter it in the OAuth sign-in screen or paste the copied AI Prompt into your assistant."
+          )
+          .font(.caption)
+          .foregroundStyle(.secondary)
+
+          HStack(spacing: 8) {
+            Button("Generate One-Time Pairing Code") {
+              Task { await mcpVM.issuePairingCode() }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(mcpVM.isCloudBusy || !mcpVM.isCloudDeviceBound)
+
+            Spacer()
+          }
         }
 
         if let request = mcpVM.activePairingRequest {
@@ -497,7 +599,33 @@ private struct CloudPairingAndGrantsCard: View {
             HStack {
               Text(request.pairCode)
                 .font(.title.monospacedDigit().weight(.bold))
+                .textSelection(.enabled)
               Spacer()
+              Button {
+                copyToClipboard(request.pairCode, label: "code")
+              } label: {
+                Label(
+                  copiedLabel == "code" ? "Copied!" : "Copy Code",
+                  systemImage: copiedLabel == "code" ? "checkmark" : "doc.on.doc"
+                )
+              }
+              .buttonStyle(.bordered)
+              .controlSize(.small)
+
+              Button {
+                copyToClipboard(
+                  buildAssistantPrompt(pairCode: request.pairCode),
+                  label: "prompt-code"
+                )
+              } label: {
+                Label(
+                  copiedLabel == "prompt-code" ? "Copied Prompt!" : "Copy Prompt with Code",
+                  systemImage: copiedLabel == "prompt-code" ? "checkmark" : "sparkles"
+                )
+              }
+              .buttonStyle(.borderedProminent)
+              .controlSize(.small)
+
               RelayPill(
                 text: mcpVM.pairingSecondsRemaining > 0
                   ? "Expires in \(mcpVM.pairingSecondsRemaining)s" : "Expired",
@@ -522,7 +650,7 @@ private struct CloudPairingAndGrantsCard: View {
               }
             } else {
               Text(
-                "Enter this code in your remote AI client. An approval prompt will appear above when it connects."
+                "Enter this code in your remote AI client's OAuth screen (or paste the prompt into your assistant). An approval prompt will appear above when it connects."
               )
               .font(.caption)
               .foregroundStyle(.secondary)
