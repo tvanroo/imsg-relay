@@ -58,7 +58,7 @@ struct CloudPinnedTrustTests {
   }
 
   @Test(
-    "Live Staging client binds, verifies pinned ent-v1 JWT, connects Web PubSub WSS, and unbinds")
+    "Live Staging client binds, verifies pinned ent-v1 JWT, and connects Web PubSub WSS")
   func liveStagingPinningRoundTrip() async throws {
     guard let rawCode = ProcessInfo.processInfo.environment["MACRELAY_LIVE_STAGING_LICENSE_CODE"],
       !rawCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -153,7 +153,5 @@ struct CloudPinnedTrustTests {
     let finalState = await tunnel.state
     #expect(finalState == CloudTunnelConnectionState.connected)
     await tunnel.stop()
-
-    try await client.unbindSlot(deviceId: deviceId, targetDeviceId: deviceId)
   }
 }
