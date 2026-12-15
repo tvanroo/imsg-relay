@@ -10,7 +10,7 @@ FEED_ENV="staging"
 DMG_PATH=""
 OUT_PATH=""
 ENCLOSURE_URL=""
-TAG="mac-relay-v${VERSION}"
+TAG=""
 SIGN_UPDATE="${SIGN_UPDATE:-$ROOT_DIR/.build/artifacts/sparkle/Sparkle/bin/sign_update}"
 
 STAGING_PUBKEY_B64="o4kHyMdmSiw8f6Ggs1qFUhdv9XunTKP3elG+imkQcwU="
@@ -56,6 +56,9 @@ if ! [[ "$BUILD_NUMBER" =~ ^[0-9]+$ ]] || (( 10#$BUILD_NUMBER <= 1 )); then
   die "--build-number must be an integer > 1"
 fi
 
+if [[ -z "$TAG" ]]; then
+  TAG="mac-relay-v${VERSION}"
+fi
 if [[ -z "$DMG_PATH" ]]; then
   DMG_PATH="$ROOT_DIR/dist/Mac-Relay-${VERSION}-arm64.dmg"
 fi
