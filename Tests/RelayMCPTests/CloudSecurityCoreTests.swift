@@ -343,6 +343,32 @@ struct EntitlementVerifierTests {
     #expect(throws: EntitlementVerificationError.unsupportedType("mr-device+jwt")) {
       try verifier.verify("\(hdr).\(pay).\(sig)", expectedThumbprint: jkt, now: now)
     }
+
+    // Reject alg != "EdDSA" ("HS256", "RS256", "none") — both unsigned and signed forms
+    for badAlg in ["HS256", "RS256", "none"] {
+      let badHdr = Base64URLCodec.encode(
+        try encoder.encode(
+          EntitlementTokenHeader(alg: badAlg, typ: EntitlementVerifier.expectedType, kid: "k1")))
+      let nonEmptySig = Base64URLCodec.encode(
+        try issuerKey.signature(for: Data("\(badHdr).\(pay)".utf8)))
+      #expect(throws: EntitlementVerificationError.unsupportedAlgorithm(badAlg)) {
+        try verifier.verify("\(badHdr).\(pay).\(nonEmptySig)", expectedThumbprint: jkt, now: now)
+      }
+    }
+    let noneHdr = Base64URLCodec.encode(
+      try encoder.encode(
+        EntitlementTokenHeader(alg: "none", typ: EntitlementVerifier.expectedType, kid: "k1")))
+    #expect(throws: EntitlementVerificationError.malformedToken) {
+      try verifier.verify("\(noneHdr).\(pay).", expectedThumbprint: jkt, now: now)
+    }
+
+    // Reject wrong issuer signing key under known kid
+    let wrongIssuerKey = Curve25519.Signing.PrivateKey()
+    let wrongKeyJWT = try EntitlementVerifier.sign(
+      claims: makeClaims(thumbprint: jkt), kid: "k1", privateKey: wrongIssuerKey)
+    #expect(throws: EntitlementVerificationError.invalidSignature) {
+      try verifier.verify(wrongKeyJWT, expectedThumbprint: jkt, now: now)
+    }
   }
 }
 

@@ -94,6 +94,30 @@ struct MCPServerGuardsTests {
     let blockedPayload = try JSONDecoder().decode(
       MCPErrorPayload.self, from: Data(blockedText.utf8))
     #expect(blockedPayload.code == .previewBlocked)
+
+    // Exact 500,000-byte preview passes pre-egress boundary check cleanly
+    let exact500kMock = MockSizeCapReadModelService(
+      page: escapingPage,
+      previewBytes: 500_000,
+      previewBase64Override: String(repeating: "A", count: 666_668)
+    )
+    let exact500kServer = MCPServer(service: exact500kMock)
+    let exact500kResp = try await MCPTestFixtures.callServer(
+      exact500kServer,
+      request: [
+        "jsonrpc": .string("2.0"),
+        "id": .int(4),
+        "method": .string("tools/call"),
+        "params": .object([
+          "name": .string("photo_preview"),
+          "arguments": .object([
+            "source": .string("photos"), "id": .string(String(repeating: "P", count: 24)),
+          ]),
+        ]),
+      ]
+    )
+    #expect(exact500kResp["result"]?["isError"] != .bool(true))
+    #expect(exact500kResp["result"]?["structuredContent"]?["bytes"] == .int(500_000))
   }
 
   @Test("Consent revocation, TCC denial, and request timeout return structured tool errors safely")

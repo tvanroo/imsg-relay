@@ -282,6 +282,88 @@ struct PhotoPreviewAndAdaptersTests {
     }
   }
 
+  @Test(
+    "photo_preview rejects MIME-spoofed bytes and Apple ProRAW / DNG assets with PREVIEW_BLOCKED")
+  func photoPreviewRejectsMimeSpoofAndProRAW() async throws {
+    let spoofData = Data("<script>alert('not-a-jpeg')</script>".utf8)
+    #expect {
+      _ = try PhotoPreviewSanitizer.sanitizeStillImage(data: spoofData)
+    } throws: { err in
+      (err as? MCPErrorPayload)?.code == .previewBlocked
+    }
+
+    // Minimal TIFF/DNG little-endian header + TIFF IFD for ProRAW/RAW rejection paths
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let policyStore = MCPPolicyStore(fileURL: dir.appendingPathComponent("mcp-policy.json"))
+    try policyStore.setLocalEnabled(.photos, enabled: true)
+    try policyStore.setRemoteEnabled(.photos, enabled: true)
+    try policyStore.setPhotoPreviewAllowed(true)
+
+    let validJPEG = try makeSensitiveTestJPEG(width: 640, height: 480)
+    let photosProvider = MockPhotosLibraryProvider(authState: .authorized)
+    let spoofAsset = PhotosAssetDescriptor(
+      localIdentifier: "SPOOF-UUID-001/L0/001",
+      creationDate: Date(timeIntervalSince1970: 1_765_740_400),
+      mediaType: "image",
+      pixelWidth: 640,
+      pixelHeight: 480,
+      resources: [
+        PhotosResourceDescriptor(
+          resourceID: "spoof-1",
+          kind: .originalPhoto,
+          archivedFilename: "original.jpg",
+          originalFilename: "IMG_SPOOF.JPG",
+          uti: "public.jpeg",
+          isLocallyAvailable: true
+        )
+      ]
+    )
+    photosProvider.upsertAsset(spoofAsset, componentPayloads: ["original.jpg": spoofData])
+
+    let prorawAsset = PhotosAssetDescriptor(
+      localIdentifier: "PRORAW-UUID-002/L0/001",
+      creationDate: Date(timeIntervalSince1970: 1_765_740_350),
+      mediaType: "image",
+      pixelWidth: 4032,
+      pixelHeight: 3024,
+      resources: [
+        PhotosResourceDescriptor(
+          resourceID: "proraw-1",
+          kind: .originalPhoto,
+          archivedFilename: "original.dng",
+          originalFilename: "IMG_PRORAW.DNG",
+          uti: "com.apple.proraw",
+          isLocallyAvailable: true
+        )
+      ]
+    )
+    photosProvider.upsertAsset(prorawAsset, componentPayloads: ["original.dng": validJPEG])
+
+    let service = LiveReadModelService(
+      policyStore: policyStore,
+      tccChecker: StaticTCCAuthorizationChecker(),
+      tokenCodec: MCPTokenCodec(key: SymmetricKey(size: .bits256)),
+      messages: InMemoryFixtureReadBackend(),
+      photos: PhotosSourceAdapter(provider: photosProvider),
+      notes: InMemoryFixtureReadBackend(),
+      voiceMemos: InMemoryFixtureReadBackend(),
+      contacts: InMemoryFixtureReadBackend()
+    )
+    let caller = MCPCallerKind.remote(
+      grantID: "g-spoof", approvedSources: [.photos], previewAllowed: true)
+    let page = try await service.listItems(source: .photos, limit: 10, cursor: nil, caller: caller)
+    #expect(page.items.count == 2)
+    for item in page.items {
+      do {
+        _ = try await service.previewPhoto(id: item.id, caller: caller)
+        Issue.record("Expected PREVIEW_BLOCKED for \(item.id)")
+      } catch let err as MCPErrorPayload {
+        #expect(err.code == .previewBlocked)
+      }
+    }
+  }
+
   @Test("Live SQLite adapters for Messages, Notes, Voice Memos, Contacts, and --fixture-dir loader")
   func liveAdaptersAndFixtureDirLoader() async throws {
     let dir = try makeTempDir()
