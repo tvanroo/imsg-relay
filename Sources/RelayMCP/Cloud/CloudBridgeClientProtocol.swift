@@ -343,4 +343,11 @@ public protocol CloudBridgeClientProtocol: Sendable {
   func listGrants(deviceId: String) async throws -> [CloudAuthorizedGrant]
   func revokeGrant(deviceId: String, grantId: String) async throws
   func syncRemotePolicy(deviceId: String, policy: MCPPolicySnapshot) async throws -> Int
+  func requestManageLink(deviceId: String) async throws -> URL
+}
+
+extension CloudBridgeClientProtocol {
+  public func requestManageLink(deviceId: String) async throws -> URL {
+    URL(string: "https://mac-relay.com/manage")!
+  }
 }

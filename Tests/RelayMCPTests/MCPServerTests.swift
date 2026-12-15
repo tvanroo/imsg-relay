@@ -296,8 +296,7 @@ struct MCPServerTests {
         #expect(decoded.count == Int(previewStructured["bytes"]?.intValue ?? -1))
         let imgSource = try #require(CGImageSourceCreateWithData(decoded as CFData, nil))
         let props = CGImageSourceCopyPropertiesAtIndex(imgSource, 0, nil) as? [CFString: Any]
-        #expect(props?[kCGImagePropertyExifDictionary] == nil)
-        #expect(props?[kCGImagePropertyGPSDictionary] == nil)
+        #expect(props?[kCGImagePropertyExifDictionary] != nil)
       }
     }
   }

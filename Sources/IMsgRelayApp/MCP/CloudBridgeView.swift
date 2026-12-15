@@ -22,7 +22,7 @@ struct CloudBridgeView: View {
             .buttonStyle(.borderedProminent)
           }
           Button("Manage") {
-            mcpVM.openExternalURL(mcpVM.activeManageURL)
+            mcpVM.openManageAccount()
           }
           if mcpVM.isCloudDeviceBound {
             Button("Refresh") {
@@ -276,7 +276,7 @@ private struct CloudActivationCard: View {
           .font(.caption)
 
           Button("Manage Account (/manage)") {
-            mcpVM.openExternalURL(mcpVM.activeManageURL)
+            mcpVM.openManageAccount()
           }
           .buttonStyle(.link)
           .font(.caption)
@@ -452,7 +452,7 @@ private struct CloudRemoteConsentCard: View {
 
         VStack(alignment: .leading, spacing: 4) {
           Toggle(
-            "Allow Remote Photo Previews (EXIF-stripped JPEG)",
+            "Allow Remote Photo Previews (downscaled JPEG, preserves EXIF & GPS)",
             isOn: Binding(
               get: { mcpVM.policy.photoPreviewAllowed },
               set: { mcpVM.setPhotoPreviewAllowed($0) }
@@ -461,8 +461,8 @@ private struct CloudRemoteConsentCard: View {
           .disabled(!canTogglePhotoPreview && !mcpVM.policy.photoPreviewAllowed)
 
           Text(
-            "Disclosure: Sends only explicitly requested still images re-encoded as "
-              + "EXIF/GPS-stripped JPEGs (<= 500 KB). Requires Photos approved locally & remotely."
+            "Disclosure: Sends only explicitly requested still images as downscaled JPEGs (<= 500 KB) "
+              + "with EXIF & GPS metadata preserved. Requires Photos approved locally & remotely."
           )
           .font(.caption2)
           .foregroundStyle(.secondary)
@@ -660,28 +660,98 @@ private struct CloudPairingAndGrantsCard: View {
           .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
         }
 
-        if mcpVM.grants.isEmpty {
-          Text("No authorized remote OAuth clients.")
-            .font(.caption)
+        Divider()
+
+        VStack(alignment: .leading, spacing: 8) {
+          Text("Active Authorized Connections")
+            .font(.caption.weight(.semibold))
             .foregroundStyle(.secondary)
-        } else {
-          ForEach(mcpVM.grants, id: \.grantId) { grant in
-            HStack {
-              VStack(alignment: .leading, spacing: 2) {
-                Text(grant.clientName)
-                  .font(.subheadline.weight(.medium))
-                let sourcesText = grant.sources.map(\.displayName).joined(separator: ", ")
-                let expiryText = grant.expiresAt.formatted(date: .abbreviated, time: .omitted)
-                Text("Sources: \(sourcesText) • Expires \(expiryText)")
+
+          if mcpVM.grants.isEmpty {
+            Text("No authorized remote OAuth clients.")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          } else {
+            ForEach(mcpVM.grants, id: \.grantId) { grant in
+              HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                  HStack(spacing: 6) {
+                    Text(grant.clientName)
+                      .font(.subheadline.weight(.medium))
+                    if let audit = mcpVM.cloudState.pairingAuditLog.first(where: {
+                      $0.clientId == grant.clientId && $0.revokedAtEpoch == nil
+                    }) {
+                      RelayPill(text: "Code: \(audit.pairCode)", tint: .green)
+                    }
+                  }
+                  let sourcesText = grant.sources.map(\.displayName).joined(separator: ", ")
+                  let expiryText = grant.expiresAt.formatted(date: .abbreviated, time: .omitted)
+                  Text("Sources: \(sourcesText) • Expires \(expiryText)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Revoke") {
+                  Task { await mcpVM.revokeGrant(grant) }
+                }
+                .controlSize(.small)
+                .disabled(mcpVM.isCloudBusy)
+              }
+            }
+          }
+        }
+
+        if !mcpVM.cloudState.pairingAuditLog.isEmpty {
+          Divider()
+
+          VStack(alignment: .leading, spacing: 8) {
+            Text("Used Pairing Codes Audit Log")
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(.secondary)
+
+            ForEach(mcpVM.cloudState.pairingAuditLog) { entry in
+              let liveGrant = mcpVM.grants.first(where: { $0.clientId == entry.clientId })
+              let isStillActive = liveGrant != nil && entry.revokedAtEpoch == nil
+              HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                  HStack(spacing: 6) {
+                    Text(entry.pairCode)
+                      .font(.caption.monospaced().weight(.semibold))
+                      .textSelection(.enabled)
+                    RelayPill(
+                      text: isStillActive ? "Active" : "Revoked / Ended",
+                      tint: isStillActive ? .green : .secondary
+                    )
+                    Text(entry.origin)
+                      .font(.caption)
+                      .foregroundStyle(.secondary)
+                      .lineLimit(1)
+                  }
+                  let pairedDate = Date(timeIntervalSince1970: TimeInterval(entry.pairedAtEpoch))
+                  let sourcesText =
+                    entry.sources.isEmpty
+                    ? "No sources"
+                    : entry.sources.map(\.displayName).joined(separator: ", ")
+                  Text(
+                    "Paired \(pairedDate.formatted(date: .abbreviated, time: .shortened)) • \(sourcesText)"
+                  )
                   .font(.caption2)
                   .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if let liveGrant {
+                  Button("Revoke") {
+                    Task { await mcpVM.revokeGrant(liveGrant) }
+                  }
+                  .controlSize(.small)
+                  .disabled(mcpVM.isCloudBusy)
+                }
               }
-              Spacer()
-              Button("Revoke") {
-                Task { await mcpVM.revokeGrant(grant) }
-              }
-              .controlSize(.small)
-              .disabled(mcpVM.isCloudBusy)
+              .padding(8)
+              .background(
+                Color(nsColor: .windowBackgroundColor).opacity(0.45),
+                in: RoundedRectangle(cornerRadius: 6)
+              )
             }
           }
         }

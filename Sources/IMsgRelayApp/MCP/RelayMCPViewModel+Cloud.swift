@@ -242,6 +242,7 @@ extension RelayMCPViewModel {
     }
     policy = policyStore.reload()
 
+    let nowEpoch = Int64(Date().timeIntervalSince1970)
     _ = try? identityStore.updateSnapshot { snapshot in
       snapshot.selectedSlot = nil
       snapshot.maskedCode = nil
@@ -252,6 +253,9 @@ extension RelayMCPViewModel {
       snapshot.trialExpiresAtEpoch = nil
       snapshot.cachedEntitlementJWT = nil
       snapshot.cloudBridgeEnabled = false
+      for idx in snapshot.pairingAuditLog.indices where snapshot.pairingAuditLog[idx].revokedAtEpoch == nil {
+        snapshot.pairingAuditLog[idx].revokedAtEpoch = nowEpoch
+      }
     }
     cloudState = identityStore.snapshot()
     remoteStatus = nil
@@ -427,6 +431,9 @@ extension RelayMCPViewModel {
         requestId: request.requestId,
         approved: approved
       )
+      if approved {
+        recordPairingAudit(for: request, fallbackCode: request.pairCode)
+      }
       clearPairingRequest()
       await refreshCloudStatus()
       cloudStatusMessage = approved ? "Approved pairing request." : "Denied pairing request."
@@ -443,11 +450,70 @@ extension RelayMCPViewModel {
 
     do {
       try await cloudClient.revokeGrant(deviceId: deviceID, grantId: grant.grantId)
+      markPairingAuditRevoked(clientId: grant.clientId)
       await refreshCloudStatus()
       cloudStatusMessage = "Revoked access for \(grant.clientName)."
       cloudErrorMessage = nil
     } catch {
       cloudErrorMessage = error.localizedDescription
+    }
+  }
+
+  func openManageAccount() {
+    guard
+      cloudBridgeEnvironment.isLive,
+      isCloudDeviceBound,
+      !isCloudTrialActive,
+      let deviceID = cloudState.deviceId
+    else {
+      openExternalURL(activeManageURL)
+      return
+    }
+    Task {
+      if let url = try? await cloudClient.requestManageLink(deviceId: deviceID) {
+        openExternalURL(url)
+      } else {
+        openExternalURL(activeManageURL)
+      }
+    }
+  }
+
+  func recordPairingAudit(for request: CloudPairingRequest, fallbackCode: String?) {
+    let code = request.pairCode.isEmpty ? (fallbackCode ?? "") : request.pairCode
+    guard !code.isEmpty else { return }
+    let entryId = request.requestId.isEmpty ? UUID().uuidString.lowercased() : request.requestId
+    let entry = CloudPairingAuditEntry(
+      id: entryId,
+      pairCode: code,
+      clientId: request.clientId,
+      origin: request.origin.isEmpty ? "Remote MCP Client" : request.origin,
+      sources: request.requestedSources.isEmpty
+        ? Array(policy.remote).sorted { $0.rawValue < $1.rawValue }
+        : Array(request.requestedSources).sorted { $0.rawValue < $1.rawValue },
+      pairedAtEpoch: Int64(Date().timeIntervalSince1970)
+    )
+    if let updated = try? identityStore.updateSnapshot({ snapshot in
+      snapshot.pairingAuditLog.removeAll { $0.id == entry.id }
+      snapshot.pairingAuditLog.insert(entry, at: 0)
+      if snapshot.pairingAuditLog.count > 200 {
+        snapshot.pairingAuditLog = Array(snapshot.pairingAuditLog.prefix(200))
+      }
+    }) {
+      cloudState = updated
+    }
+  }
+
+  func markPairingAuditRevoked(clientId: String) {
+    let nowEpoch = Int64(Date().timeIntervalSince1970)
+    if let updated = try? identityStore.updateSnapshot({ snapshot in
+      for idx in snapshot.pairingAuditLog.indices
+      where snapshot.pairingAuditLog[idx].clientId == clientId
+        && snapshot.pairingAuditLog[idx].revokedAtEpoch == nil
+      {
+        snapshot.pairingAuditLog[idx].revokedAtEpoch = nowEpoch
+      }
+    }) {
+      cloudState = updated
     }
   }
 

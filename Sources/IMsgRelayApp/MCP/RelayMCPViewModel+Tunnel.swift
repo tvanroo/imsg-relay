@@ -218,6 +218,9 @@ extension RelayMCPViewModel {
         requestId: request.requestId,
         approved: approved
       )
+      if approved {
+        recordPairingAudit(for: request, fallbackCode: activePairingRequest?.pairCode)
+      }
       if activePairingRequest?.requestId.isEmpty == true
         || activePairingRequest?.pairCode == request.pairCode
       {

@@ -74,6 +74,9 @@ public enum PhotoPreviewSanitizer {
         throw MCPErrorPayload.previewBlocked()
       }
 
+      let sourceProps =
+        CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any] ?? [:]
+
       for quality in qualitySteps {
         let outData = NSMutableData()
         guard
@@ -87,15 +90,26 @@ public enum PhotoPreviewSanitizer {
           throw MCPErrorPayload.previewBlocked()
         }
 
-        let encodeProps: [CFString: Any] = [
-          kCGImageDestinationLossyCompressionQuality: quality
+        var encodeProps: [CFString: Any] = [
+          kCGImageDestinationLossyCompressionQuality: quality,
+          kCGImagePropertyOrientation: 1,
         ]
+        for key in [
+          kCGImagePropertyExifDictionary,
+          kCGImagePropertyGPSDictionary,
+          kCGImagePropertyTIFFDictionary,
+          kCGImagePropertyIPTCDictionary,
+        ] {
+          if let value = sourceProps[key] {
+            encodeProps[key] = value
+          }
+        }
         CGImageDestinationAddImage(destination, strippedImage, encodeProps as CFDictionary)
         guard CGImageDestinationFinalize(destination) else {
           continue
         }
 
-        let jpegData = stripNonJFIFMetadataSegments(outData as Data)
+        let jpegData = outData as Data
         if jpegData.count >= 1, jpegData.count <= maxByteCount,
           verifyDecodedDimensions(jpegData, expectedWidth: width, expectedHeight: height)
         {

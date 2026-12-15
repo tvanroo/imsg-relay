@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import RelayReadModel
 
 public struct CloudPlan: RawRepresentable, Codable, Hashable, Sendable {
   public static let standardMonthly = CloudPlan(rawValue: "standard_monthly")
@@ -158,6 +159,34 @@ public struct MacProofClaims: Codable, Equatable, Sendable {
   }
 }
 
+public struct CloudPairingAuditEntry: Codable, Equatable, Sendable, Identifiable {
+  public let id: String
+  public let pairCode: String
+  public let clientId: String
+  public let origin: String
+  public let sources: [MCPSource]
+  public let pairedAtEpoch: Int64
+  public var revokedAtEpoch: Int64?
+
+  public init(
+    id: String,
+    pairCode: String,
+    clientId: String,
+    origin: String,
+    sources: [MCPSource],
+    pairedAtEpoch: Int64,
+    revokedAtEpoch: Int64? = nil
+  ) {
+    self.id = id
+    self.pairCode = pairCode
+    self.clientId = clientId
+    self.origin = origin
+    self.sources = sources
+    self.pairedAtEpoch = pairedAtEpoch
+    self.revokedAtEpoch = revokedAtEpoch
+  }
+}
+
 public struct CloudStateSnapshot: Codable, Equatable, Sendable {
   public var deviceId: String?
   public var selectedSlot: Int?
@@ -171,6 +200,7 @@ public struct CloudStateSnapshot: Codable, Equatable, Sendable {
   public var keepAwakeOnAC: Bool
   public var cloudBridgeEnabled: Bool
   public var serverEpoch: Int
+  public var pairingAuditLog: [CloudPairingAuditEntry]
 
   public static let empty = CloudStateSnapshot()
 
@@ -186,7 +216,8 @@ public struct CloudStateSnapshot: Codable, Equatable, Sendable {
     cachedEntitlementJWT: String? = nil,
     keepAwakeOnAC: Bool = false,
     cloudBridgeEnabled: Bool = false,
-    serverEpoch: Int = 0
+    serverEpoch: Int = 0,
+    pairingAuditLog: [CloudPairingAuditEntry] = []
   ) {
     self.deviceId = deviceId
     if let selectedSlot, (1...3).contains(selectedSlot) {
@@ -204,6 +235,7 @@ public struct CloudStateSnapshot: Codable, Equatable, Sendable {
     self.keepAwakeOnAC = keepAwakeOnAC
     self.cloudBridgeEnabled = cloudBridgeEnabled
     self.serverEpoch = max(0, serverEpoch)
+    self.pairingAuditLog = pairingAuditLog
   }
 
   public init(from decoder: Decoder) throws {
@@ -249,6 +281,8 @@ public struct CloudStateSnapshot: Codable, Equatable, Sendable {
     self.cloudBridgeEnabled =
       try container.decodeIfPresent(Bool.self, forKey: .cloudBridgeEnabled) ?? false
     self.serverEpoch = epoch
+    self.pairingAuditLog =
+      try container.decodeIfPresent([CloudPairingAuditEntry].self, forKey: .pairingAuditLog) ?? []
   }
 
   public mutating func setLicenseCode(_ code: CrockfordLicenseCode) {

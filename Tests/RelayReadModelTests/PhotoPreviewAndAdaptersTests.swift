@@ -87,7 +87,7 @@ struct PhotoPreviewAndAdaptersTests {
   }
 
   @Test(
-    "photo_preview orients, downsamples <= 1024px, caps <= 500_000B, strips EXIF/GPS/ICC/thumbnail, and blocks RAW/video/live/cloud"
+    "photo_preview orients, downsamples <= 1024px, caps <= 500_000B, preserves EXIF/GPS, and blocks RAW/video/live/cloud"
   )
   func photoPreviewSanitizationAndBlocking() async throws {
     let dir = try makeTempDir()
@@ -239,14 +239,11 @@ struct PhotoPreviewAndAdaptersTests {
 
     let decodedJPEG = try #require(Data(base64Encoded: preview.base64Data))
     #expect(decodedJPEG.count == preview.bytes)
-    #expect(!jpegContainsAnyMetadataMarker(decodedJPEG))
 
     let src = try #require(CGImageSourceCreateWithData(decodedJPEG as CFData, nil))
     let props = try #require(CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any])
-    #expect(props[kCGImagePropertyExifDictionary] == nil)
-    #expect(props[kCGImagePropertyGPSDictionary] == nil)
-    #expect(props[kCGImagePropertyTIFFDictionary] == nil)
-    #expect(props[kCGImagePropertyIPTCDictionary] == nil)
+    #expect(props[kCGImagePropertyExifDictionary] != nil)
+    #expect(props[kCGImagePropertyGPSDictionary] != nil)
     #expect(props[kCGImagePropertyPixelWidth] as? Int == preview.width)
     #expect(props[kCGImagePropertyPixelHeight] as? Int == preview.height)
 

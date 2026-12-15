@@ -231,6 +231,15 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
     return try verifyAndPersist(jwt, deviceId: devId)
   }
 
+  public func requestManageLink(deviceId: String) async throws -> URL {
+    let devId = try validateDevice(id: deviceId)
+    let res = try await req("POST", "/v1/manage/link", [:], try deviceAuth(devId), .manage)
+    guard let urlStr = res["url"]?.stringValue, let url = URL(string: urlStr) else {
+      throw badRes("Missing /v1/manage/link url.")
+    }
+    return url
+  }
+
   public func fetchStatus(deviceId: String) async throws -> CloudRemoteStatus {
     let devId = try validateDevice(id: deviceId)
     let v = try await refreshEntitlement(deviceId: devId)
