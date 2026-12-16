@@ -83,6 +83,7 @@ public struct HarnessEnvironment: Sendable {
     let userLocalCandidates = [
       homeDirectory.appendingPathComponent(".local/bin/\(command)"),
       homeDirectory.appendingPathComponent(".npm-global/bin/\(command)"),
+      homeDirectory.appendingPathComponent(".antigravity/antigravity/bin/\(command)"),
     ]
     for candidate in userLocalCandidates where fm.isExecutableFile(atPath: candidate.path) {
       return candidate

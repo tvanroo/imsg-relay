@@ -273,6 +273,12 @@ public struct JSONConfigEditor: Sendable {
   }
 
   private func parseRootObject(_ data: Data) throws -> [String: Any] {
+    if data.isEmpty
+      || (String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        .isEmpty == true)
+    {
+      return [:]
+    }
     let parsed: Any
     do {
       parsed = try JSONSerialization.jsonObject(with: data, options: [])

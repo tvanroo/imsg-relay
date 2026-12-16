@@ -96,7 +96,12 @@ extension RelayMCPViewModel {
     case .notApplicable:
       harnessMessages[harness] = "CLI probe not applicable for \(harness.displayName)."
     case .cliUnavailable:
-      harnessMessages[harness] = "CLI binary not found on PATH."
+      if harnessDetections.first(where: { $0.harness == harness })?.status == .configured {
+        harnessMessages[harness] =
+          "Configured via config file (optional CLI binary not on PATH)."
+      } else {
+        harnessMessages[harness] = "CLI binary not found on PATH (config file install still works)."
+      }
     case .passed(let summary):
       let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
       harnessMessages[harness] =
