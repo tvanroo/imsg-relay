@@ -1,6 +1,6 @@
-# Google Cloud OAuth Setup Guide (`iMsg Relay`)
+# Connect Google accounts in Mac Relay
 
-`iMsg Relay` runs locally on your Mac and authenticates directly to your own Google Cloud OAuth Desktop client (no third-party relay server ever sees your messages or tokens). Setup takes about 2 minutes.
+`iMsg Relay` runs locally on your Mac and authenticates directly to your own Google Cloud OAuth Desktop client (no third-party relay server ever sees your messages or tokens).
 
 ---
 
@@ -26,11 +26,11 @@ In the left menu, open **Google Auth Platform** (previously called *OAuth consen
    - User support email & Developer contact email: your email address
    - Save.
 2. **Audience:**
-   - **If you use Google Workspace (recommended):** Choose **Internal**. No Google verification is required, no warning screen appears, and refresh tokens persist indefinitely.
-   - **If you use a personal `@gmail.com` account:** Choose **External**, add your own email under **Test users**, and then click **Publish App** (move Publishing Status from *Testing* to *In production*).
-     > **Why Production?** Google revokes OAuth refresh tokens every **7 days** for External apps left in *Testing* mode. In *In production* mode, you'll click **Advanced → Go to iMsg Relay (unsafe)** once during your personal sign-in, and your refresh token will persist without weekly re-auth.
+   - Choose **Internal** for an organization-only client. A personal Gmail account needs a separate **External** client unless your existing client already supports external accounts.
+   - For **External** in testing, add the intended Google account as a test user. You may need to reconnect periodically. Check the app name, publisher and requested permissions before accepting.
+
 3. **Data Access (Scopes):**
-   `iMsg Relay` requests these scopes during PKCE loopback sign-in:
+   `iMsg Relay` requests these scopes for primary account sign-in:
    - `https://www.googleapis.com/auth/gmail.insert` — insert archived text emails with labels & original timestamps
    - `https://www.googleapis.com/auth/gmail.labels` — resolve/create `iMessage` labels
    - `https://www.googleapis.com/auth/gmail.readonly` — verify account profile and labels
@@ -47,11 +47,23 @@ In the left menu, open **Google Auth Platform** (previously called *OAuth consen
 
 ## Step 5: Sign In from `iMsg Relay`
 
-1. Open **iMsg Relay → Settings → Account**.
+1. Open **Mac Relay → Messages → Gmail → Primary**.
 2. Select **Google Workspace (Internal)** or **Personal Gmail**.
 3. Paste your **Client ID** and **Client Secret**, click **Save Secret** (stored in macOS Keychain under `com.imsg-relay.google-oauth`), then click **Sign in with Google**.
 4. Approve the browser OAuth prompt. The local loopback listener (`127.0.0.1:<ephemeral-port>`) receives the code automatically.
-5. Click **Run Smoke Test** in **Settings → Account** to confirm Gmail labels, 2-message threading, and People API access all pass.
+5. The optional primary smoke test inserts two synthetic emails and reads Google Contacts. It is unnecessary for connecting another account.
+
+## Add another inbox
+
+1. Go to **Messages → Gmail → Accounts → Add account**. Enter the primary email of the Google account you will choose in the browser. Give it a name like Personal.
+2. Choose **iMessage** or **SMS**, then **Only selected chats**. For an initial test choose your own conversation from the recent chats list. Leave images, files and contact enrichment off. Added inboxes exclude RCS.
+3. Under **Google sign-in**, use the same setup only if the original client accepts this account. Otherwise enter the separate Desktop client details here. Sign in as the exact address you entered. A mismatch stops setup.
+4. The account stays off until you click **Enable** and confirm the summary. First activation starts at the newest message already on the Mac. Only later eligible messages are copied. Allow time for batching, then look under the configured Gmail label in this inbox.
+5. Connect your assistant to that same inbox and ask it to search for a distinctive phrase in a new test message. Assistant availability varies. Calendar access and actions require separate permissions.
+
+**While an account is off**, it receives no new transfers. Re-enabling catches up on missed messages using the current filters, including any expanded selection. Editing an account turns it off for review. Removing it stops the route and clears its local sign-in. Copies in Google and local delivery history remain. Adding the mailbox again starts a fresh route. To withdraw the provider grant, use your Google account settings.
+
+Each added account uses separate Keychain entries and a separate delivery database. Messages request Google email identity, Gmail insert and label permissions. Enabling contact enrichment adds contact access and can update people from up to 250 recent chats independently of message filters. Message headers can include locally resolved contact information even with enrichment off. Contact changes back to Apple, manual backfill, smoke tests and the CLI apply to the primary account only. The Overview switch controls all Google routes in the Mac app.
 
 ---
 

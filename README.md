@@ -2,7 +2,7 @@
 
 **Your local macOS hub for unlocking Apple data — bridge iMessage/SMS to Gmail for unified AI agent access and archive Apple Photos, Voice Memos, Notes, and Contacts to Immich, NAS, S3, or Restic.**
 
-`Mac Relay` (`com.mac-relay.app`, v2.2+) expands `iMsg Relay` (fork of [`openclaw/imsg`](https://github.com/openclaw/imsg)) into a fault-isolated multi-source / multi-destination local macOS archive & relay hub:
+`Mac Relay` (`com.mac-relay.app`) expands `iMsg Relay` (fork of [`openclaw/imsg`](https://github.com/openclaw/imsg)) into a fault-isolated multi-source / multi-destination local macOS archive & relay hub:
 
 1. **Messages → Gmail:** Watches `~/Library/Messages/chat.db` read-only, resolves contacts, batches same-sender bursts, rolls over long threads cleanly under Gmail's 100-message cap, and inserts read-only email threads under a fixed label (default: `iMessage`) so any AI assistant with Gmail access searches emails and texts in a single API call.
 2. **Apple Photos → Immich (Direct API) or SMB/NFS & Backups:**
@@ -57,10 +57,12 @@ open "/Applications/Mac Relay.app"
 ```
 *(For distribution, `VERSION=2.3.1 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh` builds a Developer ID–signed, Apple-notarized, stapled `.dmg`.)*
 
-### 2. Configure Google Cloud OAuth (~2 minutes, for Messages → Gmail)
+### 2. Connect one or more Google accounts
 Follow [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md) to create a **Desktop app** OAuth Client ID with **Gmail API** and **Google People API** enabled:
-- **Google Workspace:** Audience = **Internal** (refresh tokens persist indefinitely).
+- **Google Workspace:** Choose **Internal** only for accounts in your organization.
 - **Personal `@gmail.com`:** Audience = **External**, Publishing Status = **Production** (avoids 7-day Testing expiry).
+
+Open **Messages → Gmail → Primary** for your original inbox. Choose **Accounts → Add account** for each additional inbox. Choose iMessage, SMS or contact enrichment separately. For a small first test, send only your own chat to a personal inbox, with contacts and attachments off. Sign in, review the address and selections, then choose **Enable**. See [how to add and test an inbox](docs/OAUTH_SETUP.md#add-another-inbox).
 
 ### 3. Complete the Proactive Permissions Checklist (`com.mac-relay.app`)
 Click **Mac Relay** in your menu bar → **Open Mac Relay… → Overview → Request & Verify All Permissions**:

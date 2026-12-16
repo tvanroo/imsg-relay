@@ -159,7 +159,9 @@ enum RelayCommand {
         StdoutWriter.writeLine("Opening browser for Google OAuth sign-in...")
         let (email, _) = try await oauth.authorizeInteractive(
           clientID: config.oauthClientID,
-          clientSecret: secret
+          clientSecret: secret,
+          expectedEmail: config.userEmail.isEmpty ? nil : config.userEmail,
+          excludedEmails: try GoogleDestinationsStore().load().map { $0.config.userEmail }
         )
         if !email.isEmpty {
           config.userEmail = email

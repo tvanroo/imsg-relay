@@ -29,7 +29,8 @@ public enum ContactSyncAction: Sendable, Equatable, Identifiable {
     case .appendToApple(let cid, _, let phones, let emails):
       return "apple-append:\(cid):\(phones.joined(separator: ",")):\(emails.joined(separator: ","))"
     case .createInApple(let name, let phones, let emails):
-      return "apple-create:\(name):\(phones.joined(separator: ",")):\(emails.joined(separator: ","))"
+      return
+        "apple-create:\(name):\(phones.joined(separator: ",")):\(emails.joined(separator: ","))"
     case .cleanupAliases(let res, _, let removed):
       return "cleanup:\(res):\(removed.joined(separator: ","))"
     case .skip(let handle, let reason):
@@ -45,7 +46,8 @@ public enum ContactSyncAction: Sendable, Equatable, Identifiable {
       if !emails.isEmpty { parts.append("emails: \(emails.joined(separator: ", "))") }
       return "Apple → Google: Append to \"\(name)\" (\(parts.joined(separator: "; ")))"
     case .createNew(let card, let group):
-      return "Apple → Google: Create \"\(card.displayLabel)\" (\(card.normalizedHandle)) in \"\(group)\""
+      return
+        "Apple → Google: Create \"\(card.displayLabel)\" (\(card.normalizedHandle)) in \"\(group)\""
     case .appendToApple(_, let name, let phones, let emails):
       var parts: [String] = []
       if !phones.isEmpty { parts.append("phones: \(phones.joined(separator: ", "))") }
@@ -57,7 +59,8 @@ public enum ContactSyncAction: Sendable, Equatable, Identifiable {
       if !emails.isEmpty { parts.append(emails.joined(separator: ", ")) }
       return "Google → Apple: Create \"\(name)\" (\(parts.joined(separator: "; ")))"
     case .cleanupAliases(_, let name, let removed):
-      return "Google Cleanup: Remove placeholder \(removed.joined(separator: ", ")) from \"\(name)\" (real email now exists)"
+      return
+        "Google Cleanup: Remove placeholder \(removed.joined(separator: ", ")) from \"\(name)\" (real email now exists)"
     case .skip(let handle, let reason):
       return "Skip \(handle) (\(reason))"
     }
@@ -74,22 +77,25 @@ public struct ContactSyncReport: Sendable, Equatable {
   public init(actions: [ContactSyncAction], dryRun: Bool) {
     self.actions = actions
     self.dryRun = dryRun
-    self.appendedCount = actions.filter {
-      switch $0 {
-      case .appendToExisting, .appendToApple: return true
-      default: return false
-      }
-    }.count
-    self.createdCount = actions.filter {
-      switch $0 {
-      case .createNew, .createInApple: return true
-      default: return false
-      }
-    }.count
-    self.skippedCount = actions.filter {
-      if case .skip = $0 { return true }
-      return false
-    }.count
+    self.appendedCount =
+      actions.filter {
+        switch $0 {
+        case .appendToExisting, .appendToApple: return true
+        default: return false
+        }
+      }.count
+    self.createdCount =
+      actions.filter {
+        switch $0 {
+        case .createNew, .createInApple: return true
+        default: return false
+        }
+      }.count
+    self.skippedCount =
+      actions.filter {
+        if case .skip = $0 { return true }
+        return false
+      }.count
   }
 }
 
@@ -123,6 +129,8 @@ public struct ContactSyncEngine: Sendable {
     config: RelayConfig,
     dryRun: Bool
   ) async throws -> ContactSyncReport {
+    guard config.enableContactEnrichmentSync else { throw RelaySourceError.contactsDisabled }
+    try Task.checkCancellation()
     contactsDirectory.reload()
 
     // Collect own handles so we never create/duplicate a contact for the local user
@@ -143,27 +151,44 @@ public struct ContactSyncEngine: Sendable {
     var seen = Set<String>()
     for raw in handles {
       let norm = normalizer.normalizeHandle(raw, defaultRegion: config.defaultRegion)
-      guard !norm.isEmpty, !normalizer.isShortCode(raw), !ownHandles.contains(norm) else { continue }
+      guard !norm.isEmpty, !normalizer.isShortCode(raw), !ownHandles.contains(norm) else {
+        continue
+      }
       if seen.insert(norm).inserted {
         uniqueNormalized.append(norm)
       }
     }
 
+    try Task.checkCancellation()
     let googleContacts = try await peopleClient.listConnections(clientID: config.oauthClientID)
+    try Task.checkCancellation()
 
     // Index Google Contacts by normalized phone and normalized email
     var googleByPhone: [String: GooglePersonRecord] = [:]
     var googleByEmail: [String: GooglePersonRecord] = [:]
-    for person in googleContacts {
+    // Keep every matching resource on added accounts. A household phone
+    // number may belong to several people, even if one email is unique.
+    var resourcesByPhone: [String: Set<String>] = [:]
+    var resourcesByEmail: [String: Set<String>] = [:]
+    func index(_ person: GooglePersonRecord) {
       for phone in person.phones {
         let norm = normalizer.normalizePhone(phone, defaultRegion: config.defaultRegion)
-        if !norm.isEmpty { googleByPhone[norm] = person }
+        guard !norm.isEmpty else { continue }
+        googleByPhone[norm] = person
+        if config.restrictToSelectedServices {
+          resourcesByPhone[norm, default: []].insert(person.resourceName)
+        }
       }
       for email in person.emails {
         let norm = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !norm.isEmpty { googleByEmail[norm] = person }
+        guard !norm.isEmpty else { continue }
+        googleByEmail[norm] = person
+        if config.restrictToSelectedServices {
+          resourcesByEmail[norm, default: []].insert(person.resourceName)
+        }
       }
     }
+    for person in googleContacts { index(person) }
 
     var actions: [ContactSyncAction] = []
     var groupResourceName: String? = nil
@@ -171,21 +196,26 @@ public struct ContactSyncEngine: Sendable {
     var processedAppleCards = Set<String>()
 
     for handle in uniqueNormalized {
+      try Task.checkCancellation()
       let card = contactsDirectory.resolve(handle: handle)
 
       // Skip handles that don't have a real name in Apple Contacts
-      guard let fullName = card.fullName, !fullName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      guard let fullName = card.fullName,
+        !fullName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else {
         actions.append(.skip(handle: handle, reason: "unnamed_in_apple_contacts"))
         continue
       }
 
       // Avoid processing the same Apple Contact card twice in one run (e.g. phone + email handles)
-      let cardKey = "\(fullName.lowercased())|\(card.phones.sorted().joined(separator: ","))|\(card.emails.sorted().joined(separator: ","))"
+      let cardKey =
+        "\(fullName.lowercased())|\(card.phones.sorted().joined(separator: ","))|\(card.emails.sorted().joined(separator: ","))"
       guard processedAppleCards.insert(cardKey).inserted else {
         continue
       }
 
-      let fingerprint = Self.fingerprint(for: card, bridgePhoneOnly: config.bridgePhoneOnlyContactsWithAlias)
+      let fingerprint = Self.fingerprint(
+        for: card, bridgePhoneOnly: config.bridgePhoneOnlyContactsWithAlias)
       if !dryRun, let cached = try store.syncedContact(for: handle),
         cached.fingerprintHash == fingerprint
       {
@@ -195,19 +225,28 @@ public struct ContactSyncEngine: Sendable {
 
       // Look for an existing Google Contact matching ANY phone or email on this Apple Contact card
       var matchedPerson: GooglePersonRecord? = nil
+      var matches = Set<String>()
       for phone in card.phones {
-        if let found = googleByPhone[phone] {
+        let key = normalizer.normalizePhone(phone, defaultRegion: config.defaultRegion)
+        if let found = googleByPhone[key] {
           matchedPerson = found
-          break
+          if !config.restrictToSelectedServices { break }
+          matches.formUnion(resourcesByPhone[key] ?? [])
         }
       }
-      if matchedPerson == nil {
+      if config.restrictToSelectedServices || matchedPerson == nil {
         for email in card.emails {
-          if let found = googleByEmail[email.lowercased()] {
+          let key = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+          if let found = googleByEmail[key] {
             matchedPerson = found
-            break
+            if !config.restrictToSelectedServices { break }
+            matches.formUnion(resourcesByEmail[key] ?? [])
           }
         }
+      }
+      if matches.count > 1 || matches.contains("") {
+        actions.append(.skip(handle: handle, reason: "ambiguous_google_contact"))
+        continue
       }
 
       // Compute phone-only `@imessage.local` bridge alias ONLY when the contact has no real email
@@ -229,12 +268,18 @@ public struct ContactSyncEngine: Sendable {
         )
         let existingHasRealEmail = existingNormEmails.contains { !$0.hasSuffix("@imessage.local") }
 
-        let missingPhones = card.phones.filter { !existingNormPhones.contains($0) }
+        let missingPhones = card.phones.filter {
+          !existingNormPhones.contains(
+            normalizer.normalizePhone($0, defaultRegion: config.defaultRegion))
+        }
         var desiredEmails = card.emails
         if !existingHasRealEmail, let alias = desiredBridgeAlias {
           desiredEmails.append(alias)
         }
-        let missingEmails = desiredEmails.filter { !existingNormEmails.contains($0.lowercased()) }
+        let missingEmails = desiredEmails.filter {
+          !existingNormEmails.contains(
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        }
 
         if missingPhones.isEmpty && missingEmails.isEmpty {
           if !dryRun {
@@ -258,18 +303,14 @@ public struct ContactSyncEngine: Sendable {
           ))
 
         if !dryRun {
+          try Task.checkCancellation()
           let updated = try await peopleClient.appendContactValues(
             person: existing,
             newPhones: missingPhones,
             newEmails: missingEmails,
             clientID: config.oauthClientID
           )
-          for p in updated.phones {
-            googleByPhone[normalizer.normalizePhone(p, defaultRegion: config.defaultRegion)] = updated
-          }
-          for e in updated.emails {
-            googleByEmail[e.lowercased()] = updated
-          }
+          index(updated)
           try store.upsertSyncedContact(
             handleNormalized: handle,
             googleResourceName: updated.resourceName,
@@ -288,11 +329,13 @@ public struct ContactSyncEngine: Sendable {
         actions.append(.createNew(card: card, groupName: config.contactGroupLabel))
         if !dryRun {
           if groupResourceName == nil && !config.contactGroupLabel.isEmpty {
+            try Task.checkCancellation()
             groupResourceName = try await peopleClient.ensureContactGroup(
               name: config.contactGroupLabel,
               clientID: config.oauthClientID
             )
           }
+          try Task.checkCancellation()
           let created = try await peopleClient.createContact(
             givenName: card.givenName,
             familyName: card.familyName,
@@ -302,12 +345,7 @@ public struct ContactSyncEngine: Sendable {
             groupResourceName: groupResourceName,
             clientID: config.oauthClientID
           )
-          for p in created.phones {
-            googleByPhone[normalizer.normalizePhone(p, defaultRegion: config.defaultRegion)] = created
-          }
-          for e in created.emails {
-            googleByEmail[e.lowercased()] = created
-          }
+          index(created)
           try store.upsertSyncedContact(
             handleNormalized: handle,
             googleResourceName: created.resourceName,
@@ -320,6 +358,7 @@ public struct ContactSyncEngine: Sendable {
     // Phase 2 (Optional Two-Way): Google Contacts -> Apple/iCloud Contacts
     // Never writes `@imessage.local` aliases or unnamed records into Apple Contacts.
     if config.enableTwoWayContactSync {
+      try Task.checkCancellation()
       let appleRecords = try appleWriter.listContacts(defaultRegion: config.defaultRegion)
       var appleByPhone: [String: AppleContactRecord] = [:]
       var appleByEmail: [String: AppleContactRecord] = [:]
@@ -383,6 +422,7 @@ public struct ContactSyncEngine: Sendable {
               addedEmails: missingEmails
             ))
           if !dryRun {
+            try Task.checkCancellation()
             try appleWriter.appendValues(
               contactIdentifier: existing.identifier,
               newPhones: missingPhones,
@@ -394,6 +434,7 @@ public struct ContactSyncEngine: Sendable {
             .createInApple(displayName: displayName, phones: gPhones, emails: gEmails)
           )
           if !dryRun {
+            try Task.checkCancellation()
             try appleWriter.createContact(
               givenName: nil,
               familyName: nil,
@@ -408,6 +449,12 @@ public struct ContactSyncEngine: Sendable {
       if !dryRun {
         contactsDirectory.reload()
       }
+    }
+
+    // Adding an account grants enrichment, never blanket cleanup of unrelated
+    // Google contacts. Only the legacy account has historical alias remediation.
+    guard !config.restrictToSelectedServices else {
+      return ContactSyncReport(actions: actions, dryRun: dryRun)
     }
 
     // Phase 3: Remediation cleanup — strip legacy `@imessage.local` aliases from any Google Contact
@@ -427,7 +474,8 @@ public struct ContactSyncEngine: Sendable {
         $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasSuffix("@imessage.local")
       }
       let realEmails = person.emails.filter {
-        !$0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasSuffix("@imessage.local")
+        !$0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasSuffix(
+          "@imessage.local")
       }
       guard !syntheticAliases.isEmpty && !realEmails.isEmpty else { continue }
 
@@ -438,6 +486,7 @@ public struct ContactSyncEngine: Sendable {
           removedAliases: syntheticAliases
         ))
       if !dryRun {
+        try Task.checkCancellation()
         _ = try await peopleClient.removeSyntheticAliases(
           person: person,
           aliasesToRemove: syntheticAliases,

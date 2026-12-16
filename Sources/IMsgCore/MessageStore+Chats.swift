@@ -322,6 +322,26 @@ extension MessageStore {
     }
   }
 
+  /// The relay's allowlist stores trimmed, case-insensitive identifiers. Check
+  /// the whole chat table, including older chats omitted from a recent list.
+  package func chatIdentifierUniquelyResolves(_ identifier: String, to chatID: Int64) throws -> Bool
+  {
+    let expected = identifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !expected.isEmpty else { return false }
+    return try withConnection { db in
+      let rows = try db.prepareRowIterator("SELECT ROWID AS chat_rowid, chat_identifier FROM chat")
+      var found = false
+      while let row = try rows.failableNext() {
+        let candidate = try stringValue(row, "chat_identifier")
+        guard candidate.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == expected
+        else { continue }
+        guard try int64Value(row, "chat_rowid") == chatID else { return false }
+        found = true
+      }
+      return found
+    }
+  }
+
   public func participants(chatID: Int64) throws -> [String] {
     let query = ParticipantsQuery(chatID: ChatID(rawValue: chatID))
     return try withConnection { db in

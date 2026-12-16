@@ -60,7 +60,8 @@ public struct EmailBuilder: Sendable {
     // `<own-number>@imessage.local` as an external sender or Cc participant.
     var ownHandles = Set<String>()
     if !config.userEmail.isEmpty {
-      ownHandles.insert(config.userEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+      ownHandles.insert(
+        config.userEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
     }
     for h in config.myHandles {
       let norm = normalizer.normalizeHandle(h, defaultRegion: config.defaultRegion)
@@ -85,7 +86,8 @@ public struct EmailBuilder: Sendable {
     let normalizedFirstSender = normalizer.normalizeHandle(
       firstMsg.sender, defaultRegion: config.defaultRegion)
     let effectiveIsFromMe =
-      firstMsg.isFromMe || (!normalizedFirstSender.isEmpty && ownHandles.contains(normalizedFirstSender))
+      firstMsg.isFromMe
+      || (!normalizedFirstSender.isEmpty && ownHandles.contains(normalizedFirstSender))
 
     let externalParticipants = participants.filter { !ownHandles.contains($0.normalizedHandle) }
     let isGroup = externalParticipants.count > 1 || chat.identifier.hasPrefix("chat")
@@ -97,8 +99,10 @@ public struct EmailBuilder: Sendable {
     let subjectBase: String
 
     if let existing = existingThread {
-      subjectBase = existing.subjectBase.isEmpty
-        ? Self.makeBaseSubject(chat: chat, participants: externalParticipants, isGroup: isGroup, myName: myName)
+      subjectBase =
+        existing.subjectBase.isEmpty
+        ? Self.makeBaseSubject(
+          chat: chat, participants: externalParticipants, isGroup: isGroup, myName: myName)
         : existing.subjectBase
       if existing.messageCount >= config.threadRolloverLimit {
         shouldRollover = true
@@ -110,15 +114,20 @@ public struct EmailBuilder: Sendable {
         gmailThreadID = existing.currentGmailThreadID
       }
     } else {
-      subjectBase = Self.makeBaseSubject(chat: chat, participants: externalParticipants, isGroup: isGroup, myName: myName)
+      subjectBase = Self.makeBaseSubject(
+        chat: chat, participants: externalParticipants, isGroup: isGroup, myName: myName)
       shouldRollover = false
       partNumber = 1
       gmailThreadID = nil
     }
 
     let subject = partNumber > 1 ? "\(subjectBase) (Part \(partNumber))" : subjectBase
-    let primaryGUID = lastMsg.guid.isEmpty ? "row-\(lastMsg.rowID)-\(Int(lastMsg.date.timeIntervalSince1970))" : lastMsg.guid
-    let safeGUID = primaryGUID.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_") }
+    let primaryGUID =
+      lastMsg.guid.isEmpty
+      ? "row-\(lastMsg.rowID)-\(Int(lastMsg.date.timeIntervalSince1970))" : lastMsg.guid
+    let safeGUID = primaryGUID.filter {
+      $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_")
+    }
     let rfcMessageID = "<imsg.\(safeGUID)@imessage.local>"
 
     // Addressing: keep as close to a natural Gmail email exchange as possible
@@ -140,22 +149,29 @@ public struct EmailBuilder: Sendable {
         ccHeader = nil
       } else {
         let firstPeer = externalParticipants[0]
-        toHeader = Self.formatAddress(name: firstPeer.rfcDisplayName, email: firstPeer.rfcEmailAddress)
+        toHeader = Self.formatAddress(
+          name: firstPeer.rfcDisplayName, email: firstPeer.rfcEmailAddress)
         ccHeader = externalParticipants.dropFirst()
           .map { Self.formatAddress(name: $0.rfcDisplayName, email: $0.rfcEmailAddress) }
           .joined(separator: ", ")
       }
     } else {
-      let resolvedSender = senderCard ?? ResolvedContactCard(
-        fullName: nil,
-        rawHandle: firstMsg.sender,
-        normalizedHandle: firstMsg.sender
-      )
-      fromHeader = Self.formatAddress(name: resolvedSender.rfcDisplayName, email: resolvedSender.rfcEmailAddress)
+      let resolvedSender =
+        senderCard
+        ?? ResolvedContactCard(
+          fullName: nil,
+          rawHandle: firstMsg.sender,
+          normalizedHandle: firstMsg.sender
+        )
+      fromHeader = Self.formatAddress(
+        name: resolvedSender.rfcDisplayName, email: resolvedSender.rfcEmailAddress)
       toHeader = meAddress
       if isGroup {
-        let others = externalParticipants.filter { $0.normalizedHandle != resolvedSender.normalizedHandle }
-        ccHeader = others.isEmpty
+        let others = externalParticipants.filter {
+          $0.normalizedHandle != resolvedSender.normalizedHandle
+        }
+        ccHeader =
+          others.isEmpty
           ? nil
           : others.map { Self.formatAddress(name: $0.rfcDisplayName, email: $0.rfcEmailAddress) }
             .joined(separator: ", ")
@@ -174,7 +190,7 @@ public struct EmailBuilder: Sendable {
         case .include(let prepared):
           preparedAttachments.append(prepared)
         case .omit(let note):
-          omittedNotes.append(note)
+          omittedNotes.append(config.hasScopedServices ? "[Attachment omitted]" : note)
         }
       }
     }
@@ -182,7 +198,9 @@ public struct EmailBuilder: Sendable {
     // Build Plain Text & HTML bodies
     let myPhoneList = ownHandles.filter { !$0.contains("@") }.sorted()
     let myIdentitySuffix = myPhoneList.isEmpty ? "" : " (\(myPhoneList.joined(separator: ", ")))"
-    let meLabel = myName.map { "Me: \($0) <\(userEmail)>\(myIdentitySuffix)" } ?? "Me <\(userEmail)>\(myIdentitySuffix)"
+    let meLabel =
+      myName.map { "Me: \($0) <\(userEmail)>\(myIdentitySuffix)" }
+      ?? "Me <\(userEmail)>\(myIdentitySuffix)"
     let senderLabel = effectiveIsFromMe ? meLabel : (senderCard?.displayLabel ?? firstMsg.sender)
     let participantsSummary = Self.formatParticipantsMetadata(
       meLabel: meLabel,
@@ -193,17 +211,20 @@ public struct EmailBuilder: Sendable {
     var htmlSections: [String] = []
 
     if shouldRollover, let prev = existingThread {
+      // Legacy cache entries have no transport or filter provenance.
+      let safeRecap = config.hasScopedServices ? [] : rolloverRecap
       let rolloverText = Self.formatRolloverPlain(
         previous: prev,
         participantsSummary: participantsSummary,
-        recap: rolloverRecap
+        recap: safeRecap
       )
       plainSections.append(rolloverText)
-      htmlSections.append(Self.formatRolloverHTML(
-        previous: prev,
-        participantsSummary: participantsSummary,
-        recap: rolloverRecap
-      ))
+      htmlSections.append(
+        Self.formatRolloverHTML(
+          previous: prev,
+          participantsSummary: participantsSummary,
+          recap: safeRecap
+        ))
     }
 
     var recapEntries: [CachedRecapMessage] = []
@@ -212,34 +233,42 @@ public struct EmailBuilder: Sendable {
     timeFormatter.dateFormat = "HH:mm"
 
     for msg in messages {
-      let bodyText = Self.formatSingleMessageText(msg)
+      let bodyText = Self.formatSingleMessageText(msg, includeQuotes: !config.hasScopedServices)
       let preview = String(bodyText.prefix(240))
       recapEntries.append(
         CachedRecapMessage(
           sentAt: msg.date,
-          senderLabel: effectiveIsFromMe ? (myName ?? "Me") : (senderCard?.displayLabel ?? msg.sender),
+          senderLabel: effectiveIsFromMe
+            ? (myName ?? "Me") : (senderCard?.displayLabel ?? msg.sender),
           bodyPreview: preview
         ))
 
       if messages.count > 1 {
         let ts = timeFormatter.string(from: msg.date)
         plainSections.append("[\(ts)] \(bodyText)")
-        htmlSections.append("<p style=\"margin:0 0 8px 0;\"><span style=\"color:#666;font-size:12px;\">[\(ts)]</span> \(Self.escapeHTML(bodyText).replacingOccurrences(of: "\n", with: "<br>"))</p>")
+        htmlSections.append(
+          "<p style=\"margin:0 0 8px 0;\"><span style=\"color:#666;font-size:12px;\">[\(ts)]</span> \(Self.escapeHTML(bodyText).replacingOccurrences(of: "\n", with: "<br>"))</p>"
+        )
       } else {
         plainSections.append(bodyText)
-        htmlSections.append("<p style=\"margin:0 0 8px 0;\">\(Self.escapeHTML(bodyText).replacingOccurrences(of: "\n", with: "<br>"))</p>")
+        htmlSections.append(
+          "<p style=\"margin:0 0 8px 0;\">\(Self.escapeHTML(bodyText).replacingOccurrences(of: "\n", with: "<br>"))</p>"
+        )
       }
     }
 
     if !omittedNotes.isEmpty {
       let notesBlock = omittedNotes.joined(separator: "\n")
       plainSections.append(notesBlock)
-      let htmlNotes = omittedNotes.map { "<div style=\"color:#666;font-style:italic;font-size:13px;\">\(Self.escapeHTML($0))</div>" }.joined()
+      let htmlNotes = omittedNotes.map {
+        "<div style=\"color:#666;font-style:italic;font-size:13px;\">\(Self.escapeHTML($0))</div>"
+      }.joined()
       htmlSections.append(htmlNotes)
     }
 
     // Compact AI-agent context footer
-    let serviceLabel = chat.service.isEmpty ? firstMsg.service : chat.service
+    let serviceLabel =
+      config.hasScopedServices || chat.service.isEmpty ? firstMsg.service : chat.service
     let footerPlain = """
       --
       Channel: \(serviceLabel.isEmpty ? "iMessage" : serviceLabel)\(isGroup ? " (Group)" : "")
@@ -332,8 +361,11 @@ public struct EmailBuilder: Sendable {
     case omit(String)
   }
 
-  private static func processAttachment(_ meta: AttachmentMeta, config: RelayConfig) -> AttachmentOutcome {
-    let displayName = meta.transferName.isEmpty
+  private static func processAttachment(_ meta: AttachmentMeta, config: RelayConfig)
+    -> AttachmentOutcome
+  {
+    let displayName =
+      meta.transferName.isEmpty
       ? URL(fileURLWithPath: meta.originalPath).lastPathComponent
       : meta.transferName
     let isImage = Self.isImageAttachment(meta)
@@ -357,7 +389,8 @@ public struct EmailBuilder: Sendable {
 
     var finalData = rawData
     var finalName = displayName
-    var finalMime = meta.convertedMimeType ?? (meta.mimeType.isEmpty ? "application/octet-stream" : meta.mimeType)
+    var finalMime =
+      meta.convertedMimeType ?? (meta.mimeType.isEmpty ? "application/octet-stream" : meta.mimeType)
 
     if isImage && config.convertHeicToJpeg && Self.isHEIC(meta: meta, path: sourcePath) {
       if let jpeg = Self.convertImageToJPEG(data: rawData) {
@@ -370,7 +403,8 @@ public struct EmailBuilder: Sendable {
 
     if Int64(finalData.count) > config.maxAttachmentBytes {
       let mb = String(format: "%.1f", Double(finalData.count) / (1024.0 * 1024.0))
-      return .omit("[Attachment exceeds \(config.maxAttachmentSizeMB) MB limit: \(finalName) (\(mb) MB)]")
+      return .omit(
+        "[Attachment exceeds \(config.maxAttachmentSizeMB) MB limit: \(finalName) (\(mb) MB)]")
     }
 
     return .include(PreparedAttachment(filename: finalName, mimeType: finalMime, data: finalData))
@@ -405,8 +439,9 @@ public struct EmailBuilder: Sendable {
         return nil
       }
       let outData = NSMutableData()
-      guard let destination = CGImageDestinationCreateWithData(
-        outData, UTType.jpeg.identifier as CFString, 1, nil)
+      guard
+        let destination = CGImageDestinationCreateWithData(
+          outData, UTType.jpeg.identifier as CFString, 1, nil)
       else {
         return nil
       }
@@ -447,16 +482,17 @@ public struct EmailBuilder: Sendable {
     return "iMessage: \(trimmedName.isEmpty ? chat.identifier : trimmedName)"
   }
 
-  private static func formatSingleMessageText(_ msg: Message) -> String {
+  private static func formatSingleMessageText(_ msg: Message, includeQuotes: Bool) -> String {
     var parts: [String] = []
-    if let replyText = msg.replyToText, !replyText.isEmpty {
+    // Replies and tapbacks can quote a message from a disabled source.
+    if includeQuotes, let replyText = msg.replyToText, !replyText.isEmpty {
       let replySender = msg.replyToSender ?? "previous message"
       parts.append("> Replying to \(replySender): \"\(replyText)\"")
     }
     if msg.isReaction {
       let emoji = msg.reactionType?.emoji ?? "👍"
       let name = msg.reactionType?.name ?? "tapback"
-      let trimmed = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+      let trimmed = includeQuotes ? msg.text.trimmingCharacters(in: .whitespacesAndNewlines) : ""
       if msg.isReactionAdd == false {
         parts.append("[Removed \(emoji) \(name)] \(trimmed)")
       } else if !trimmed.isEmpty {
@@ -474,7 +510,8 @@ public struct EmailBuilder: Sendable {
     } else if !msg.text.isEmpty {
       parts.append(msg.text)
     } else if msg.attachmentsCount > 0 {
-      parts.append("[Sent \(msg.attachmentsCount) attachment\(msg.attachmentsCount == 1 ? "" : "s")]")
+      parts.append(
+        "[Sent \(msg.attachmentsCount) attachment\(msg.attachmentsCount == 1 ? "" : "s")]")
     }
     return parts.joined(separator: "\n")
   }
@@ -579,7 +616,9 @@ public struct EmailBuilder: Sendable {
       out += "Content-Type: \(att.mimeType); name=\"\(safeName)\"\r\n"
       out += "Content-Disposition: attachment; filename=\"\(safeName)\"\r\n"
       out += "Content-Transfer-Encoding: base64\r\n\r\n"
-      out += att.data.base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn])
+      out += att.data.base64EncodedString(options: [
+        .lineLength76Characters, .endLineWithCarriageReturn,
+      ])
       out += "\r\n"
     }
 
@@ -587,9 +626,15 @@ public struct EmailBuilder: Sendable {
     return Data(out.utf8)
   }
 
-  private static func alternativeParts(boundary: String, plainBody: String, htmlBody: String) -> String {
-    let plainB64 = Data(plainBody.utf8).base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn])
-    let htmlB64 = Data(htmlBody.utf8).base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn])
+  private static func alternativeParts(boundary: String, plainBody: String, htmlBody: String)
+    -> String
+  {
+    let plainB64 = Data(plainBody.utf8).base64EncodedString(options: [
+      .lineLength76Characters, .endLineWithCarriageReturn,
+    ])
+    let htmlB64 = Data(htmlBody.utf8).base64EncodedString(options: [
+      .lineLength76Characters, .endLineWithCarriageReturn,
+    ])
     return """
       --\(boundary)\r
       Content-Type: text/plain; charset="UTF-8"\r
@@ -617,7 +662,8 @@ public struct EmailBuilder: Sendable {
   }
 
   public static func encodeHeaderValue(_ value: String) -> String {
-    let singleLine = value
+    let singleLine =
+      value
       .replacingOccurrences(of: "\r", with: " ")
       .replacingOccurrences(of: "\n", with: " ")
     if singleLine.allSatisfy(\.isASCII) {
@@ -635,7 +681,9 @@ public struct EmailBuilder: Sendable {
   }
 
   private static func safeLocalPart(_ raw: String) -> String {
-    let filtered = raw.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_") }
+    let filtered = raw.filter {
+      $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_")
+    }
     return filtered.isEmpty ? "chat" : filtered
   }
 

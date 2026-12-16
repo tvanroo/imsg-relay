@@ -1,0 +1,267 @@
+import Foundation
+import IMsgCore
+import SQLite
+import Testing
+
+@testable import IMsgRelayCore
+
+@Suite("Google account delivery isolation")
+struct MultiAccountIntegrationTests {
+  @Test("Manual actions cannot bypass disabled Google sources")
+  func manualSourceRestrictions() async throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanUp() }
+    let home = try fixture.account("home")
+    let service = home.service
+    await #expect(throws: RelaySourceError.contactsDisabled) {
+      try await service.runContactSync(dryRun: false)
+    }
+    await service.updateConfig(GoogleDestination.defaultConfig)
+    await #expect(throws: RelaySourceError.messagesDisabled) {
+      try await service.runBackfill(since: Date(timeIntervalSince1970: 0))
+    }
+    #expect(try home.state.activeBackfillJob() == nil)
+    #expect(try home.state.lastProcessedRowID() == nil)
+    #expect(await home.gmail.deliveries.isEmpty)
+  }
+
+  @Test("Two live watchers scope delivery, pause and thread IDs to their own accounts")
+  func independentDelivery() async throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanUp() }
+    let work = try fixture.account("work")
+    let home = try fixture.account("home")
+
+    try await work.service.startFromNow()
+    try await home.service.startFromNow()
+    do {
+      try fixture.insertTraffic()
+      try await eventually {
+        try work.state.lastProcessedRowID() == 5 && home.state.lastProcessedRowID() == 5
+      }
+      await home.service.setPaused(true)
+      try fixture.insert(6)
+      try await eventually { try work.state.lastProcessedRowID() == 6 }
+      #expect(try home.state.lastProcessedRowID() == 5)
+      #expect(try !home.state.isMessageRelayed(guid: "test-6"))
+
+      // Resuming a configured account must catch up on eligible rows from its own checkpoint.
+      await home.service.stop()
+      await home.service.start()
+      try fixture.insert(7)
+      try await eventually {
+        try work.state.lastProcessedRowID() == 7 && home.state.lastProcessedRowID() == 7
+      }
+    } catch {
+      await work.service.stop()
+      await home.service.stop()
+      throw error
+    }
+    await work.service.stop()
+    await home.service.stop()
+
+    let primary = await work.gmail.deliveries
+    let secondary = await home.gmail.deliveries
+    #expect(primary.map(\.guid) == ["test-2", "test-3", "test-4", "test-5", "test-6", "test-7"])
+    #expect(secondary.map(\.guid) == ["test-2", "test-5", "test-6", "test-7"])
+    #expect(primary.map(\.thread) == [nil, "work-1", nil, "work-1", "work-1", "work-1"])
+    #expect(secondary.map(\.thread) == [nil, "home-1", "home-1", "home-1"])
+    #expect(try work.state.threadState(for: "selected")?.currentGmailThreadID == "work-1")
+    #expect(try home.state.threadState(for: "selected")?.currentGmailThreadID == "home-1")
+    #expect(try home.state.threadState(for: "other") == nil)
+    #expect(try home.state.statsSnapshot().totalRelayedMessages == 4)
+  }
+
+  @Test("A failed import holds only its own cursor and a restart retries only the missing GUID")
+  func failureAndRestart() async throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanUp() }
+    let work = try fixture.account("work")
+    let home = try fixture.account("home", failing: "test-2")
+    try work.state.setLastProcessedRowID(1)
+    try home.state.setLastProcessedRowID(1)
+    try fixture.insertTraffic()
+    await work.service.start()
+    await home.service.start()
+    do {
+      try await eventually {
+        try work.state.lastProcessedRowID() == 5 && home.state.isMessageRelayed(guid: "test-5")
+      }
+    } catch {
+      await work.service.stop()
+      await home.service.stop()
+      throw error
+    }
+    await work.service.stop()
+    await home.service.stop()
+    #expect(try work.state.isMessageRelayed(guid: "test-2"))
+    #expect(try !home.state.isMessageRelayed(guid: "test-2"))
+    #expect(try home.state.lastProcessedRowID() == 1)
+    let beforeRestart = await home.gmail.deliveries
+    #expect(beforeRestart.map(\.guid) == ["test-5"])
+
+    let reopened = try fixture.account("home")
+    await reopened.service.start()
+    do {
+      try await eventually { try reopened.state.lastProcessedRowID() == 5 }
+    } catch {
+      await reopened.service.stop()
+      throw error
+    }
+    await reopened.service.stop()
+    let replayed = await reopened.gmail.deliveries
+    #expect(replayed.map(\.guid) == ["test-2"])
+    #expect(replayed.map(\.thread) == ["home-1"])
+    #expect(try reopened.state.statsSnapshot().totalRelayedMessages == 2)
+    #expect(try work.state.statsSnapshot().totalRelayedMessages == 4)
+  }
+
+  private func eventually(_ ready: () throws -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(10)
+    while try !ready() {
+      try #require(ContinuousClock.now < deadline, "Timed out waiting for the synthetic watcher")
+      try await Task.sleep(for: .milliseconds(20))
+    }
+  }
+
+  struct Fixture {
+    let directory: URL
+    let writer: Connection
+
+    init() throws {
+      directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      writer = try Connection(directory.appendingPathComponent("chat.db").path)
+      writer.busyTimeout = 5
+      try writer.execute(
+        """
+        CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT, service TEXT);
+        CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, chat_identifier TEXT, guid TEXT,
+                           display_name TEXT, service_name TEXT);
+        CREATE TABLE message (ROWID INTEGER PRIMARY KEY, handle_id INTEGER, text TEXT, guid TEXT,
+                              associated_message_guid TEXT, associated_message_type INTEGER DEFAULT 0,
+                              date INTEGER, is_from_me INTEGER, service TEXT);
+        CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);
+        CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);
+        CREATE TABLE attachment (ROWID INTEGER PRIMARY KEY, guid TEXT, filename TEXT, mime_type TEXT,
+                                 transfer_name TEXT, total_bytes INTEGER, is_outgoing INTEGER);
+        CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
+        INSERT INTO handle VALUES (1, 'sender@example.com', 'iMessage');
+        INSERT INTO chat VALUES (1, 'selected', 'c1', 'Selected', 'iMessage'),
+                                (2, 'other', 'c2', 'Other', 'iMessage');
+        INSERT INTO chat_handle_join VALUES (1, 1), (2, 1);
+        """)
+      try insert(1)
+    }
+
+    func cleanUp() {
+      try? FileManager.default.removeItem(at: directory)
+    }
+
+    func insertTraffic() throws {
+      try insert(2)
+      try insert(3, service: "SMS")
+      try insert(4, chat: 2)
+      try insert(5)
+    }
+
+    func insert(_ row: Int64, service: String = "iMessage", chat: Int64 = 1) throws {
+      try writer.transaction {
+        try writer.run(
+          """
+          INSERT INTO message (ROWID, handle_id, text, guid, date, is_from_me, service)
+          VALUES (?, 1, 'Synthetic test message', ?, ?, 0, ?)
+          """, row, "test-\(row)", 800_000_000_000_000_000 + row, service)
+        try writer.run("INSERT INTO chat_message_join VALUES (?, ?)", chat, row)
+      }
+    }
+
+    func account(_ name: String, failing: String? = nil) throws -> (
+      service: RelayService, state: RelayStore, gmail: Mailbox
+    ) {
+      let state = try RelayStore(path: directory.appendingPathComponent("\(name).sqlite").path)
+      let gmail = Mailbox(name: name, failing: failing)
+      var config = name == "home" ? GoogleDestination.defaultConfig : RelayConfig()
+      config.userEmail = "\(name)@example.com"
+      config.oauthClientID = name
+      config.rootLabel = name
+      config.relayIMessages = true
+      config.includedChatIdentifiers = ["selected"]
+      config.sameSenderBatchWindowSeconds = 0
+      config.enableContactEnrichmentSync = false
+      let service = RelayService(
+        messageStore: try MessageStore(path: directory.appendingPathComponent("chat.db").path),
+        relayStore: state, gmailClient: gmail, peopleClient: NoContacts(),
+        contactsDirectory: InMemoryContactsDirectory(cards: []), config: config)
+      return (service, state, gmail)
+    }
+  }
+
+  actor Mailbox: GmailAPIClient {
+    struct Delivery: Sendable {
+      let guid: String
+      let thread: String?
+    }
+
+    let name: String
+    let failing: String?
+    var deliveries: [Delivery] = []
+
+    init(name: String, failing: String?) {
+      self.name = name
+      self.failing = failing
+    }
+
+    func ensureLabels(names: [String], clientID: String) async throws -> [String: String] {
+      #expect(clientID == name)
+      return Dictionary(uniqueKeysWithValues: names.map { ($0, "label-\($0)") })
+    }
+
+    func importMessage(rawMime: Data, labelIDs: [String], threadID: String?, clientID: String)
+      async throws -> GmailImportResult
+    {
+      let headers = String(decoding: rawMime, as: UTF8.self).components(separatedBy: "\r\n")
+      let prefix = "X-IMsg-GUID: "
+      let line = try #require(headers.first { $0.hasPrefix(prefix) })
+      let guid = String(line.dropFirst(prefix.count))
+      #expect(clientID == name)
+      #expect(labelIDs.contains("label-\(name)"))
+      #expect(headers.contains { $0.hasPrefix("To: ") && $0.contains("\(name)@example.com") })
+      if guid == failing { throw GmailClientError.httpError(503, "Synthetic outage") }
+      deliveries.append(Delivery(guid: guid, thread: threadID))
+      return GmailImportResult(messageID: guid, threadID: threadID ?? "\(name)-\(deliveries.count)")
+    }
+  }
+
+  struct NoContacts: PeopleAPIClient {
+    var readOnlyFixture: [GooglePersonRecord]? = nil
+
+    private func unexpected<T>() throws -> T {
+      Issue.record("Messages-only routing called Google Contacts")
+      throw PeopleClientError.invalidResponse
+    }
+    func listConnections(clientID: String) async throws -> [GooglePersonRecord] {
+      if let readOnlyFixture { return readOnlyFixture }
+      return try unexpected()
+    }
+    func ensureContactGroup(name: String, clientID: String) async throws -> String {
+      try unexpected()
+    }
+    func appendContactValues(
+      person: GooglePersonRecord, newPhones: [String], newEmails: [String], clientID: String
+    ) async throws -> GooglePersonRecord {
+      try unexpected()
+    }
+    func removeSyntheticAliases(
+      person: GooglePersonRecord, aliasesToRemove: [String], clientID: String
+    ) async throws -> GooglePersonRecord {
+      try unexpected()
+    }
+    func createContact(
+      givenName: String?, familyName: String?, fullName: String, phones: [String],
+      emails: [String], groupResourceName: String?, clientID: String
+    ) async throws -> GooglePersonRecord {
+      try unexpected()
+    }
+  }
+}

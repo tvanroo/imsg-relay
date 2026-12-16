@@ -52,7 +52,8 @@ public struct ResolvedContactCard: Sendable, Equatable {
     if normalizedHandle.contains("@") {
       return normalizedHandle
     }
-    let safeLocal = normalizedHandle
+    let safeLocal =
+      normalizedHandle
       .replacingOccurrences(of: "+", with: "")
       .filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_") }
     let localPart = safeLocal.isEmpty ? "unknown" : safeLocal
@@ -80,10 +81,11 @@ public final class AppleContactsDirectory: ContactDirectoryProviding, @unchecked
   private let lock = NSLock()
   private let normalizer: RelayPhoneNormalizer
   private let defaultRegion: String
+  private let authorized: @Sendable () -> Bool
   private var byHandle: [String: ResolvedContactCard] = [:]
   private var loaded = false
   private var lastLoadedAt: Date? = nil
-  private let refreshTTL: TimeInterval = 300 // auto-refresh every 5 minutes so newly added emails take effect automatically
+  private let refreshTTL: TimeInterval = 300
 
   public init(
     defaultRegion: String = "US",
@@ -91,9 +93,32 @@ public final class AppleContactsDirectory: ContactDirectoryProviding, @unchecked
   ) {
     self.defaultRegion = defaultRegion
     self.normalizer = normalizer
+    self.authorized = { AppleContactsDirectory.isAuthorized }
+  }
+
+  init(cachedCards: [String: ResolvedContactCard], authorized: @escaping @Sendable () -> Bool) {
+    self.defaultRegion = "US"
+    self.normalizer = RelayPhoneNormalizer()
+    self.authorized = authorized
+    self.byHandle = cachedCards
+    self.loaded = true
+    self.lastLoadedAt = Date()
+  }
+
+  private func canReadContacts() -> Bool {
+    guard authorized() else {
+      lock.lock()
+      byHandle.removeAll()
+      loaded = false
+      lastLoadedAt = nil
+      lock.unlock()
+      return false
+    }
+    return true
   }
 
   public var indexedHandleCount: Int {
+    guard canReadContacts() else { return 0 }
     lock.lock()
     defer { lock.unlock() }
     return byHandle.count
@@ -109,11 +134,7 @@ public final class AppleContactsDirectory: ContactDirectoryProviding, @unchecked
 
   public func reload() {
     #if os(macOS)
-      let status = CNContactStore.authorizationStatus(for: .contacts)
-      guard status == .authorized else {
-        // Do not mark `loaded = true` when unauthorized so granting permission takes effect immediately.
-        return
-      }
+      guard canReadContacts() else { return }
       let store = CNContactStore()
       let keys: [CNKeyDescriptor] = [
         CNContactGivenNameKey as CNKeyDescriptor,
@@ -132,7 +153,10 @@ public final class AppleContactsDirectory: ContactDirectoryProviding, @unchecked
             .map { String($0.value).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
             .filter { !$0.isEmpty }
           let phones = contact.phoneNumbers
-            .map { self.normalizer.normalizePhone($0.value.stringValue, defaultRegion: self.defaultRegion) }
+            .map {
+              self.normalizer.normalizePhone(
+                $0.value.stringValue, defaultRegion: self.defaultRegion)
+            }
             .filter { !$0.isEmpty }
           let uniqueEmails = Self.dedupePreservingOrder(emails)
           let uniquePhones = Self.dedupePreservingOrder(phones)
@@ -161,8 +185,11 @@ public final class AppleContactsDirectory: ContactDirectoryProviding, @unchecked
           }
         }
       } catch {
-        // Leave previous index intact on transient Contacts error
+        // Never install a partial index. Drop the old index on revocation.
+        _ = canReadContacts()
+        return
       }
+      guard canReadContacts() else { return }
       lock.lock()
       byHandle = index
       loaded = true
@@ -173,38 +200,28 @@ public final class AppleContactsDirectory: ContactDirectoryProviding, @unchecked
 
   public func resolve(handle: String) -> ResolvedContactCard {
     let normalized = normalizer.normalizeHandle(handle, defaultRegion: defaultRegion)
-    lock.lock()
-    let isStale = lastLoadedAt.map { Date().timeIntervalSince($0) > refreshTTL } ?? true
-    let needsLoad = !loaded || isStale
-    let cached = byHandle[normalized]
-    lock.unlock()
-
-    if needsLoad {
-      reload()
+    // Never keep using cached contact metadata for the duration of the TTL
+    // when macOS access has been withdrawn.
+    if canReadContacts() {
       lock.lock()
-      let refreshed = byHandle[normalized]
+      let isStale = lastLoadedAt.map { Date().timeIntervalSince($0) > refreshTTL } ?? true
+      let needsLoad = !loaded || isStale
       lock.unlock()
-      if let refreshed {
+      if needsLoad { reload() }
+      lock.lock()
+      let cached = byHandle[normalized]
+      lock.unlock()
+      if let cached, canReadContacts() {
         return ResolvedContactCard(
-          fullName: refreshed.fullName,
-          givenName: refreshed.givenName,
-          familyName: refreshed.familyName,
-          emails: refreshed.emails,
-          phones: refreshed.phones,
+          fullName: cached.fullName,
+          givenName: cached.givenName,
+          familyName: cached.familyName,
+          emails: cached.emails,
+          phones: cached.phones,
           rawHandle: handle,
           normalizedHandle: normalized
         )
       }
-    } else if let cached {
-      return ResolvedContactCard(
-        fullName: cached.fullName,
-        givenName: cached.givenName,
-        familyName: cached.familyName,
-        emails: cached.emails,
-        phones: cached.phones,
-        rawHandle: handle,
-        normalizedHandle: normalized
-      )
     }
 
     let isEmail = normalized.contains("@")

@@ -32,6 +32,14 @@ public struct RelayConfig: Codable, Sendable, Equatable {
   public var oauthClientID: String
   public var accountType: GoogleAccountType
 
+  // Older configurations relayed every service present in Messages.
+  public var relayIMessages: Bool
+  public var relaySMS: Bool
+  public var restrictToSelectedServices: Bool
+
+  var hasMessageSource: Bool { relayIMessages || relaySMS }
+  var hasScopedServices: Bool { restrictToSelectedServices || !relayIMessages || !relaySMS }
+
   // MARK: - Gmail & Threading
   public var rootLabel: String
   public var addServiceSublabels: Bool
@@ -78,6 +86,9 @@ public struct RelayConfig: Codable, Sendable, Equatable {
     myHandles: [String] = [],
     oauthClientID: String = "",
     accountType: GoogleAccountType = .workspace,
+    relayIMessages: Bool = true,
+    relaySMS: Bool = true,
+    restrictToSelectedServices: Bool = false,
     rootLabel: String = "iMessage",
     addServiceSublabels: Bool = true,
     skipInbox: Bool = true,
@@ -114,6 +125,9 @@ public struct RelayConfig: Codable, Sendable, Equatable {
     self.myHandles = myHandles
     self.oauthClientID = oauthClientID
     self.accountType = accountType
+    self.relayIMessages = relayIMessages
+    self.relaySMS = relaySMS
+    self.restrictToSelectedServices = restrictToSelectedServices
     self.rootLabel = rootLabel
     self.addServiceSublabels = addServiceSublabels
     self.skipInbox = skipInbox
@@ -154,39 +168,85 @@ public struct RelayConfig: Codable, Sendable, Equatable {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     let defaults = RelayConfig()
     self.userEmail = try c.decodeIfPresent(String.self, forKey: .userEmail) ?? defaults.userEmail
-    self.myDisplayName = try c.decodeIfPresent(String.self, forKey: .myDisplayName) ?? defaults.myDisplayName
+    self.myDisplayName =
+      try c.decodeIfPresent(String.self, forKey: .myDisplayName) ?? defaults.myDisplayName
     self.myHandles = try c.decodeIfPresent([String].self, forKey: .myHandles) ?? defaults.myHandles
-    self.oauthClientID = try c.decodeIfPresent(String.self, forKey: .oauthClientID) ?? defaults.oauthClientID
-    self.accountType = try c.decodeIfPresent(GoogleAccountType.self, forKey: .accountType) ?? defaults.accountType
+    self.oauthClientID =
+      try c.decodeIfPresent(String.self, forKey: .oauthClientID) ?? defaults.oauthClientID
+    self.accountType =
+      try c.decodeIfPresent(GoogleAccountType.self, forKey: .accountType) ?? defaults.accountType
+    self.relayIMessages =
+      try c.decodeIfPresent(Bool.self, forKey: .relayIMessages) ?? defaults.relayIMessages
+    self.relaySMS = try c.decodeIfPresent(Bool.self, forKey: .relaySMS) ?? defaults.relaySMS
+    self.restrictToSelectedServices =
+      try c.decodeIfPresent(Bool.self, forKey: .restrictToSelectedServices)
+      ?? defaults.restrictToSelectedServices
     self.rootLabel = try c.decodeIfPresent(String.self, forKey: .rootLabel) ?? defaults.rootLabel
-    self.addServiceSublabels = try c.decodeIfPresent(Bool.self, forKey: .addServiceSublabels) ?? defaults.addServiceSublabels
+    self.addServiceSublabels =
+      try c.decodeIfPresent(Bool.self, forKey: .addServiceSublabels) ?? defaults.addServiceSublabels
     self.skipInbox = try c.decodeIfPresent(Bool.self, forKey: .skipInbox) ?? defaults.skipInbox
     self.markAsRead = try c.decodeIfPresent(Bool.self, forKey: .markAsRead) ?? defaults.markAsRead
-    self.sameSenderBatchWindowSeconds = try c.decodeIfPresent(Int.self, forKey: .sameSenderBatchWindowSeconds) ?? defaults.sameSenderBatchWindowSeconds
-    self.threadRolloverLimit = try c.decodeIfPresent(Int.self, forKey: .threadRolloverLimit) ?? defaults.threadRolloverLimit
-    self.rolloverRecapMessageCount = try c.decodeIfPresent(Int.self, forKey: .rolloverRecapMessageCount) ?? defaults.rolloverRecapMessageCount
-    self.filterMode = try c.decodeIfPresent(RelayFilterMode.self, forKey: .filterMode) ?? defaults.filterMode
-    self.excludedHandles = try c.decodeIfPresent([String].self, forKey: .excludedHandles) ?? defaults.excludedHandles
-    self.excludedChatIdentifiers = try c.decodeIfPresent([String].self, forKey: .excludedChatIdentifiers) ?? defaults.excludedChatIdentifiers
-    self.includedHandles = try c.decodeIfPresent([String].self, forKey: .includedHandles) ?? defaults.includedHandles
-    self.includedChatIdentifiers = try c.decodeIfPresent([String].self, forKey: .includedChatIdentifiers) ?? defaults.includedChatIdentifiers
-    self.excludedKeywords = try c.decodeIfPresent([String].self, forKey: .excludedKeywords) ?? defaults.excludedKeywords
-    self.excludeOTPAndShortCodes = try c.decodeIfPresent(Bool.self, forKey: .excludeOTPAndShortCodes) ?? defaults.excludeOTPAndShortCodes
-    self.relayTapbacks = try c.decodeIfPresent(Bool.self, forKey: .relayTapbacks) ?? defaults.relayTapbacks
-    self.relayEditsAndUnsends = try c.decodeIfPresent(Bool.self, forKey: .relayEditsAndUnsends) ?? defaults.relayEditsAndUnsends
-    self.relayImages = try c.decodeIfPresent(Bool.self, forKey: .relayImages) ?? defaults.relayImages
-    self.convertHeicToJpeg = try c.decodeIfPresent(Bool.self, forKey: .convertHeicToJpeg) ?? defaults.convertHeicToJpeg
-    self.relayOtherAttachments = try c.decodeIfPresent(Bool.self, forKey: .relayOtherAttachments) ?? defaults.relayOtherAttachments
-    self.maxAttachmentSizeMB = try c.decodeIfPresent(Int.self, forKey: .maxAttachmentSizeMB) ?? defaults.maxAttachmentSizeMB
-    self.enableContactEnrichmentSync = try c.decodeIfPresent(Bool.self, forKey: .enableContactEnrichmentSync) ?? defaults.enableContactEnrichmentSync
-    self.enableTwoWayContactSync = try c.decodeIfPresent(Bool.self, forKey: .enableTwoWayContactSync) ?? defaults.enableTwoWayContactSync
-    self.updateExistingContactsOnly = try c.decodeIfPresent(Bool.self, forKey: .updateExistingContactsOnly) ?? defaults.updateExistingContactsOnly
-    self.bridgePhoneOnlyContactsWithAlias = try c.decodeIfPresent(Bool.self, forKey: .bridgePhoneOnlyContactsWithAlias) ?? defaults.bridgePhoneOnlyContactsWithAlias
-    self.contactGroupLabel = try c.decodeIfPresent(String.self, forKey: .contactGroupLabel) ?? defaults.contactGroupLabel
-    self.contactSyncIntervalMinutes = try c.decodeIfPresent(Int.self, forKey: .contactSyncIntervalMinutes) ?? defaults.contactSyncIntervalMinutes
+    self.sameSenderBatchWindowSeconds =
+      try c.decodeIfPresent(Int.self, forKey: .sameSenderBatchWindowSeconds)
+      ?? defaults.sameSenderBatchWindowSeconds
+    self.threadRolloverLimit =
+      try c.decodeIfPresent(Int.self, forKey: .threadRolloverLimit) ?? defaults.threadRolloverLimit
+    self.rolloverRecapMessageCount =
+      try c.decodeIfPresent(Int.self, forKey: .rolloverRecapMessageCount)
+      ?? defaults.rolloverRecapMessageCount
+    self.filterMode =
+      try c.decodeIfPresent(RelayFilterMode.self, forKey: .filterMode) ?? defaults.filterMode
+    self.excludedHandles =
+      try c.decodeIfPresent([String].self, forKey: .excludedHandles) ?? defaults.excludedHandles
+    self.excludedChatIdentifiers =
+      try c.decodeIfPresent([String].self, forKey: .excludedChatIdentifiers)
+      ?? defaults.excludedChatIdentifiers
+    self.includedHandles =
+      try c.decodeIfPresent([String].self, forKey: .includedHandles) ?? defaults.includedHandles
+    self.includedChatIdentifiers =
+      try c.decodeIfPresent([String].self, forKey: .includedChatIdentifiers)
+      ?? defaults.includedChatIdentifiers
+    self.excludedKeywords =
+      try c.decodeIfPresent([String].self, forKey: .excludedKeywords) ?? defaults.excludedKeywords
+    self.excludeOTPAndShortCodes =
+      try c.decodeIfPresent(Bool.self, forKey: .excludeOTPAndShortCodes)
+      ?? defaults.excludeOTPAndShortCodes
+    self.relayTapbacks =
+      try c.decodeIfPresent(Bool.self, forKey: .relayTapbacks) ?? defaults.relayTapbacks
+    self.relayEditsAndUnsends =
+      try c.decodeIfPresent(Bool.self, forKey: .relayEditsAndUnsends)
+      ?? defaults.relayEditsAndUnsends
+    self.relayImages =
+      try c.decodeIfPresent(Bool.self, forKey: .relayImages) ?? defaults.relayImages
+    self.convertHeicToJpeg =
+      try c.decodeIfPresent(Bool.self, forKey: .convertHeicToJpeg) ?? defaults.convertHeicToJpeg
+    self.relayOtherAttachments =
+      try c.decodeIfPresent(Bool.self, forKey: .relayOtherAttachments)
+      ?? defaults.relayOtherAttachments
+    self.maxAttachmentSizeMB =
+      try c.decodeIfPresent(Int.self, forKey: .maxAttachmentSizeMB) ?? defaults.maxAttachmentSizeMB
+    self.enableContactEnrichmentSync =
+      try c.decodeIfPresent(Bool.self, forKey: .enableContactEnrichmentSync)
+      ?? defaults.enableContactEnrichmentSync
+    self.enableTwoWayContactSync =
+      try c.decodeIfPresent(Bool.self, forKey: .enableTwoWayContactSync)
+      ?? defaults.enableTwoWayContactSync
+    self.updateExistingContactsOnly =
+      try c.decodeIfPresent(Bool.self, forKey: .updateExistingContactsOnly)
+      ?? defaults.updateExistingContactsOnly
+    self.bridgePhoneOnlyContactsWithAlias =
+      try c.decodeIfPresent(Bool.self, forKey: .bridgePhoneOnlyContactsWithAlias)
+      ?? defaults.bridgePhoneOnlyContactsWithAlias
+    self.contactGroupLabel =
+      try c.decodeIfPresent(String.self, forKey: .contactGroupLabel) ?? defaults.contactGroupLabel
+    self.contactSyncIntervalMinutes =
+      try c.decodeIfPresent(Int.self, forKey: .contactSyncIntervalMinutes)
+      ?? defaults.contactSyncIntervalMinutes
     self.dryRun = try c.decodeIfPresent(Bool.self, forKey: .dryRun) ?? defaults.dryRun
-    self.launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? defaults.launchAtLogin
-    self.defaultRegion = try c.decodeIfPresent(String.self, forKey: .defaultRegion) ?? defaults.defaultRegion
+    self.launchAtLogin =
+      try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? defaults.launchAtLogin
+    self.defaultRegion =
+      try c.decodeIfPresent(String.self, forKey: .defaultRegion) ?? defaults.defaultRegion
     self.messagesDBPath = try c.decodeIfPresent(String.self, forKey: .messagesDBPath)
   }
 }

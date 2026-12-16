@@ -122,6 +122,11 @@ struct IMsgRelayApp: App {
           Text("Mac Relay — \(vm.statusMessage)")
             .fontWeight(.semibold)
         }
+        if !vm.googleDestinations.isEmpty {
+          Text(
+            "Additional Google accounts active · \(vm.googleServices.count) of \(vm.googleDestinations.count)"
+          )
+        }
         if let stats = vm.stats {
           Text("Messages: \(stats.totalRelayedMessages) relayed • \(stats.trackedThreads) threads")
             .font(.caption)
@@ -139,17 +144,19 @@ struct IMsgRelayApp: App {
 
         Button(
           vm.isRelayRunning
-            ? (vm.isPaused ? "Resume Messages Relay" : "Pause Messages Relay")
-            : "Start Messages Relay"
+            ? (vm.isPaused ? "Resume Primary Relay" : "Pause Primary Relay")
+            : "Start Primary Relay"
         ) {
           vm.togglePause()
         }
-        .disabled(!vm.isSignedIn)
+        .disabled(!vm.isSignedIn || !vm.multiConfig.messagesGmailEnabled)
 
-        Button("Sync Contacts Now") {
+        Button("Sync Primary Contacts Now") {
           vm.runContactsSync(dryRun: false)
         }
-        .disabled(!vm.isSignedIn || vm.isSyncingContacts)
+        .disabled(
+          !vm.isSignedIn || vm.isSyncingContacts || !vm.multiConfig.messagesGmailEnabled
+            || !vm.config.enableContactEnrichmentSync)
 
         Button("Run Photos Pilot") {
           vm.runPhotosPilot()
@@ -224,7 +231,8 @@ struct IMsgRelayApp: App {
     if vm.lastError != nil { return .red }
     if vm.pipelineSnapshots.contains(where: { !$0.state.isHealthy }) { return .orange }
     if vm.isPaused { return .yellow }
-    return (vm.isRelayRunning || vm.multiConfig.photos.enabled) ? .green : .gray
+    return (vm.isRelayRunning || !vm.googleServices.isEmpty || vm.multiConfig.photos.enabled)
+      ? .green : .gray
   }
 
   private var menuBarIcon: String {

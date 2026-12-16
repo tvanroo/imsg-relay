@@ -1,0 +1,244 @@
+import Foundation
+import IMsgCore
+import IMsgRelayCore
+import SwiftUI
+
+extension RelayViewModel {
+  private func googleClient(for account: GoogleDestination) -> GoogleOAuthClient {
+    GoogleOAuthClient(
+      namespace: account.keychainService, expectedEmail: account.config.userEmail,
+      messages: account.hasMessages, contacts: account.hasContacts,
+      usePrimaryClientSecret: account.reusePrimaryClient, primaryClientID: config.oauthClientID)
+  }
+
+  func loadAdditionalAccounts() async {
+    do {
+      googleDestinations = try GoogleDestinationsStore().load()
+      googleStoreAvailable = true
+      await refreshAdditionalAccounts()
+    } catch {
+      googleError =
+        "Could not read saved Google accounts. Existing settings were left intact. \(error.localizedDescription)"
+    }
+  }
+
+  func refreshAdditionalAccounts() async {
+    guard !googleBusy, !googleStopping else { return }
+    googleBusy = true
+    defer { googleBusy = false }
+    for account in googleDestinations where googleServices[account.id] == nil {
+      await startAdditionalAccount(account)
+    }
+  }
+
+  private func pauseBeforeChanging(_ account: GoogleDestination) async throws {
+    let key = "GooglePausePending." + account.id.uuidString
+    UserDefaults.standard.set(true, forKey: key)
+    await stopAdditionalAccount(account.id)
+    var paused = account
+    paused.isEnabled = false
+    do {
+      try persistGoogle(googleDestinations.map { $0.id == account.id ? paused : $0 })
+      UserDefaults.standard.removeObject(forKey: key)
+    } catch {
+      googleStatuses[account.id] =
+        "Paused. Could not save settings. Retry turning off before restarting."
+      throw GoogleSettingsError.pauseFailed
+    }
+  }
+
+  private func startAdditionalAccount(_ account: GoogleDestination) async {
+    let id = account.id
+    guard !UserDefaults.standard.bool(forKey: "GooglePausePending." + id.uuidString) else {
+      googleStatuses[id] = "Paused. Retry turning off to save settings."
+      return
+    }
+    let generation = UUID()
+    googleGenerations[id] = generation
+    let auth = googleClient(for: account)
+    guard await auth.isSignedIn(clientID: account.config.oauthClientID) else {
+      googleConnected.remove(id)
+      googleStatuses[id] = "Reconnect this account."
+      return
+    }
+    googleConnected.insert(id)
+    guard account.isEnabled, multiConfig.messagesGmailEnabled, !googleStopping,
+      googleGenerations[id] == generation
+    else {
+      googleStatuses[id] = "Off"
+      return
+    }
+    do {
+      let messages = try MessageStore(path: config.messagesDBPath ?? MessageStore.defaultPath)
+      let ledger = try RelayStore(path: account.stateDatabase.path)
+      if account.hasMessages, try ledger.lastProcessedRowID() == nil {
+        // Never infer consent to historical delivery from a missing state file.
+        try ledger.setLastProcessedRowID(messages.maxRowID())
+      }
+      let service = RelayService(
+        messageStore: messages, relayStore: ledger, gmailClient: LiveGmailClient(oauth: auth),
+        peopleClient: LivePeopleClient(oauth: auth), contactsDirectory: contactsDirectory,
+        config: account.config
+      ) { [weak self] event in
+        Task { @MainActor in
+          guard let self, self.googleGenerations[id] == generation else { return }
+          switch event.level {
+          case .error, .warning:
+            self.googleStatuses[id] =
+              event.summary.contains("Ambiguous chat")
+              ? "Skipped a chat that matches more than one conversation. Review selected chats."
+              : "Delivery needs attention. Check Google access and reconnect if needed."
+          case .relayed:
+            self.googleStatuses[id] =
+              "Last delivery \(event.timestamp.formatted(date: .abbreviated, time: .shortened))"
+          default: break
+          }
+        }
+      }
+      googleServices[id] = service
+      googleStatuses[id] = "Active"
+      await service.start()
+      if googleGenerations[id] != generation { await service.stop() }
+    } catch {
+      googleStatuses[id] = "Can't open Messages or delivery history. Check Full Disk Access."
+    }
+  }
+
+  private func stopAdditionalAccount(_ id: UUID) async {
+    googleGenerations[id] = nil
+    let service = googleServices.removeValue(forKey: id)
+    googleStatuses[id] = "Off"
+    await service?.stop()
+  }
+
+  func stopAdditionalAccounts() async {
+    googleGenerations.removeAll()
+    let running = googleServices
+    googleServices.removeAll()
+    for (id, service) in running {
+      googleStatuses[id] = "Off"
+      await service.stop()
+    }
+  }
+
+  private func persistGoogle(_ next: [GoogleDestination]) throws {
+    let store = GoogleDestinationsStore()
+    guard googleStoreAvailable, try store.load() == googleDestinations else {
+      throw GoogleSettingsError.reload
+    }
+    try store.save(next)
+    googleDestinations = next
+  }
+
+  func saveGoogleDestination(_ draft: GoogleDestination, secret: String, authorize: Bool) async
+    -> Bool
+  {
+    guard !googleBusy, !isAuthenticating, !googleStopping, googleStoreAvailable else {
+      googleError = "Account settings are unavailable. Try reopening Mac Relay."
+      return false
+    }
+    googleBusy = true
+    googleError = nil
+    defer { googleBusy = false }
+    let id = draft.id
+    let old = googleDestinations.first { $0.id == id }
+    var account = draft
+    account.config.userEmail = draft.config.userEmail.trimmingCharacters(
+      in: .whitespacesAndNewlines)
+    account.config.oauthClientID = (draft.reusePrimaryClient ? config : draft.config)
+      .oauthClientID.trimmingCharacters(in: .whitespacesAndNewlines)
+    account.config.restrictToSelectedServices = true
+    let others = googleDestinations.filter { $0.id != id }
+    do {
+      if let old, old.keychainService != account.keychainService {
+        throw GoogleSettingsError.identity
+      }
+      account.isEnabled = true
+      try GoogleDestinationsStore.validate(others + [account], primaryEmail: config.userEmail)
+      account.isEnabled = false
+      let auth = googleClient(for: account)
+      if let old, old.isEnabled { try await pauseBeforeChanging(old) }
+      if authorize {
+        _ = try await auth.authorizeInteractive(
+          clientID: account.config.oauthClientID,
+          clientSecret: account.reusePrimaryClient || secret.isEmpty ? nil : secret)
+      } else {
+        guard let old, old.config.oauthClientID == account.config.oauthClientID,
+          old.reusePrimaryClient == account.reusePrimaryClient,
+          old.hasMessages == account.hasMessages, old.hasContacts == account.hasContacts,
+          await auth.isSignedIn(clientID: account.config.oauthClientID)
+        else { throw GoogleSettingsError.reconnect }
+      }
+      var next = googleDestinations
+      if let i = next.firstIndex(where: { $0.id == id }) {
+        next[i] = account
+      } else {
+        next.append(account)
+      }
+      try persistGoogle(next)
+      await stopAdditionalAccount(id)
+      googleConnected.insert(id)
+      return true
+    } catch {
+      googleError = error.localizedDescription
+      return false
+    }
+  }
+
+  func setGoogleEnabled(_ account: GoogleDestination, enabled: Bool) async {
+    guard !googleBusy, !isAuthenticating, !googleStopping, googleDestinations.contains(account),
+      account.isEnabled != enabled
+    else { return }
+    googleBusy = true
+    googleError = nil
+    defer { googleBusy = false }
+    do {
+      guard enabled else {
+        try await pauseBeforeChanging(account)
+        return
+      }
+      var updated = account
+      updated.isEnabled = true
+      guard multiConfig.messagesGmailEnabled else { throw GoogleSettingsError.globalOff }
+      guard await googleClient(for: updated).isSignedIn(clientID: updated.config.oauthClientID)
+      else {
+        googleConnected.remove(account.id)
+        throw GoogleSettingsError.reconnect
+      }
+      // Only create the first checkpoint after the explicit activation is durable.
+      try persistGoogle(googleDestinations.map { $0.id == updated.id ? updated : $0 })
+      await startAdditionalAccount(updated)
+    } catch {
+      googleError = error.localizedDescription
+    }
+  }
+
+  func removeGoogleDestination(_ account: GoogleDestination) async {
+    guard !googleBusy, !isAuthenticating, googleDestinations.contains(account) else { return }
+    googleBusy = true
+    googleError = nil
+    defer { googleBusy = false }
+    do {
+      // Keep a disabled row if local Keychain cleanup fails, so removal can be retried.
+      try await pauseBeforeChanging(account)
+      try await googleClient(for: account).removeDestinationCredentials()
+      googleConnected.remove(account.id)
+      try persistGoogle(googleDestinations.filter { $0.id != account.id })
+      googleStatuses[account.id] = nil
+    } catch { googleError = error.localizedDescription }
+  }
+}
+
+private enum GoogleSettingsError: LocalizedError {
+  case identity, reconnect, reload, globalOff, pauseFailed
+  var errorDescription: String? {
+    switch self {
+    case .pauseFailed:
+      "Delivery stopped, but the change could not be saved. Retry before reopening Mac Relay."
+    case .identity: "Add a separate account for a different email address."
+    case .reconnect: "Sign in again to authorize these sources."
+    case .reload: "Saved settings changed. Reopen Mac Relay before editing accounts."
+    case .globalOff: "Turn on Messages Relay in Overview first."
+    }
+  }
+}

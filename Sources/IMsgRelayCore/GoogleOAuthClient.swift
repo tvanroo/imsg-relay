@@ -39,21 +39,34 @@ public enum GoogleOAuthError: Error, LocalizedError, Sendable {
   case tokenExchangeFailed(Int, String)
   case listenerFailed(String)
   case cancelled
+  case destinationMismatch
+  case clientMismatch
+  case missingScopes
+  case noSources
 
   public var errorDescription: String? {
     switch self {
     case .missingClientID:
       return "Google OAuth Client ID is not configured."
     case .notAuthenticated:
-      return "Not signed in to Google. Run `imsg relay auth` or sign in from Settings -> Account."
-    case .invalidCallback(let detail):
-      return "OAuth callback failed: \(detail)"
-    case .tokenExchangeFailed(let code, let body):
-      return "Google token exchange failed (HTTP \(code)): \(body)"
-    case .listenerFailed(let detail):
-      return "Could not start local OAuth loopback server: \(detail)"
+      return "Not signed in to Google. Open Messages → Gmail and reconnect the account."
+    case .invalidCallback:
+      return "Google sign-in could not be verified. Please sign in again."
+    case .tokenExchangeFailed(let code, _):
+      return
+        "Google token exchange failed (HTTP \(code)). Check your OAuth client and sign in again."
+    case .listenerFailed:
+      return "Could not start the local Google sign-in listener."
     case .cancelled:
-      return "OAuth sign-in was cancelled."
+      return "Google sign-in cancelled."
+    case .destinationMismatch:
+      return "Choose the Google account whose primary email matches this destination."
+    case .clientMismatch:
+      return "The OAuth client changed. Check the client ID and sign in to this destination again."
+    case .missingScopes:
+      return "Sign in again and grant the permissions needed by the selected sources."
+    case .noSources:
+      return "Select a source before connecting this Google account."
     }
   }
 }
@@ -72,7 +85,40 @@ public actor GoogleOAuthClient {
 
   private let secretStore: any SecretStoring
   private let session: URLSession
-  private var cachedTokens: GoogleOAuthTokens?
+
+  private struct Destination {
+    let namespace: String
+    let email: String
+    let scopes: [String]
+    let reusePrimarySecret: Bool
+    let primaryClientID: String?
+  }
+
+  // Keep the verified identity and the grant in a single Keychain item.
+  // Reassigning a settings record must never redirect an existing grant.
+  private struct BoundGrant: Codable {
+    let email: String
+    let clientID: String
+    let tokens: GoogleOAuthTokens
+  }
+
+  private struct ClientSecret: Codable {
+    let clientID: String
+    let secret: String
+  }
+
+  private let destination: Destination?
+  private var generation = 0
+
+  private var tokensKey: String {
+    guard let destination else { return Self.tokensAccountKey }
+    return Self.tokensAccountKey + "." + destination.namespace
+  }
+
+  private var clientSecretKey: String {
+    guard let destination else { return Self.clientSecretAccountKey }
+    return Self.clientSecretAccountKey + "." + destination.namespace
+  }
 
   public init(
     secretStore: any SecretStoring = KeychainStore(),
@@ -80,65 +126,161 @@ public actor GoogleOAuthClient {
   ) {
     self.secretStore = secretStore
     self.session = session
+    self.destination = nil
   }
 
-  public func saveClientSecret(_ secret: String) throws {
-    let trimmed = secret.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmed.isEmpty {
-      try secretStore.deleteSecret(account: Self.clientSecretAccountKey)
-    } else {
-      try secretStore.saveSecret(Data(trimmed.utf8), account: Self.clientSecretAccountKey)
+  public init(
+    namespace: String, expectedEmail: String, messages: Bool, contacts: Bool,
+    usePrimaryClientSecret: Bool = false, primaryClientID: String? = nil,
+    secretStore: any SecretStoring = KeychainStore(),
+    session: URLSession = .shared
+  ) {
+    self.secretStore = secretStore
+    self.session = session
+    self.destination = Destination(
+      namespace: namespace.trimmingCharacters(in: .whitespacesAndNewlines),
+      email: Self.normalizedEmail(expectedEmail),
+      scopes: Self.destinationScopes(messages: messages, contacts: contacts),
+      reusePrimarySecret: usePrimaryClientSecret,
+      primaryClientID: primaryClientID?.trimmingCharacters(in: .whitespacesAndNewlines)
+    )
+  }
+
+  static func destinationScopes(messages: Bool, contacts: Bool) -> [String] {
+    var scopes = ["https://www.googleapis.com/auth/userinfo.email"]
+    if messages {
+      scopes.append("https://www.googleapis.com/auth/gmail.insert")
+      scopes.append("https://www.googleapis.com/auth/gmail.labels")
+    }
+    if contacts { scopes.append("https://www.googleapis.com/auth/contacts") }
+    return scopes
+  }
+
+  private static func normalizedEmail(_ email: String) -> String {
+    email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+  }
+
+  private func validateDestination(clientID: String?) throws {
+    guard let destination else { return }
+    guard !destination.namespace.isEmpty, destination.email.contains("@") else {
+      throw GoogleOAuthError.destinationMismatch
+    }
+    guard destination.scopes.count > 1 else { throw GoogleOAuthError.noSources }
+    if destination.reusePrimarySecret, let clientID, destination.primaryClientID != clientID {
+      throw GoogleOAuthError.clientMismatch
     }
   }
 
-  public func loadClientSecret() throws -> String? {
+  private func validateScopes(_ tokens: GoogleOAuthTokens) throws {
+    guard let destination else { return }
+    let granted = Set(tokens.scope.split(separator: " ").map(String.init))
+    guard granted.isSuperset(of: destination.scopes) else { throw GoogleOAuthError.missingScopes }
+  }
+
+  // Sharing the primary client is opt-in and strictly bound to its client ID.
+  // Never copy the secret into settings or a second Keychain item.
+  private func exchangeSecret(clientID: String) throws -> String? {
+    guard destination?.reusePrimarySecret == true else {
+      return try loadClientSecret(clientID: clientID)
+    }
+    try validateDestination(clientID: clientID)
     guard let data = try secretStore.loadSecret(account: Self.clientSecretAccountKey) else {
       return nil
     }
     return String(data: data, encoding: .utf8)
   }
 
-  public func hasClientSecret() -> Bool {
-    ((try? loadClientSecret()) ?? nil)?.isEmpty == false
+  public func saveClientSecret(_ secret: String, clientID: String? = nil) throws {
+    guard destination?.reusePrimarySecret != true else { throw GoogleOAuthError.clientMismatch }
+    let trimmed = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty {
+      try secretStore.deleteSecret(account: clientSecretKey)
+    } else if destination != nil {
+      guard let clientID, !clientID.isEmpty else { throw GoogleOAuthError.missingClientID }
+      let item = ClientSecret(clientID: clientID, secret: trimmed)
+      try secretStore.saveSecret(JSONEncoder().encode(item), account: clientSecretKey)
+    } else {
+      try secretStore.saveSecret(Data(trimmed.utf8), account: clientSecretKey)
+    }
   }
 
-  public func currentTokens() throws -> GoogleOAuthTokens? {
-    if let cachedTokens {
-      return cachedTokens
-    }
-    guard let data = try secretStore.loadSecret(account: Self.tokensAccountKey) else {
-      return nil
-    }
-    let decoded = try JSONDecoder().decode(GoogleOAuthTokens.self, from: data)
-    cachedTokens = decoded
-    return decoded
+  public func loadClientSecret(clientID: String? = nil) throws -> String? {
+    guard destination?.reusePrimarySecret != true,
+      let data = try secretStore.loadSecret(account: clientSecretKey)
+    else { return nil }
+    guard destination != nil else { return String(data: data, encoding: .utf8) }
+    let item = try JSONDecoder().decode(ClientSecret.self, from: data)
+    guard item.clientID == clientID else { return nil }
+    return item.secret
   }
 
-  public func isSignedIn() -> Bool {
-    (try? currentTokens()) != nil
+  public func hasClientSecret(clientID: String? = nil) -> Bool {
+    (try? loadClientSecret(clientID: clientID))?.isEmpty == false
+  }
+
+  public func removeDestinationCredentials() throws {
+    guard let destination, !destination.namespace.isEmpty else {
+      throw GoogleOAuthError.destinationMismatch
+    }
+    try signOut()
+    try secretStore.deleteSecret(account: clientSecretKey)
+  }
+
+  public func currentTokens(clientID: String? = nil) throws -> GoogleOAuthTokens? {
+    // Background delivery must observe a disconnect from the settings actor.
+    try validateDestination(clientID: clientID)
+    guard let data = try secretStore.loadSecret(account: tokensKey) else { return nil }
+    guard let destination else {
+      return try JSONDecoder().decode(GoogleOAuthTokens.self, from: data)
+    }
+    let grant = try JSONDecoder().decode(BoundGrant.self, from: data)
+    guard grant.email == destination.email else { throw GoogleOAuthError.destinationMismatch }
+    if let clientID, grant.clientID != clientID { throw GoogleOAuthError.clientMismatch }
+    try validateScopes(grant.tokens)
+    return grant.tokens
+  }
+
+  public func isSignedIn(clientID: String? = nil) -> Bool {
+    (try? currentTokens(clientID: clientID)) != nil
   }
 
   public func signOut() throws {
-    cachedTokens = nil
-    try secretStore.deleteSecret(account: Self.tokensAccountKey)
+    generation += 1
+    try secretStore.deleteSecret(account: tokensKey)
   }
 
   public func validAccessToken(clientID: String) async throws -> String {
-    guard !clientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-      throw GoogleOAuthError.missingClientID
-    }
-    guard let tokens = try currentTokens() else {
+    let clientID = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !clientID.isEmpty else { throw GoogleOAuthError.missingClientID }
+    guard let tokens = try currentTokens(clientID: clientID) else {
       throw GoogleOAuthError.notAuthenticated
     }
-    if !tokens.isExpired {
-      return tokens.accessToken
-    }
+    if !tokens.isExpired { return tokens.accessToken }
+    let started = generation
     let refreshed = try await refreshAccessToken(
       refreshToken: tokens.refreshToken,
       clientID: clientID,
       existingScope: tokens.scope
     )
-    try persistTokens(refreshed)
+    try validateScopes(refreshed)
+    if let destination {
+      let email = try await fetchUserEmail(accessToken: refreshed.accessToken)
+      guard Self.normalizedEmail(email) == destination.email else {
+        throw GoogleOAuthError.destinationMismatch
+      }
+    }
+    try Task.checkCancellation()
+    guard started == generation, let current = try currentTokens(clientID: clientID) else {
+      throw GoogleOAuthError.cancelled
+    }
+    if current != tokens {
+      // Another request may already have refreshed this grant while we waited.
+      // Legacy credentials do not encode an ID, so never assume that a
+      // replacement primary grant belongs to this in-flight request.
+      guard destination != nil, !current.isExpired else { throw GoogleOAuthError.cancelled }
+      return current.accessToken
+    }
+    try persistTokens(refreshed, clientID: clientID)
     return refreshed.accessToken
   }
 
@@ -148,6 +290,8 @@ public actor GoogleOAuthClient {
     public func authorizeInteractive(
       clientID: String,
       clientSecret: String? = nil,
+      expectedEmail: String? = nil,
+      excludedEmails: [String] = [],
       openURL: (@Sendable (URL) -> Void)? = nil
     ) async throws -> (email: String, tokens: GoogleOAuthTokens) {
       let cleanClientID = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -155,9 +299,14 @@ public actor GoogleOAuthClient {
         throw GoogleOAuthError.missingClientID
       }
 
-      if let clientSecret, !clientSecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        try saveClientSecret(clientSecret)
+      try validateDestination(clientID: cleanClientID)
+      let provided = clientSecret?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let suppliedSecret = provided?.isEmpty == false ? provided : nil
+      guard suppliedSecret == nil || destination?.reusePrimarySecret != true else {
+        throw GoogleOAuthError.clientMismatch
       }
+      generation += 1
+      let started = generation
 
       let verifier = Self.generateCodeVerifier()
       let challenge = Self.codeChallenge(for: verifier)
@@ -172,12 +321,13 @@ public actor GoogleOAuthClient {
         URLQueryItem(name: "client_id", value: cleanClientID),
         URLQueryItem(name: "redirect_uri", value: redirectURI),
         URLQueryItem(name: "response_type", value: "code"),
-        URLQueryItem(name: "scope", value: Self.requiredScopes.joined(separator: " ")),
+        URLQueryItem(
+          name: "scope", value: (destination?.scopes ?? Self.requiredScopes).joined(separator: " ")),
         URLQueryItem(name: "code_challenge", value: challenge),
         URLQueryItem(name: "code_challenge_method", value: "S256"),
         URLQueryItem(name: "state", value: state),
         URLQueryItem(name: "access_type", value: "offline"),
-        URLQueryItem(name: "prompt", value: "consent"),
+        URLQueryItem(name: "prompt", value: "consent select_account"),
       ]
       guard let authURL = components.url else {
         await server.stop()
@@ -192,11 +342,21 @@ public actor GoogleOAuthClient {
         }
       }
 
-      let callbackParams = try await server.waitForCallback()
+      let timeout = Task {
+        try await Task.sleep(for: .seconds(300))
+        await server.stop()
+      }
+      defer { timeout.cancel() }
+      let callbackParams = try await withTaskCancellationHandler {
+        try await server.waitForCallback()
+      } onCancel: {
+        Task { await server.stop() }
+      }
       await server.stop()
-
-      if let err = callbackParams["error"] {
-        throw GoogleOAuthError.invalidCallback(err)
+      try Task.checkCancellation()
+      guard started == generation else { throw GoogleOAuthError.cancelled }
+      if callbackParams["error"] != nil {
+        throw GoogleOAuthError.invalidCallback("Authorization refused")
       }
       guard callbackParams["state"] == state else {
         throw GoogleOAuthError.invalidCallback("OAuth state mismatch.")
@@ -209,14 +369,40 @@ public actor GoogleOAuthClient {
         code: code,
         codeVerifier: verifier,
         redirectURI: redirectURI,
-        clientID: cleanClientID
+        clientID: cleanClientID,
+        suppliedSecret: suppliedSecret
       )
-      try persistTokens(tokens)
-
-      let email = try await fetchUserEmail(accessToken: tokens.accessToken)
+      guard started == generation else { throw GoogleOAuthError.cancelled }
+      let email = try await acceptGrant(
+        tokens, clientID: cleanClientID, expectedEmail: expectedEmail,
+        excludedEmails: excludedEmails, suppliedSecret: suppliedSecret)
       return (email, tokens)
     }
   #endif
+
+  // Check granted scopes and identity before touching either existing credential.
+  func acceptGrant(
+    _ tokens: GoogleOAuthTokens, clientID: String, expectedEmail: String? = nil,
+    excludedEmails: [String] = [], suppliedSecret: String? = nil
+  ) async throws -> String {
+    let started = generation
+    try validateDestination(clientID: clientID)
+    try validateScopes(tokens)
+    let email = try await fetchUserEmail(accessToken: tokens.accessToken)
+    let mailbox = GoogleDestinationsStore.mailboxKey(email)
+    if excludedEmails.contains(where: { GoogleDestinationsStore.mailboxKey($0) == mailbox }) {
+      throw GoogleDestinationError.duplicateAccount
+    }
+    let expected = destination?.email ?? expectedEmail.map(Self.normalizedEmail)
+    if let expected, !expected.isEmpty, expected != Self.normalizedEmail(email) {
+      throw GoogleOAuthError.destinationMismatch
+    }
+    try Task.checkCancellation()
+    guard started == generation else { throw GoogleOAuthError.cancelled }
+    if let suppliedSecret { try saveClientSecret(suppliedSecret, clientID: clientID) }
+    try persistTokens(tokens, clientID: clientID)
+    return email
+  }
 
   // MARK: - Token Exchange & Refresh
 
@@ -224,7 +410,8 @@ public actor GoogleOAuthClient {
     code: String,
     codeVerifier: String,
     redirectURI: String,
-    clientID: String
+    clientID: String,
+    suppliedSecret: String?
   ) async throws -> GoogleOAuthTokens {
     var bodyParams: [String: String] = [
       "code": code,
@@ -233,7 +420,7 @@ public actor GoogleOAuthClient {
       "redirect_uri": redirectURI,
       "grant_type": "authorization_code",
     ]
-    if let secret = try loadClientSecret(), !secret.isEmpty {
+    if let secret = try suppliedSecret ?? exchangeSecret(clientID: clientID), !secret.isEmpty {
       bodyParams["client_secret"] = secret
     }
 
@@ -251,7 +438,7 @@ public actor GoogleOAuthClient {
       accessToken: response.accessToken,
       refreshToken: refreshToken,
       expiresAt: Date().addingTimeInterval(TimeInterval(response.expiresIn)),
-      scope: response.scope ?? Self.requiredScopes.joined(separator: " "),
+      scope: response.scope ?? "",
       tokenType: response.tokenType ?? "Bearer"
     )
   }
@@ -266,7 +453,7 @@ public actor GoogleOAuthClient {
       "client_id": clientID,
       "grant_type": "refresh_token",
     ]
-    if let secret = try loadClientSecret(), !secret.isEmpty {
+    if let secret = try exchangeSecret(clientID: clientID), !secret.isEmpty {
       bodyParams["client_secret"] = secret
     }
 
@@ -312,28 +499,41 @@ public actor GoogleOAuthClient {
     let (data, response) = try await session.data(for: request)
     let status = (response as? HTTPURLResponse)?.statusCode ?? 0
     guard (200..<300).contains(status) else {
-      let text = String(data: data, encoding: .utf8) ?? ""
-      throw GoogleOAuthError.tokenExchangeFailed(status, text)
+      throw GoogleOAuthError.tokenExchangeFailed(status, "Request rejected")
     }
     return try JSONDecoder().decode(TokenResponse.self, from: data)
   }
 
   private func fetchUserEmail(accessToken: String) async throws -> String {
     var request = URLRequest(url: URL(string: "https://www.googleapis.com/oauth2/v2/userinfo")!)
+    request.cachePolicy = .reloadIgnoringLocalCacheData
     request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
     let (data, response) = try await session.data(for: request)
     let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-    guard (200..<300).contains(status) else {
-      return ""
+    struct UserInfo: Decodable {
+      let email: String
+      let verifiedEmail: Bool
+      enum CodingKeys: String, CodingKey {
+        case email
+        case verifiedEmail = "verified_email"
+      }
     }
-    struct UserInfo: Decodable { let email: String? }
-    return (try? JSONDecoder().decode(UserInfo.self, from: data).email) ?? ""
+    guard (200..<300).contains(status),
+      let info = try? JSONDecoder().decode(UserInfo.self, from: data),
+      info.verifiedEmail, info.email.contains("@")
+    else { throw GoogleOAuthError.destinationMismatch }
+    return info.email
   }
 
-  private func persistTokens(_ tokens: GoogleOAuthTokens) throws {
-    let data = try JSONEncoder().encode(tokens)
-    try secretStore.saveSecret(data, account: Self.tokensAccountKey)
-    cachedTokens = tokens
+  private func persistTokens(_ tokens: GoogleOAuthTokens, clientID: String) throws {
+    let data: Data
+    if let destination {
+      data = try JSONEncoder().encode(
+        BoundGrant(email: destination.email, clientID: clientID, tokens: tokens))
+    } else {
+      data = try JSONEncoder().encode(tokens)
+    }
+    try secretStore.saveSecret(data, account: tokensKey)
   }
 
   // MARK: - PKCE Helpers
@@ -378,6 +578,7 @@ extension Data {
     private let queue = DispatchQueue(label: "com.imsg-relay.oauth-loopback")
     private var continuation: CheckedContinuation<[String: String], Error>?
     private var receivedParams: [String: String]?
+    private var stopped = false
 
     init() throws {
       let params = NWParameters.tcp
@@ -410,6 +611,7 @@ extension Data {
     }
 
     func waitForCallback() async throws -> [String: String] {
+      guard !stopped else { throw GoogleOAuthError.cancelled }
       if let receivedParams {
         return receivedParams
       }
@@ -419,6 +621,7 @@ extension Data {
     }
 
     func stop() {
+      stopped = true
       listener.cancel()
       if let cont = continuation {
         continuation = nil
@@ -430,7 +633,8 @@ extension Data {
       connection.start(queue: queue)
       connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
         let rawRequest = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-        let firstLine = rawRequest.split(separator: "\r\n", maxSplits: 1).first.map(String.init) ?? ""
+        let firstLine =
+          rawRequest.split(separator: "\r\n", maxSplits: 1).first.map(String.init) ?? ""
         let parts = firstLine.split(separator: " ")
         let target = parts.count >= 2 ? String(parts[1]) : "/"
 
@@ -445,11 +649,11 @@ extension Data {
 
         let html = """
           <!doctype html>
-          <html><head><meta charset="utf-8"><title>iMsg Relay Connected</title>
+          <html><head><meta charset="utf-8"><title>Mac Relay sign-in</title>
           <style>body{font-family:-apple-system,system-ui,sans-serif;padding:48px;text-align:center;color:#1d1d1f;}
           h1{font-size:22px;margin-bottom:8px;}p{color:#6e6e73;}</style></head>
-          <body><h1>Google Account Connected</h1>
-          <p>You can close this tab and return to iMsg Relay.</p></body></html>
+          <body><h1>Return to Mac Relay</h1>
+          <p>Mac Relay will check the account and permissions. You can close this tab.</p></body></html>
           """
         let response =
           "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(html.utf8.count)\r\nConnection: close\r\n\r\n\(html)"

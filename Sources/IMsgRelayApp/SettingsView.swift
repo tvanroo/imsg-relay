@@ -293,9 +293,19 @@ private struct OverviewDashboardView: View {
 
           Spacer()
 
-          Toggle("Messages Relay Enabled", isOn: $vm.multiConfig.messagesGmailEnabled)
-            .toggleStyle(.switch)
-            .onChange(of: vm.multiConfig.messagesGmailEnabled) { _, _ in vm.saveMultiConfig() }
+          Toggle(
+            "Messages Relay · All Google accounts",
+            isOn: Binding(
+              get: { vm.multiConfig.messagesGmailEnabled },
+              set: { enabled in
+                vm.multiConfig.messagesGmailEnabled = enabled
+                vm.googleRelaySwitchChanged()
+              })
+          )
+          .toggleStyle(.switch)
+          .disabled(
+            vm.changingGoogleSwitch || vm.googleBusy || vm.isAuthenticating || vm.isRunningSmokeTest
+              || vm.isSyncingContacts)
         }
       }
 
@@ -435,16 +445,18 @@ private struct OverviewRelayProgressCard: View {
         Spacer(minLength: 8)
 
         HStack(spacing: 6) {
-          Button(card.isPaused ? "Resume" : "Pause") {
-            onTogglePause()
-          }
-          .controlSize(.small)
+          if UUID(uuidString: card.id) == nil {
+            Button(card.isPaused ? "Resume" : "Pause") {
+              onTogglePause()
+            }
+            .controlSize(.small)
 
-          Button(card.isBusy ? "Stop" : (card.id == "photos_archive" ? "Backfill" : "Sync Now")) {
-            onRunOrStop()
-          }
-          .controlSize(.small)
+            Button(card.isBusy ? "Stop" : (card.id == "photos_archive" ? "Backfill" : "Sync Now")) {
+              onRunOrStop()
+            }
+            .controlSize(.small)
 
+          }
           Button("Edit") {
             onEdit()
           }
@@ -534,8 +546,10 @@ private struct MessagesRelaySectionView: View {
 
   var body: some View {
     TabView {
+      GoogleAccountsView(vm: vm)
+        .tabItem { Label("Accounts", systemImage: "person.2") }
       AccountTabView(vm: vm)
-        .tabItem { Label("Account", systemImage: "person.crop.circle.badge.checkmark") }
+        .tabItem { Label("Primary", systemImage: "person.crop.circle.badge.checkmark") }
       GmailThreadingTabView(vm: vm)
         .tabItem { Label("Gmail", systemImage: "envelope.badge") }
       FiltersTabView(vm: vm)
@@ -1476,6 +1490,19 @@ private struct AccountTabView: View {
 
   var body: some View {
     Form {
+      Section("Primary account sources") {
+        Toggle("iMessage → Gmail", isOn: $vm.config.relayIMessages)
+          .onChange(of: vm.config.relayIMessages) { _, _ in vm.saveConfig() }
+        Toggle("SMS → Gmail", isOn: $vm.config.relaySMS)
+          .onChange(of: vm.config.relaySMS) { _, _ in vm.saveConfig() }
+        Toggle("Apple Contacts → Google Contacts", isOn: $vm.config.enableContactEnrichmentSync)
+          .onChange(of: vm.config.enableContactEnrichmentSync) { _, _ in vm.saveConfig() }
+        Text(
+          "With both message types on, the primary account keeps all supported Messages services. Select one to limit delivery to that service. Manage other inboxes in Accounts."
+        )
+        .font(.callout).foregroundStyle(.secondary)
+      }
+
       Section("Google OAuth Setup") {
         Picker("Account Type", selection: $vm.config.accountType) {
           ForEach(GoogleAccountType.allCases, id: \.self) { type in
@@ -1505,7 +1532,7 @@ private struct AccountTabView: View {
 
         Text(
           vm.config.accountType == .workspace
-            ? "Google Workspace: set OAuth Consent Screen to Internal in Google Cloud Console. Refresh tokens persist indefinitely."
+            ? "An internal Workspace sign-in is limited to your organization. Use an external client for personal Gmail."
             : "Personal Gmail: set OAuth Consent Screen Publishing Status to Production to avoid 7-day refresh token expiration."
         )
         .font(.caption)
@@ -1560,12 +1587,15 @@ private struct AccountTabView: View {
           Spacer()
           if vm.isSignedIn {
             Button("Sign Out", role: .destructive) { vm.signOut() }
+              .disabled(
+                vm.isAuthenticating || vm.googleBusy || vm.isSyncingContacts
+                  || vm.isRunningSmokeTest)
           }
           Button(vm.isSignedIn ? "Re-authenticate" : "Sign in with Google") {
             vm.signInWithGoogle()
           }
           .buttonStyle(.borderedProminent)
-          .disabled(vm.isAuthenticating)
+          .disabled(vm.isAuthenticating || vm.googleBusy)
         }
 
         HStack {
@@ -1577,7 +1607,10 @@ private struct AccountTabView: View {
             ProgressView().controlSize(.small)
           }
           Button("Run Smoke Test") { vm.runLiveSmokeTest() }
-            .disabled(!vm.isSignedIn || vm.isRunningSmokeTest)
+            .disabled(
+              !vm.isSignedIn || vm.isRunningSmokeTest || !vm.multiConfig.messagesGmailEnabled
+                || !vm.config.enableContactEnrichmentSync
+                || !(vm.config.relaySMS || vm.config.relayIMessages))
         }
         if let result = vm.smokeTestResult {
           Text(result)
@@ -1915,13 +1948,17 @@ private struct ContactsSyncTabView: View {
           Button("Preview Changes (Dry Run)") {
             vm.runContactsSync(dryRun: true)
           }
-          .disabled(vm.isSyncingContacts || !vm.isSignedIn)
+          .disabled(
+            vm.isSyncingContacts || !vm.isSignedIn || !vm.multiConfig.messagesGmailEnabled
+              || !vm.config.enableContactEnrichmentSync)
 
           Button("Sync Now") {
             vm.runContactsSync(dryRun: false)
           }
           .buttonStyle(.borderedProminent)
-          .disabled(vm.isSyncingContacts || !vm.isSignedIn)
+          .disabled(
+            vm.isSyncingContacts || !vm.isSignedIn || !vm.multiConfig.messagesGmailEnabled
+              || !vm.config.enableContactEnrichmentSync)
 
           if vm.isSyncingContacts {
             ProgressView().controlSize(.small)
@@ -1982,12 +2019,13 @@ private struct OperationsTabView: View {
         )
 
         HStack {
-          Button(vm.isRelayRunning ? (vm.isPaused ? "Resume Relay" : "Pause Relay") : "Start Relay")
-          {
+          Button(
+            vm.isPaused ? "Resume Primary" : (vm.isRelayRunning ? "Pause Primary" : "Start Primary")
+          ) {
             vm.togglePause()
           }
           .buttonStyle(.borderedProminent)
-          .disabled(!vm.isSignedIn)
+          .disabled(!vm.isSignedIn || !vm.multiConfig.messagesGmailEnabled)
 
           if vm.isRelayRunning {
             Button("Stop") {
@@ -2015,7 +2053,9 @@ private struct OperationsTabView: View {
             Button("Run Backfill") {
               vm.runBackfill()
             }
-            .disabled(!vm.isSignedIn)
+            .disabled(
+              !vm.isSignedIn || vm.isPaused || !vm.multiConfig.messagesGmailEnabled
+                || !(vm.config.relaySMS || vm.config.relayIMessages))
           }
         }
         Text(

@@ -24,6 +24,17 @@ public struct RelayMessageFilter: Sendable {
     participants: [String],
     config: RelayConfig
   ) -> FilterDecision {
+    // A conversation may switch transport. Never infer the service from the
+    // chat, sender or other rows in the same batch.
+    if config.hasScopedServices {
+      switch message.service.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+      case "imessage" where config.relayIMessages, "sms" where config.relaySMS:
+        break
+      default:
+        return .skip(reason: "service_not_selected")
+      }
+    }
+
     // 1. Tapbacks / Reactions
     if message.isReaction && !config.relayTapbacks {
       return .skip(reason: "tapback_disabled")
@@ -47,7 +58,8 @@ public struct RelayMessageFilter: Sendable {
     let normalizedParticipants = Set(
       participants.map { normalizer.normalizeHandle($0, defaultRegion: config.defaultRegion) }
     )
-    let normalizedChatID = chatIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let normalizedChatID = chatIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
 
     // 4. Allowlist / Denylist check
     switch config.filterMode {

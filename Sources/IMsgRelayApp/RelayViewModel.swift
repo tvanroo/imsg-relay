@@ -30,7 +30,23 @@ struct RelayCardSnapshot: Identifiable {
 
 @MainActor
 final class RelayViewModel: ObservableObject {
-  // MARK: - Legacy Messages -> Gmail State
+  // The original account retains its existing config, tokens, and backfill database.
+  @Published var googleDestinations: [GoogleDestination] = []
+  @Published var googleStatuses: [UUID: String] = [:]
+  @Published var googleConnected: Set<UUID> = []
+  @Published var googleBusy = false
+  @Published var googleError: String?
+  @Published var googleServices: [UUID: RelayService] = [:]
+  var googleGenerations: [UUID: UUID] = [:]
+  var googleStoreAvailable = false
+  var googleStopping = false
+  @Published var changingGoogleSwitch = false
+  private var startingPrimary = false
+  private var configReadable = true
+  private var multiConfigReadable = true
+  private let primaryPauseKey = "MacRelayPrimaryGooglePaused"
+  private var primaryGeneration = UUID()
+  // MARK: - Primary Messages -> Gmail State
   @Published var config: RelayConfig
   @Published var clientSecretInput: String = ""
   @Published var hasStoredClientSecret: Bool = false
@@ -89,7 +105,7 @@ final class RelayViewModel: ObservableObject {
   private let multiConfigStore = MultiRelayConfigStore()
   private let oauth = GoogleOAuthClient()
   private let launchAgent = LaunchAgentManager()
-  private let contactsDirectory = AppleContactsDirectory()
+  let contactsDirectory = AppleContactsDirectory()
   private let offNASMonitor = OffNASBackupMonitor()
   private var supervisor: PipelineSupervisor?
   private var relayService: RelayService?
@@ -104,8 +120,19 @@ final class RelayViewModel: ObservableObject {
 
   init() {
     self.migrationReport = try? multiConfigStore.migrateFromLegacyIfNeeded()
-    self.config = (try? configStore.load()) ?? RelayConfig()
-    self.multiConfig = (try? multiConfigStore.load()) ?? MultiRelayConfig()
+    do { self.config = try configStore.load() } catch {
+      self.config = RelayConfig()
+      self.configReadable = false
+    }
+    do { self.multiConfig = try multiConfigStore.load() } catch {
+      self.multiConfig = MultiRelayConfig(messagesGmailEnabled: false)
+      self.multiConfigReadable = false
+    }
+    if !configReadable || !multiConfigReadable {
+      lastError =
+        "Could not read settings. Affected relays are off. Restore the settings file and reopen Mac Relay."
+    }
+    self.isPaused = UserDefaults.standard.bool(forKey: primaryPauseKey)
     self.launchAgentInstalled = launchAgent.isInstalled()
 
     let sup = PipelineSupervisor { [weak self] event in
@@ -120,6 +147,7 @@ final class RelayViewModel: ObservableObject {
       await bootstrapPermissions(interactive: false)
       await loadRecentChats()
       await setupSupervisedPipelines()
+      await loadAdditionalAccounts()
       if isSignedIn {
         await startRelayIfPossible()
         await checkAndResumeBackfillIfNeeded()
@@ -191,6 +219,7 @@ final class RelayViewModel: ObservableObject {
 
   private func handleWillSleep() async {
     markCleanShutdownSync()
+    for service in googleServices.values { await service.flushAllBatches() }
     if let service = relayService {
       await service.flushAllBatches()
     }
@@ -201,6 +230,7 @@ final class RelayViewModel: ObservableObject {
   }
 
   private func handleDidWake() async {
+    for service in googleServices.values { await service.handleSystemWake() }
     if let service = relayService {
       await service.handleSystemWake()
     } else if isSignedIn {
@@ -216,7 +246,7 @@ final class RelayViewModel: ObservableObject {
   }
 
   private func checkAndResumeBackfillIfNeeded() async {
-    guard isSignedIn, !isBackfilling else { return }
+    guard !isPaused, multiConfig.messagesGmailEnabled, isSignedIn, !isBackfilling else { return }
     guard let rStore = try? RelayStore(),
       let job = try? rStore.activeBackfillJob()
     else { return }
@@ -281,19 +311,54 @@ final class RelayViewModel: ObservableObject {
   }
 
   func saveConfig() {
+    guard configReadable else { return }
     do {
       try configStore.save(config)
       if let relayService {
         let updated = config
-        Task { await relayService.updateConfig(updated) }
+        Task {
+          guard self.config == updated else { return }
+          await relayService.updateConfig(updated)
+        }
       }
       appendEvent(.info, "Messages relay settings saved")
     } catch {
-      lastError = error.localizedDescription
+      isPaused = true
+      UserDefaults.standard.set(true, forKey: primaryPauseKey)
+      Task { await stopRelay() }
+      lastError =
+        "Saving failed. The primary relay has paused. Check storage and save again before resuming."
+    }
+  }
+
+  func googleRelaySwitchChanged() {
+    guard multiConfigReadable else {
+      multiConfig.messagesGmailEnabled = false
+      lastError = "Restore the settings file and reopen Mac Relay to turn on Google accounts."
+      return
+    }
+    do {
+      try multiConfigStore.save(multiConfig)
+    } catch {
+      multiConfig.messagesGmailEnabled = false
+      lastError =
+        "Google routes stopped. Settings could not be saved. Check storage before restarting Mac Relay."
+    }
+    changingGoogleSwitch = true
+    Task {
+      defer { changingGoogleSwitch = false }
+      if multiConfig.messagesGmailEnabled {
+        await refreshAdditionalAccounts()
+        if isSignedIn { await startRelayIfPossible() }
+      } else {
+        await stopAdditionalAccounts()
+        await stopRelay()
+      }
     }
   }
 
   func saveMultiConfig() {
+    guard multiConfigReadable else { return }
     do {
       try multiConfigStore.save(multiConfig)
       appendEvent(.info, "Mac Relay configuration saved")
@@ -340,6 +405,7 @@ final class RelayViewModel: ObservableObject {
   }
 
   func signInWithGoogle() {
+    guard configReadable, !isAuthenticating, !googleBusy else { return }
     saveConfig()
     guard !config.oauthClientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
       lastError = "Enter your Google OAuth Client ID first."
@@ -356,7 +422,9 @@ final class RelayViewModel: ObservableObject {
         #if os(macOS)
           let (email, _) = try await oauth.authorizeInteractive(
             clientID: cid,
-            clientSecret: secret
+            clientSecret: secret,
+            expectedEmail: config.userEmail.isEmpty ? nil : config.userEmail,
+            excludedEmails: googleDestinations.map { $0.config.userEmail }
           )
           if !email.isEmpty {
             config.userEmail = email
@@ -375,7 +443,10 @@ final class RelayViewModel: ObservableObject {
   }
 
   func signOut() {
+    guard !googleBusy, !isAuthenticating else { return }
+    isAuthenticating = true
     Task {
+      defer { isAuthenticating = false }
       await stopRelay()
       do {
         try await oauth.signOut()
@@ -389,7 +460,16 @@ final class RelayViewModel: ObservableObject {
   }
 
   func startRelayIfPossible() async {
-    guard !isRelayRunning else { return }
+    guard configReadable, !isRelayRunning, !startingPrimary, !googleStopping,
+      multiConfig.messagesGmailEnabled
+    else { return }
+    guard !isPaused else {
+      statusMessage = "Paused"
+      return
+    }
+    startingPrimary = true
+    defer { startingPrimary = false }
+    let generation = primaryGeneration
     guard await oauth.isSignedIn() else {
       statusMessage = "Sign in required"
       return
@@ -403,6 +483,7 @@ final class RelayViewModel: ObservableObject {
       }
     #endif
     do {
+      guard generation == primaryGeneration, multiConfig.messagesGmailEnabled else { return }
       let dbPath = config.messagesDBPath ?? MessageStore.defaultPath
       let msgStore = try MessageStore(path: dbPath)
       let rStore = try RelayStore()
@@ -433,7 +514,12 @@ final class RelayViewModel: ObservableObject {
       if let supervisor {
         await supervisor.register(msgPipe)
       }
+      guard generation == primaryGeneration, multiConfig.messagesGmailEnabled else { return }
       await service.start()
+      guard generation == primaryGeneration else {
+        await service.stop()
+        return
+      }
       isRelayRunning = true
       isPaused = false
       statusMessage = config.dryRun ? "Running (Dry-Run)" : "Active"
@@ -447,16 +533,20 @@ final class RelayViewModel: ObservableObject {
   }
 
   func stopRelay() async {
-    if let service = relayService {
-      await service.stop()
-    }
+    primaryGeneration = UUID()
+    backfillTask?.cancel()
+    let service = relayService
     relayService = nil
+    messagesPipeline = nil
+    await supervisor?.unregister(id: "messages_gmail")
+    await service?.stop()
     isRelayRunning = false
-    isPaused = false
-    statusMessage = "Stopped"
+    statusMessage = isPaused ? "Paused" : "Stopped"
   }
 
   func stopAllPipelines() async {
+    googleStopping = true
+    await stopAdditionalAccounts()
     healthMonitorTask?.cancel()
     healthMonitorTask = nil
     photosObserver?.stopObserving()
@@ -483,6 +573,11 @@ final class RelayViewModel: ObservableObject {
     let prevPhotos = photosAuthorization
 
     await refreshStatus()
+    if multiConfig.messagesGmailEnabled, fullDiskAccessGranted,
+      googleDestinations.contains(where: { $0.isEnabled && googleServices[$0.id] == nil })
+    {
+      await refreshAdditionalAccounts()
+    }
     lastHealthCheckAt = Date()
 
     if !prevFDA && fullDiskAccessGranted {
@@ -602,12 +697,16 @@ final class RelayViewModel: ObservableObject {
   }
 
   func togglePause() {
+    guard multiConfig.messagesGmailEnabled else { return }
     guard let service = relayService else {
+      isPaused = false
+      UserDefaults.standard.set(false, forKey: primaryPauseKey)
       Task { await startRelayIfPossible() }
       return
     }
     let nextPaused = !isPaused
     isPaused = nextPaused
+    UserDefaults.standard.set(nextPaused, forKey: primaryPauseKey)
     statusMessage = nextPaused ? "Paused" : (config.dryRun ? "Running (Dry-Run)" : "Active")
     Task {
       await service.setPaused(nextPaused)
@@ -616,6 +715,9 @@ final class RelayViewModel: ObservableObject {
   }
 
   func runContactsSync(dryRun: Bool) {
+    guard multiConfig.messagesGmailEnabled, isSignedIn, config.enableContactEnrichmentSync else {
+      return
+    }
     isSyncingContacts = true
     lastError = nil
     Task {
@@ -636,7 +738,9 @@ final class RelayViewModel: ObservableObject {
   }
 
   func runBackfill(sinceOverride: Date? = nil) {
-    guard !isBackfilling else { return }
+    guard !isPaused, multiConfig.messagesGmailEnabled, isSignedIn, !isBackfilling,
+      config.relayIMessages || config.relaySMS
+    else { return }
     isBackfilling = true
     backfillProgress = nil
     lastError = nil
@@ -929,7 +1033,8 @@ final class RelayViewModel: ObservableObject {
         await refreshPipelineSnapshots()
       } catch is CancellationError {
         photosPipelineState = isPhotosPaused ? .paused : .idle
-        photosTaskMessage = isPhotosPaused ? "Paused cleanly (checkpoint saved)." : "Backfill stopped."
+        photosTaskMessage =
+          isPhotosPaused ? "Paused cleanly (checkpoint saved)." : "Backfill stopped."
         await refreshPhotosMetricsOnly()
         await refreshPipelineSnapshots()
       } catch {
@@ -1700,7 +1805,7 @@ final class RelayViewModel: ObservableObject {
   }
 
   func refreshStatus() async {
-    isSignedIn = await oauth.isSignedIn()
+    isSignedIn = await oauth.isSignedIn() && configReadable
     hasStoredClientSecret = await oauth.hasClientSecret()
     launchAgentInstalled = launchAgent.isInstalled()
     let dbPath = config.messagesDBPath ?? MessageStore.defaultPath
@@ -1751,7 +1856,9 @@ final class RelayViewModel: ObservableObject {
   }
 
   func runLiveSmokeTest() {
-    guard isSignedIn, !isRunningSmokeTest else { return }
+    guard multiConfig.messagesGmailEnabled, config.enableContactEnrichmentSync,
+      config.relayIMessages || config.relaySMS, isSignedIn, !isRunningSmokeTest
+    else { return }
     isRunningSmokeTest = true
     smokeTestResult = nil
     lastError = nil
@@ -1847,7 +1954,8 @@ final class RelayViewModel: ObservableObject {
     if let srcInv = try? SourcesInventoryStore() {
       var map: [PipelineKind: Int] = [:]
       for kind in [PipelineKind.voiceMemos, .appleNotes, .contactsSnapshot] {
-        let verified = (try? srcInv.items(sourceKind: kind).filter { $0.status == .verified }.count) ?? 0
+        let verified =
+          (try? srcInv.items(sourceKind: kind).filter { $0.status == .verified }.count) ?? 0
         map[kind] = verified
       }
       additionalSourcesVerifiedCounts = map
@@ -1915,12 +2023,13 @@ final class RelayViewModel: ObservableObject {
       cards.append(
         RelayCardSnapshot(
           id: "messages_gmail",
-          title: "Messages -> Gmail",
+          title: googleDestinations.isEmpty ? "Messages → Gmail" : "Messages → Gmail · Primary",
           systemImage: "bubble.left.and.text.bubble.right",
           tint: .blue,
           destinationSummary: emailSummary,
           state: msgState,
-          activeOperation: isBackfilling ? "Historical Backfill" : (isRelayRunning ? "Live Watcher" : nil),
+          activeOperation: isBackfilling
+            ? "Historical Backfill" : (isRelayRunning ? "Live Watcher" : nil),
           progressFraction: msgProgressFraction,
           progressSummary: msgProgressSummary,
           throughputSummary: config.dryRun ? "Dry-Run Mode" : nil,
@@ -1932,12 +2041,29 @@ final class RelayViewModel: ObservableObject {
       )
     }
 
+    if multiConfig.messagesGmailEnabled {
+      for account in googleDestinations {
+        let active = googleServices[account.id] != nil
+        cards.append(
+          RelayCardSnapshot(
+            id: account.id.uuidString,
+            title: account.name.isEmpty ? "Google account" : account.name,
+            systemImage: "envelope", tint: .blue, destinationSummary: account.config.userEmail,
+            state: active ? .running : (account.isEnabled ? .idle : .paused),
+            activeOperation: nil, progressFraction: nil,
+            progressSummary: googleStatuses[account.id] ?? "Checking",
+            throughputSummary: nil, errorMessage: nil, isPaused: !account.isEnabled, isBusy: false,
+            editSection: .messagesGmail))
+      }
+    }
+
     // 2. Apple Photos -> Archive card
     let primaryDest = selectedPrimaryDestinationConfig()
     if multiConfig.photos.enabled || primaryDest != nil || isRunningPhotosTask {
       let effectiveState: PipelineState =
         if isRunningPhotosTask {
-          photosPipelineState == .idle || photosPipelineState == .running ? .syncing : photosPipelineState
+          photosPipelineState == .idle || photosPipelineState == .running
+            ? .syncing : photosPipelineState
         } else if isPhotosPaused {
           .paused
         } else if !photosAuthorization.canReadAssets {
@@ -1945,11 +2071,13 @@ final class RelayViewModel: ObservableObject {
         } else if !multiConfig.photos.enabled {
           .idle
         } else {
-          photosPipelineState == .idle && multiConfig.photos.liveWatchEnabled ? .running : photosPipelineState
+          photosPipelineState == .idle && multiConfig.photos.liveWatchEnabled
+            ? .running : photosPipelineState
         }
 
       let destTitle =
-        primaryDest.map { "\($0.name) [\($0.kind.displayName)]" } ?? "No primary destination selected"
+        primaryDest.map { "\($0.name) [\($0.kind.displayName)]" }
+        ?? "No primary destination selected"
 
       let counts = photosCounts
       let verified = photosProgress?.verifiedCount ?? counts?.verifiedCount ?? 0
@@ -1963,7 +2091,8 @@ final class RelayViewModel: ObservableObject {
       let progressText =
         total > 0
         ? "\(verified) / \(total) verified (\(pctText)) · \(pending) pending"
-        : (photosTaskMessage.isEmpty ? "Ready — capture baseline or run backfill" : photosTaskMessage)
+        : (photosTaskMessage.isEmpty
+          ? "Ready — capture baseline or run backfill" : photosTaskMessage)
 
       var throughputParts: [String] = []
       let isCheckingOnly = (photosProgress?.bytesTransferredInRun ?? 0) == 0
@@ -1977,7 +2106,9 @@ final class RelayViewModel: ObservableObject {
       if !isCheckingOnly, let bps = photosProgress?.bytesPerSecond, bps > 0 {
         throughputParts.append(String(format: "%.1f MB/s", bps / 1_048_576.0))
       }
-      if !isCheckingOnly, let eta = photosProgress?.estimatedSecondsRemaining, eta > 1, isRunningPhotosTask {
+      if !isCheckingOnly, let eta = photosProgress?.estimatedSecondsRemaining, eta > 1,
+        isRunningPhotosTask
+      {
         let mins = Int(eta / 60)
         let secs = Int(eta) % 60
         throughputParts.append(mins > 0 ? "ETA ~\(mins)m \(secs)s" : "ETA ~\(secs)s")
@@ -1991,10 +2122,12 @@ final class RelayViewModel: ObservableObject {
           tint: primaryDest?.kind.tintColor ?? .indigo,
           destinationSummary: destTitle,
           state: effectiveState,
-          activeOperation: photosProgress?.phase ?? (photosTaskMessage.isEmpty ? nil : photosTaskMessage),
+          activeOperation: photosProgress?.phase
+            ?? (photosTaskMessage.isEmpty ? nil : photosTaskMessage),
           progressFraction: fraction,
           progressSummary: progressText,
-          throughputSummary: throughputParts.isEmpty ? nil : throughputParts.joined(separator: " · "),
+          throughputSummary: throughputParts.isEmpty
+            ? nil : throughputParts.joined(separator: " · "),
           errorMessage: photosErrorMessage,
           isPaused: effectiveState == .paused || isPhotosPaused,
           isBusy: isRunningPhotosTask,
@@ -2006,7 +2139,8 @@ final class RelayViewModel: ObservableObject {
     // 3. Enabled Additional Sources
     let add = multiConfig.additionalSources
     if add.voiceMemosEnabled {
-      let destName = destinationConfig(id: add.voiceMemosDestinationID)?.name ?? "Select destination"
+      let destName =
+        destinationConfig(id: add.voiceMemosDestinationID)?.name ?? "Select destination"
       let vCount = additionalSourcesVerifiedCounts[.voiceMemos] ?? 0
       cards.append(
         RelayCardSnapshot(

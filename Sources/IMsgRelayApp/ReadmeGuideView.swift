@@ -10,6 +10,16 @@ struct ReadmeGuideView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
         headerSection
+        guideSection(
+          title: "Use a second Gmail inbox with your assistant",
+          body: """
+            Open Messages → Gmail, choose Accounts and click Add account. Choose iMessage and select a chat to try. Leave Contacts and attachments off if you only need text.
+
+            Sign in to the matching Google account. Review the summary and choose Enable. Look for a new message in that inbox under the iMessage label, then connect that same inbox to your assistant. Calendar access is separate.
+
+            Your primary inbox keeps its settings. Added inboxes start with new messages. When you turn a route back on it catches up under the current filters.
+            """
+        )
         quickLinksBar
         Divider()
 
@@ -133,7 +143,7 @@ struct ReadmeGuideView: View {
         }
 
         Text(
-          "Cloud AI sessions run outside your Mac and cannot see local tools. Paste this instruction into your ChatGPT / Claude / Workspace agent instructions so it finds your relayed texts inside Gmail:"
+          "If your assistant can search Gmail, use this example for the primary inbox. For another inbox, substitute its Gmail label."
         )
         .font(.caption)
         .foregroundStyle(.secondary)
