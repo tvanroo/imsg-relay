@@ -131,7 +131,8 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
       guard policy.isAllowed(source: source, for: caller) else { continue }
       guard await tccChecker.status(for: source) == .authorized else { continue }
       let canPreview =
-        (source == .photos || source == .immich) && policy.isPhotoPreviewAllowed(for: caller)
+        (source == .photos || source == .immich)
+        && policy.isPhotoPreviewAllowed(for: caller, source: source)
       approved.append(MCPApprovedSourceEntry(source: source, canPreview: canPreview))
     }
     return approved
@@ -474,7 +475,7 @@ extension LiveReadModelService {
     else {
       throw MCPErrorPayload.consentChanged()
     }
-    if requirePreview && !latest.isPhotoPreviewAllowed(for: caller) {
+    if requirePreview && !latest.isPhotoPreviewAllowed(for: caller, source: source) {
       throw MCPErrorPayload.consentChanged()
     }
     guard await tccChecker.status(for: source) == .authorized else {
@@ -566,7 +567,7 @@ extension LiveReadModelService {
     caller: MCPCallerKind,
     policy: MCPPolicySnapshot
   ) throws -> MCPItemsPage {
-    let previewPermitted = policy.isPhotoPreviewAllowed(for: caller)
+    let previewPermitted = policy.isPhotoPreviewAllowed(for: caller, source: source)
     let sorted =
       records
       .filter { $0.timestampMicros.map { $0 <= snapshotMicros } ?? true }

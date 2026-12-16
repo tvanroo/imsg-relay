@@ -189,6 +189,7 @@ public final class MCPPolicyStore: MCPPolicyProviding, @unchecked Sendable {
       var touchedSources = changedLocal.union(changedRemote)
       if previewChanged {
         touchedSources.insert(.photos)
+        touchedSources.insert(.immich)
       }
 
       if !touchedSources.isEmpty {
