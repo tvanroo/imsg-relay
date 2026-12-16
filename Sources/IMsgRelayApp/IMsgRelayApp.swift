@@ -43,8 +43,8 @@ final class AppUpdaterModel: ObservableObject {
         self.automaticallyDownloadsUpdates = ctrl.updater.automaticallyDownloadsUpdates
         self.canCheckObservation = ctrl.updater.observe(
           \.canCheckForUpdates, options: [.new]
-        ) { [weak self] updater, _ in
-          let value = updater.canCheckForUpdates
+        ) { [weak self] _, change in
+          let value = change.newValue ?? false
           Task { @MainActor [weak self] in
             self?.canCheckForUpdates = value
           }

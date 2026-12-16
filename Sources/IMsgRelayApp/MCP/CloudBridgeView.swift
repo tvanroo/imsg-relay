@@ -499,44 +499,112 @@ private struct CloudPairingAndGrantsCard: View {
   }
 
   private func buildAssistantPrompt(pairCode: String?) -> String {
-    let sources =
-      mcpVM.policy.remote.isEmpty
-      ? "none enabled yet (fetch the public UI docs URL below to guide me to enable Messages/Contacts/Notes in Mac Relay -> Local MCP & Cloud Bridge)"
-      : mcpVM.policy.remote.map(\.displayName).sorted().joined(separator: ", ")
-    let codeLine =
-      pairCode.map {
+    let activationStatus: String
+    if !mcpVM.isCloudDeviceBound {
+      activationStatus =
+        "Not activated yet (guide me to click 'Try Free for 90 Minutes' or 'Buy License' in Mac Relay -> Cloud Bridge)"
+    } else if mcpVM.isCloudTrialActive, let trialEnd = mcpVM.activeTrialExpiresAt {
+      let minsLeft = max(1, Int(ceil(trialEnd.timeIntervalSinceNow / 60)))
+      activationStatus = "Active (90-Minute Free Test Drive, ~\(minsLeft)m remaining)"
+    } else {
+      activationStatus = "Active (Licensed Mac Relay Cloud)"
+    }
+
+    let tunnelStatus: String
+    switch mcpVM.tunnelState {
+    case .connected:
+      tunnelStatus = "Online (Tunnel Connected)"
+    case .connecting:
+      tunnelStatus = "Connecting (if MAC_OFFLINE, wait a few seconds and retry)"
+    case .sleeping:
+      tunnelStatus = "Sleeping (Mac is asleep)"
+    case .disconnected, .stopped:
+      tunnelStatus =
+        mcpVM.cloudState.cloudBridgeEnabled
+        ? "Disconnected (tunnel enabled; check Mac internet connectivity in Cloud Bridge)"
+        : "Disabled (guide me to check 'Enable Cloud Bridge Tunnel' in Mac Relay -> Cloud Bridge)"
+    }
+
+    let remoteSourcesList = mcpVM.policy.remote.map(\.displayName).sorted()
+    let sourcesLine: String
+    if remoteSourcesList.isEmpty {
+      let localList = mcpVM.policy.local.map(\.displayName).sorted()
+      if localList.isEmpty {
+        sourcesLine =
+          "None enabled yet (guide me to enable sources in Mac Relay -> Local MCP, then toggle them ON in Cloud Bridge -> Remote Source Consent)"
+      } else {
+        sourcesLine =
+          "None enabled for remote yet (locally enabled: \(localList.joined(separator: ", ")); guide me to toggle them ON in Cloud Bridge -> Remote Source Consent)"
+      }
+    } else {
+      sourcesLine = remoteSourcesList.joined(separator: ", ")
+    }
+
+    let photoPreviewLine =
+      (mcpVM.policy.remote.contains(.photos) && mcpVM.policy.photoPreviewAllowed)
+      ? "Enabled (EXIF & GPS preserved)"
+      : "Disabled"
+
+    let codeLine: String
+    if let code = pairCode, mcpVM.pairingSecondsRemaining > 0 {
+      let rem = formattedRemaining(mcpVM.pairingSecondsRemaining).lowercased()
+      codeLine = """
+        One-Time Pairing Token (single-use, \(rem)): \(code)
+        - Direct connect (fastest): Send `Authorization: Bearer \(code)` on your first MCP request to \(mcpEndpointURLString) to pair and call tools immediately.
+        - Or via OAuth 2.1 + PKCE: Auto-discover via /.well-known/oauth-protected-resource/mcp and have me enter `\(code)` on the authorization page, then click Approve Client in Mac Relay.
         """
-        One-Time Pairing Token (single-use, expires in ~2 minutes): \($0)
-        - Direct connect (fastest): Send `Authorization: Bearer \($0)` on your first MCP request to \(mcpEndpointURLString) to pair and call tools immediately.
-        - Or via OAuth 2.1 + PKCE: Auto-discover via /.well-known/oauth-protected-resource/mcp and have me enter `\($0)` on the authorization page, then click Approve Client in Mac Relay.
-        """
-      } ?? "Authentication: OAuth 2.1 + PKCE + Dynamic Client Registration (auto-discovered via /.well-known/oauth-protected-resource/mcp). Ask me for a fresh one-time pairing code when prompted."
+    } else {
+      codeLine =
+        "Authentication: OAuth 2.1 + PKCE + Dynamic Client Registration (auto-discovered via /.well-known/oauth-protected-resource/mcp). Ask me for a fresh one-time pairing code when prompted."
+    }
+
+    let nextStepLine =
+      (mcpVM.isCloudDeviceBound && mcpVM.tunnelState == .connected && !remoteSourcesList.isEmpty)
+      ? "Once connected, call `sources_list` first to confirm access, then summarize my 5 most recent items from my approved source."
+      : "First help me resolve any setup item marked disabled/not activated above using the exact Mac Relay UI labels from the Agent Docs, then connect and call `sources_list` to confirm access."
+
     return """
       Connect to my personal Mac Relay Cloud MCP server so you can read my approved Mac data on demand (read-only, zero cloud storage).
 
       App Version: Mac Relay v\(appMarketingVersion)
-      Public UI & Setup Docs (read this first if you need exact Mac Relay UI instructions): \(docsURLString)
+      Agent UI & API Docs (JSON, for you to read — do not link this raw JSON to me): \(docsURLString)
+      Human Setup Guides (always link this if sharing setup instructions with me): https://mac-relay.com/guides/
       Remote MCP Server URL: \(mcpEndpointURLString)
       Transport: Streamable HTTP MCP (protocol 2026-07-28 or 2025-11-25)
-      \(codeLine)
-      Currently approved remote sources: \(sources)
 
-      Once connected, call `sources_list` first to confirm access, then summarize my 5 most recent items from my approved source.
+      Live Mac Relay Status:
+      - Cloud Bridge: \(activationStatus)
+      - Tunnel: \(tunnelStatus)
+      - Approved Remote Sources: \(sourcesLine)
+      - Remote Photo Previews: \(photoPreviewLine)
+
+      \(codeLine)
+
+      \(nextStepLine)
       """
   }
 
   private func generateAndCopyPrompt() {
     Task {
       if mcpVM.isCloudDeviceBound,
-        mcpVM.activePairingRequest == nil || mcpVM.pairingSecondsRemaining <= 15
+        mcpVM.activePairingRequest == nil || mcpVM.pairingSecondsRemaining < 480
       {
         await mcpVM.issuePairingCode()
       }
+      let freshCode =
+        mcpVM.pairingSecondsRemaining > 0 ? mcpVM.activePairingRequest?.pairCode : nil
       copyToClipboard(
-        buildAssistantPrompt(pairCode: mcpVM.activePairingRequest?.pairCode),
+        buildAssistantPrompt(pairCode: freshCode),
         label: "prompt"
       )
     }
+  }
+
+  private func formattedRemaining(_ seconds: Int) -> String {
+    guard seconds > 0 else { return "Expired" }
+    let m = seconds / 60
+    let s = seconds % 60
+    return m > 0 ? String(format: "Expires in %dm %02ds", m, s) : "Expires in \(s)s"
   }
 
   private func copyToClipboard(_ text: String, label: String) {
@@ -642,22 +710,19 @@ private struct CloudPairingAndGrantsCard: View {
               .controlSize(.small)
 
               Button {
-                copyToClipboard(
-                  buildAssistantPrompt(pairCode: request.pairCode),
-                  label: "prompt-code"
-                )
+                generateAndCopyPrompt()
               } label: {
                 Label(
-                  copiedLabel == "prompt-code" ? "Copied Prompt!" : "Copy Prompt with Code",
-                  systemImage: copiedLabel == "prompt-code" ? "checkmark" : "sparkles"
+                  copiedLabel == "prompt" ? "Copied Prompt!" : "Copy Fresh Prompt",
+                  systemImage: copiedLabel == "prompt" ? "checkmark" : "sparkles"
                 )
               }
               .buttonStyle(.borderedProminent)
               .controlSize(.small)
+              .disabled(mcpVM.isCloudBusy)
 
               RelayPill(
-                text: mcpVM.pairingSecondsRemaining > 0
-                  ? "Expires in \(mcpVM.pairingSecondsRemaining)s" : "Expired",
+                text: formattedRemaining(mcpVM.pairingSecondsRemaining),
                 tint: mcpVM.pairingSecondsRemaining > 0 ? .orange : .red
               )
             }
