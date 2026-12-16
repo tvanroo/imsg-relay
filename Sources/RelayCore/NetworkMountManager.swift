@@ -198,7 +198,8 @@ public struct LiveNetFSMountDriver: ShareMountDriver {
           let isNFS = url.scheme?.lowercased() == "nfs"
           if isNFS && (status == EACCES || status == EPERM || status == 13 || status == 1) {
             throw DestinationError.offline(
-              "NetFS NFS mount denied for \(url.absoluteString) (errno=\(status)). Add 'nfs.client.mount.options = vers=3,tcp,resvport' to /etc/nfs.conf or export with 'insecure'."
+              "NetFS NFS mount denied for \(url.absoluteString) (errno=\(status)). "
+                + "Add 'nfs.client.mount.options = vers=3,tcp,resvport' to /etc/nfs.conf or export with 'insecure'."
             )
           }
           throw DestinationError.offline(

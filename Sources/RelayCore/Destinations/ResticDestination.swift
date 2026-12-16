@@ -87,8 +87,14 @@ public struct StaticResticPasswordProvider: ResticPasswordProviding {
 public final class ResticDestination: ArchiveDestination, @unchecked Sendable {
   private struct ResticSnapshot: Decodable {
     let id: String
-    let short_id: String?
+    let shortID: String?
     let tags: [String]?
+
+    private enum CodingKeys: String, CodingKey {
+      case id
+      case shortID = "short_id"
+      case tags
+    }
   }
 
   public let id: String
@@ -175,7 +181,7 @@ public final class ResticDestination: ArchiveDestination, @unchecked Sendable {
         return .alreadyPresentIdentical(revisionName: staged.revisionName)
       }
       return .conflict(
-        existingPath: "restic:\(repository)#\(match.short_id ?? match.id)",
+        existingPath: "restic:\(repository)#\(match.shortID ?? match.id)",
         reason:
           "Restic snapshot already exists for \(staged.revisionName) with different fingerprint"
       )

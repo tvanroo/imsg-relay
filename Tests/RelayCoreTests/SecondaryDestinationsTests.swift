@@ -96,8 +96,14 @@ private actor MockS3Transport: HTTPTransport {
 private actor MockResticExecutor: CommandExecuting {
   struct SnapshotRecord: Encodable {
     let id: String
-    let short_id: String
+    let shortID: String
     let tags: [String]
+
+    private enum CodingKeys: String, CodingKey {
+      case id
+      case shortID = "short_id"
+      case tags
+    }
   }
 
   var snapshots: [SnapshotRecord] = []
@@ -138,7 +144,7 @@ private actor MockResticExecutor: CommandExecuting {
         }
       }
       archivedPayloadsBySnapshot[snapID] = files
-      snapshots.append(SnapshotRecord(id: snapID, short_id: String(snapID.prefix(8)), tags: tags))
+      snapshots.append(SnapshotRecord(id: snapID, shortID: String(snapID.prefix(8)), tags: tags))
       return CommandOutputData(
         terminationStatus: 0, stdout: Data("{\"snapshot_id\":\"\(snapID)\"}".utf8))
 

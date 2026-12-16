@@ -140,7 +140,8 @@ struct ServiceDiscoveryTests {
     #expect(customHTTPSPort.status == .verified)
     #expect(customHTTPSPort.resolvedURL == "https://photos.example.com:8443")
 
-    let redirected = await ImmichEndpointProbe.probe("http://proxy.example.com", transport: transport)
+    let redirected = await ImmichEndpointProbe.probe(
+      "http://proxy.example.com", transport: transport)
     #expect(redirected.status == .verified)
     #expect(redirected.resolvedURL == "https://proxy.example.com")
 
