@@ -3,56 +3,6 @@ import Foundation
 import RelayCore
 import RelayReadModel
 
-public struct CloudHTTPResponse: Equatable, Sendable {
-  public let statusCode: Int
-  public let headers: [String: String]
-  public let body: Data
-  public init(statusCode: Int, headers: [String: String] = [:], body: Data = Data()) {
-    self.statusCode = statusCode
-    self.headers = headers
-    self.body = body
-  }
-  public func headerValue(for name: String) -> String? {
-    headers.first { $0.key.lowercased() == name.lowercased() }?.value
-  }
-}
-
-public protocol CloudHTTPTransport: Sendable {
-  func send(_ request: URLRequest) async throws -> CloudHTTPResponse
-}
-
-public final class URLSessionCloudHTTPTransport: CloudHTTPTransport, @unchecked Sendable {
-  private let session: URLSession
-  public init(requestTimeout: TimeInterval = 15, resourceTimeout: TimeInterval = 30) {
-    let cfg = URLSessionConfiguration.ephemeral
-    cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-    cfg.urlCache = nil
-    cfg.httpCookieStorage = nil
-    cfg.httpShouldSetCookies = false
-    cfg.timeoutIntervalForRequest = requestTimeout
-    cfg.timeoutIntervalForResource = resourceTimeout
-    self.session = URLSession(configuration: cfg)
-  }
-  public func send(_ request: URLRequest) async throws -> CloudHTTPResponse {
-    let (data, res) = try await session.data(for: request)
-    guard let http = res as? HTTPURLResponse else {
-      throw LiveCloudClientError.invalidResponse("No HTTPURLResponse.")
-    }
-    var hdrs: [String: String] = [:]
-    for (k, v) in http.allHeaderFields { if let ks = k as? String { hdrs[ks] = "\(v)" } }
-    return CloudHTTPResponse(statusCode: http.statusCode, headers: hdrs, body: data)
-  }
-}
-
-public struct CloudManagementSession: Equatable, Sendable {
-  public let cookieValue, csrfToken, siteOrigin: String
-  public init(cookieValue: String, csrfToken: String, siteOrigin: String) {
-    self.cookieValue = cookieValue
-    self.csrfToken = csrfToken
-    self.siteOrigin = siteOrigin
-  }
-}
-
 public struct CloudTunnelCredentials: Sendable {
   public let wssURL: URL, expiresAt: Date, replyGroup: String, sessionEpoch: Int
   public let connectionNonce: String?, gatewayPublicKey: Curve25519.Signing.PublicKey?
@@ -251,7 +201,7 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
       return try parseManage(m, v: v, jwt: snap.cachedEntitlementJWT, devId: devId)
     }
     let parsedDevices = parseDevices(from: res, currentDeviceId: devId)
-    let parsedGrants = parseGrants(from: res)
+    let parsedGrants = try CloudGrantConsent.decodeGrants(from: res)
     let fallback = makeStatus(
       v, devId: devId, slot: snap.selectedSlot, jwt: snap.cachedEntitlementJWT, snap: snap)
     return CloudRemoteStatus(
@@ -305,29 +255,53 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
   }
 
   public func listGrants(deviceId: String) async throws -> [CloudAuthorizedGrant] {
-    try await fetchStatus(deviceId: deviceId).grants
+    let status = try await fetchStatus(deviceId: deviceId)
+    let date = now()
+    return status.grants.filter { $0.isActive(on: deviceId, at: date) }
+  }
+
+  public func updateGrant(
+    deviceId: String, grantId: String, grantRevision: Int, catalogRevision: Int,
+    sources: Set<MCPSource>, contentSources: Set<MCPSource>
+  ) async throws -> CloudAuthorizedGrant {
+    try CloudGrantConsent.validate(
+      grantRevision: grantRevision, catalogRevision: catalogRevision, sources: sources,
+      contentSources: contentSources)
+    guard Self.isLowercaseUUID(grantId) else { throw CloudBridgeError.grantNotFound }
+    guard grantRevision < MCPToolCatalog.maxIntegerValue else {
+      throw CloudBridgeError.staleGrantRevision
+    }
+    let body: [String: Any] = [
+      "grantRevision": grantRevision, "catalogRevision": catalogRevision,
+      "sources": sources.map(\.rawValue).sorted(),
+      "contentSources": contentSources.map(\.rawValue).sorted(),
+    ]
+    let reply = try await req(
+      "PATCH", "/v1/grants/\(grantId)", body, try deviceAuth(deviceId), .updateGrant,
+      idempotent: true)
+    let grant = try CloudGrantConsent.decodeGrant(reply)
+    guard grant.isActive(on: deviceId, at: now()), grant.grantId == grantId,
+      grant.grantRevision == grantRevision + 1, grant.catalogRevision == catalogRevision,
+      grant.sources == sources, grant.contentSources == contentSources, !grant.pendingApproval
+    else { throw badRes("Assistant access was not confirmed. Refresh and try again.") }
+    return grant
   }
 
   public func revokeGrant(deviceId: String, grantId: String) async throws {
-    let auth = try resolveMgmtOrDevice(validateDevice(id: deviceId))
+    guard Self.isLowercaseUUID(grantId) else { throw CloudBridgeError.grantNotFound }
+    let auth = try deviceAuth(deviceId)
     _ = try await req(
-      "DELETE", "/v1/grants/\(try validateDevice(id: grantId))", nil, auth, .revoke,
+      "DELETE", "/v1/grants/\(grantId)", nil, auth, .revoke,
       idempotent: true)
   }
 
   public func syncRemotePolicy(deviceId: String, policy: MCPPolicySnapshot) async throws -> Int {
     let auth = try deviceAuth(deviceId)
-    guard policy.remote.isSubset(of: policy.local),
-      !policy.photoPreviewAllowed || policy.local.contains(.photos) || policy.local.contains(.immich)
-    else { throw CloudBridgeError.invalidPolicy("Invalid remote/preview policy.") }
-    let body: [String: Any] = [
-      "policyVersion": policy.policyVersion, "local": policy.local.map(\.rawValue).sorted(),
-      "remote": policy.remote.map(\.rawValue).sorted(), "preview": policy.photoPreviewAllowed,
-      "gmail": policy.gmailFallbackActive,
-    ]
+    let body = try CloudDevicePolicy(policy).requestBody
     let ep = EndpointKind.policy(policy.policyVersion, lastKnownPolicyVersion)
     let res = try await req("PUT", "/v1/policy", body, auth, ep, idempotent: true)
-    guard let ver = res["policyVersion"]?.intValue, let epoch = res["sessionEpoch"]?.intValue
+    guard let ver = res["policyVersion"]?.intValue, ver == Int64(policy.policyVersion),
+      let epoch = res["sessionEpoch"]?.intValue, epoch >= 0
     else { throw badRes("Missing policy fields.") }
     lastKnownPolicyVersion = max(lastKnownPolicyVersion, Int(ver))
     try identityStore.updateSnapshot { $0.serverEpoch = max($0.serverEpoch, Int(epoch)) }
@@ -337,11 +311,20 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
   public func negotiateTunnel(
     deviceId: String, ephemeralPublicKey: Curve25519.KeyAgreement.PublicKey, policyVersion: Int
   ) async throws -> CloudTunnelCredentials {
-    let body: [String: Any] = [
+    var body: [String: Any] = [
       "key": Base64URLCodec.encode(ephemeralPublicKey.rawRepresentation),
       "policyVersion": max(0, policyVersion),
+      "catalogRevision": MCPCatalogRevision.expanded.rawValue,
     ]
-    let res = try await req("POST", "/v1/tunnel", body, try deviceAuth(deviceId), .tunnel)
+    let auth = try deviceAuth(deviceId)
+    let res: MCPJSONValue
+    do {
+      res = try await req("POST", "/v1/tunnel", body, auth, .tunnel)
+    } catch LiveCloudClientError.httpError(statusCode: 400, code: _, retryAfterSeconds: _) {
+      // Earlier gateways reject unknown fields. This only advertises a smaller catalog.
+      body.removeValue(forKey: "catalogRevision")
+      res = try await req("POST", "/v1/tunnel", body, auth, .tunnel)
+    }
     guard let wss = res["wss"]?.stringValue, let exp = res["expires"]?.epochDate,
       let replyGroup = res["replyGroup"]?.stringValue, let epoch = res["sessionEpoch"]?.intValue,
       (22...64).contains(replyGroup.count)
@@ -365,6 +348,7 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
 private enum EndpointKind {
   case bind, bindTkt, actReq, actConfirm, ent, manage, unbind, pair, pairConfirm, revoke, tunnel
   case policy(Int, Int)
+  case updateGrant
 }
 private enum RequestAuth {
   case device(String, String)
@@ -474,33 +458,13 @@ extension LiveCloudBridgeClient {
   {
     (payload["devices"]?.arrayValue ?? []).compactMap { x -> CloudSlotSummary? in
       guard let id = x["deviceId"]?.stringValue, let s = x["slot"]?.intValue else { return nil }
+      let remote = (try? CloudGrantConsent.sourceSet(x["remote"])) ?? []
+      let content = (try? CloudGrantConsent.sourceSet(x["remoteContentSources"])) ?? []
       return .init(
         deviceId: id, slot: Int(s), lastSeen: x["lastSeen"]?.epochDate,
-        remoteSources: x["remote"]?.sourceSet ?? [], isCurrentDevice: id == currentDeviceId)
-    }
-  }
-
-  private func parseGrants(from payload: MCPJSONValue) -> [CloudAuthorizedGrant] {
-    (payload["grants"]?.arrayValue ?? []).compactMap { x -> CloudAuthorizedGrant? in
-      guard let gid = x["grantId"]?.stringValue, let cid = x["clientId"]?.stringValue,
-        let cn = x["clientName"]?.stringValue, let did = x["deviceId"]?.stringValue,
-        let sc = x["scope"]?.stringValue, let exp = x["expires"]?.epochDate
-      else { return nil }
-      let statusStr = x["status"]?.stringValue
-      let revokedDate = x["revoked"]?.epochDate
-      return .init(
-        grantId: gid,
-        clientId: cid,
-        clientName: cn,
-        pairCodeMask: x["pairCodeMask"]?.stringValue,
-        deviceId: did,
-        sources: x["sources"]?.sourceSet ?? [],
-        allowsPhotoPreview: sc.contains("media:preview"),
-        createdAt: x["created"]?.epochDate,
-        expiresAt: exp,
-        revokedAt: revokedDate,
-        isRevoked: statusStr == "revoked" || revokedDate != nil
-      )
+        remoteSources: remote, isCurrentDevice: id == currentDeviceId,
+        remoteContentSources: content.intersection(remote).filter(\.isExpanded),
+        catalogRevision: Int(x["catalogRevision"]?.intValue ?? 1))
     }
   }
 
@@ -512,7 +476,7 @@ extension LiveCloudBridgeClient {
       let end = m["periodEnd"]?.epochDate
     else { throw badRes("Invalid /v1/manage payload.") }
     let slots = parseDevices(from: m, currentDeviceId: devId)
-    let grants = parseGrants(from: m)
+    let grants = try CloudGrantConsent.decodeGrants(from: m)
     return .init(
       licenseId: v.licenseId, plan: CloudPlan(rawValue: plan), state: st, periodEnd: end,
       graceEnd: m["graceEnd"]?.epochDate, serverEpoch: v.epoch, entitlementJWT: jwt, devices: slots,
@@ -565,10 +529,13 @@ extension LiveCloudBridgeClient {
       return LE.invalidResponse(
         "Activation link requires browser confirmation — paste your MRLY license code from the checkout page instead."
       )
-    case (403, _): return E.licenseNotActive(identityStore.snapshot().entitlementState ?? .paused)
     case (404, .actConfirm): return E.challengeNotFound
     case (404, .pairConfirm): return E.pairingNotFound
-    case (404, .revoke): return E.grantNotFound
+    case (404, .revoke), (404, .updateGrant), (410, .updateGrant): return E.grantNotFound
+    case (409, .updateGrant): return E.staleGrantRevision
+    case (400, .updateGrant), (403, .updateGrant):
+      return E.invalidPolicy("Refresh permissions on this Mac and try again.")
+    case (403, _): return E.licenseNotActive(identityStore.snapshot().entitlementState ?? .paused)
     case (404, _): return E.deviceNotBound
     case (409, _) where code == "seat_limit": return E.seatLimitReached
     case (409, .policy(let g, let k)): return E.stalePolicyVersion(expectedGreaterThan: k, got: g)
@@ -586,10 +553,7 @@ extension LiveCloudBridgeClient {
 }
 
 extension MCPJSONValue {
-  fileprivate var epochDate: Date? { intValue.map(Date.epochSeconds) }
-  fileprivate var sourceSet: Set<MCPSource> {
-    Set((arrayValue ?? []).compactMap { $0.stringValue.flatMap(MCPSource.init) })
-  }
+  var epochDate: Date? { intValue.map(Date.epochSeconds) }
 }
 
 extension Date {

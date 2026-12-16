@@ -18,14 +18,29 @@ public enum IMAPRelayError: Error, LocalizedError, Sendable {
     case .unsupportedPlatform:
       return "IMAP delivery is only supported on macOS."
     case .missingCredentials:
-      return "Missing IMAP App Password. Open the account settings and enter your Google App Password."
+      return
+        "Missing IMAP App Password. Open the account settings and enter your Google App Password."
     case .invalidConfiguration(let detail):
       return "Invalid IMAP configuration: \(detail)"
     case .connectionFailed(let detail):
       return "Could not connect to IMAP server: \(detail)"
     case .authenticationFailed(let detail):
+      let reason = detail.lowercased()
+      if reason.contains("imap disabled") || reason.contains("imap is disabled")
+        || reason.contains("imap access is disabled") || reason.contains("imap access disabled")
+        || reason.contains("imap access is not allowed")
+      {
+        return
+          "The server blocked IMAP access. Check the account’s mail policy with your administrator or use the Gmail API."
+      }
+      if reason.contains("web login") || reason.contains("webloginrequired")
+        || reason.contains("log in via your web browser")
+      {
+        return
+          "Open Gmail in a browser for this account, complete the sign-in check, then check IMAP again."
+      }
       return
-        "IMAP sign-in failed (\(detail)). Check your email address and 16-character Google App Password (requires 2-Step Verification)."
+        "Sign-in failed. Use an app password from the same account as the email above. For Workspace, check with your admin."
     case .commandFailed(let command, let response):
       return "IMAP \(command) failed: \(response)"
     case .timeout:
@@ -89,6 +104,7 @@ public actor IMAPGmailClient: GmailAPIClient {
   private let email: String
   private let credentialStore: IMAPCredentialStore
   private let markAsRead: Bool
+  private let beforeInsert: (@Sendable () async throws -> Void)?
   private var createdLabels: Set<String> = []
 
   public init(
@@ -96,8 +112,10 @@ public actor IMAPGmailClient: GmailAPIClient {
     port: Int = IMAPGmailClient.defaultIMAPPort,
     email: String,
     credentialStore: IMAPCredentialStore,
-    markAsRead: Bool = true
+    markAsRead: Bool = true,
+    beforeInsert: (@Sendable () async throws -> Void)? = nil
   ) {
+    self.beforeInsert = beforeInsert
     let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
     self.host = trimmedHost.isEmpty ? Self.defaultGmailHost : trimmedHost
     self.port = (1...65535).contains(port) ? port : Self.defaultIMAPPort
@@ -115,7 +133,11 @@ public actor IMAPGmailClient: GmailAPIClient {
       password = try credentialStore.loadAppPassword()
     }
     try await withAuthenticatedSession(password: password) { session in
-      _ = try await session.sendCommand("NOOP")
+      let response = try await session.sendCommand("NOOP")
+      guard response.ok else {
+        throw IMAPRelayError.commandFailed(
+          command: "NOOP", response: "The server declined the mailbox check.")
+      }
     }
   }
 
@@ -153,7 +175,8 @@ public actor IMAPGmailClient: GmailAPIClient {
     clientID: String
   ) async throws -> GmailImportResult {
     let password = try credentialStore.loadAppPassword()
-    let labels = labelIDs
+    let labels =
+      labelIDs
       .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
       .filter { !$0.isEmpty }
     let primaryMailbox = labels.first ?? "iMessage"
@@ -177,7 +200,8 @@ public actor IMAPGmailClient: GmailAPIClient {
 
       let appendCmd =
         "APPEND \(Self.quoteIMAPString(primaryMailbox)) \(flags)\(dateClause) {\(crlfMime.count)}"
-      let appendResp = try await session.sendAppendCommand(appendCmd, literal: crlfMime)
+      let appendResp = try await session.sendAppendCommand(
+        appendCmd, literal: crlfMime, beforeInsert: beforeInsert)
       guard appendResp.ok else {
         throw IMAPRelayError.commandFailed(command: "APPEND", response: appendResp.statusLine)
       }
@@ -215,12 +239,16 @@ public actor IMAPGmailClient: GmailAPIClient {
 
   /// Strips spaces/newlines from Google's 16-character App Password display format (`abcd efgh ijkl mnop`).
   public static func normalizeAppPassword(_ raw: String) -> String {
-    raw.filter { !$0.isWhitespace }
+    String(
+      raw.unicodeScalars.filter {
+        !$0.properties.isWhitespace && $0.value != 0x200B && $0.value != 0xFEFF
+      })
   }
 
   /// Quotes a string for RFC 3501 IMAP commands.
   public static func quoteIMAPString(_ value: String) -> String {
-    let escaped = value
+    let escaped =
+      value
       .replacingOccurrences(of: "\\", with: "\\\\")
       .replacingOccurrences(of: "\"", with: "\\\"")
     return "\"\(escaped)\""
@@ -247,8 +275,9 @@ public actor IMAPGmailClient: GmailAPIClient {
   public static func formatIMAPInternalDate(from rawMime: Data) -> String? {
     // Only inspect header bytes (up to first blank line or 8 KiB).
     let headerSlice = rawMime.prefix(8192)
-    guard let text = String(data: headerSlice, encoding: .utf8)
-      ?? String(data: headerSlice, encoding: .isoLatin1)
+    guard
+      let text = String(data: headerSlice, encoding: .utf8)
+        ?? String(data: headerSlice, encoding: .isoLatin1)
     else { return nil }
 
     let lines = text.components(separatedBy: "\n")
@@ -313,8 +342,11 @@ public actor IMAPGmailClient: GmailAPIClient {
     password: String,
     _ body: (IMAPTLSSession) async throws -> T
   ) async throws -> T {
-    guard !email.isEmpty else {
-      throw IMAPRelayError.invalidConfiguration("Email address is empty.")
+    guard !email.isEmpty, email.rangeOfCharacter(from: .controlCharacters) == nil,
+      password.rangeOfCharacter(from: .controlCharacters) == nil
+    else {
+      throw IMAPRelayError.invalidConfiguration(
+        "Check the address and app password for invalid characters.")
     }
     #if canImport(Network)
       let session = try await IMAPTLSSession.connect(host: host, port: port)
@@ -352,7 +384,8 @@ public actor IMAPGmailClient: GmailAPIClient {
     }
 
     static func connect(host: String, port: Int) async throws -> IMAPTLSSession {
-      guard let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
+      guard let raw = UInt16(exactly: port), raw > 0, let nwPort = NWEndpoint.Port(rawValue: raw)
+      else {
         throw IMAPRelayError.invalidConfiguration("Invalid port \(port).")
       }
       let params = NWParameters.tls
@@ -380,7 +413,9 @@ public actor IMAPGmailClient: GmailAPIClient {
       return try await readTaggedResponse(tag: tag)
     }
 
-    func sendAppendCommand(_ command: String, literal: Data) async throws -> IMAPResponse {
+    func sendAppendCommand(
+      _ command: String, literal: Data, beforeInsert: (@Sendable () async throws -> Void)?
+    ) async throws -> IMAPResponse {
       tagCounter += 1
       let tag = String(format: "A%04d", tagCounter)
       try await sendRaw(Data("\(tag) \(command)\r\n".utf8))
@@ -394,6 +429,7 @@ public actor IMAPGmailClient: GmailAPIClient {
       }
       var payload = literal
       payload.append(contentsOf: [0x0D, 0x0A])
+      try await beforeInsert?()
       try await sendRaw(payload)
       return try await readTaggedResponse(tag: tag)
     }
@@ -495,9 +531,11 @@ public actor IMAPGmailClient: GmailAPIClient {
           } else if let data, !data.isEmpty {
             once.resume(with: .success(data))
           } else if isComplete {
-            once.resume(with: .failure(IMAPRelayError.connectionFailed("Server closed connection.")))
+            once.resume(
+              with: .failure(IMAPRelayError.connectionFailed("Server closed connection.")))
           } else {
-            once.resume(with: .failure(IMAPRelayError.connectionFailed("Empty read from IMAP server.")))
+            once.resume(
+              with: .failure(IMAPRelayError.connectionFailed("Empty read from IMAP server.")))
           }
         }
         queue.asyncAfter(deadline: .now() + 20) {

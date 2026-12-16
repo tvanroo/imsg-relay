@@ -284,13 +284,13 @@ private struct OverviewDashboardView: View {
 
       if let mig = vm.migrationReport, mig.legacyConfigDetected || mig.legacyStateDBDetected {
         RelayCard(
-          title: "Legacy Continuity Preserved",
-          subtitle: "Migrated seamlessly from com.imsg-relay.app -> com.mac-relay.app",
+          title: "Previous settings found",
+          subtitle: "Your existing relay settings are available here.",
           systemImage: "checkmark.shield.fill",
           tint: .green
         ) {
           Text(
-            "Using your existing Messages state database (\(vm.multiConfig.legacyStateDatabasePath)) and Keychain OAuth credentials with zero message loss."
+            "Mac Relay is using your existing Messages history and saved sign-in."
           )
           .font(.callout)
           .foregroundStyle(.secondary)
@@ -298,8 +298,8 @@ private struct OverviewDashboardView: View {
       }
 
       RelayCard(
-        title: "macOS Privacy & Permissions (com.mac-relay.app)",
-        subtitle: "Health check runs automatically on activation and every 30 seconds.",
+        title: "Mac permissions",
+        subtitle: "Choose the access you need. Check each source separately in Connections.",
         systemImage: "hand.raised.fill",
         tint: .blue
       ) {
@@ -307,8 +307,8 @@ private struct OverviewDashboardView: View {
           PermissionRow(
             granted: vm.fullDiskAccessGranted,
             title: vm.fullDiskAccessGranted
-              ? "Full Disk Access: Granted"
-              : "Full Disk Access: Required for Messages (chat.db), Photos.sqlite, & Notes",
+              ? "Messages database is readable"
+              : "Can’t read Messages. Check Full Disk Access.",
             secondaryLabel: vm.fullDiskAccessGranted ? nil : "Reveal App",
             secondaryAction: { vm.revealAppInFinder() },
             actionLabel: "Open Settings",
@@ -353,8 +353,8 @@ private struct OverviewDashboardView: View {
         Divider().padding(.vertical, 2)
 
         HStack(spacing: 10) {
-          Button("Request & Verify All Permissions") {
-            Task { await vm.bootstrapPermissions(interactive: true) }
+          Button("Recheck access") {
+            Task { await vm.recheckPermissions() }
           }
           .buttonStyle(.borderedProminent)
           .disabled(vm.isBootstrappingPermissions)
@@ -1609,6 +1609,10 @@ private struct AccountTabView: View {
 
       }
 
+      Section("Voicemail archive") {
+        VoicemailGmailSettings(vm: vm, account: nil)
+      }
+
       Section("Google OAuth Setup") {
         Picker("Account Type", selection: $vm.config.accountType) {
           ForEach(GoogleAccountType.allCases, id: \.self) { type in
@@ -1654,7 +1658,8 @@ private struct AccountTabView: View {
           .foregroundStyle(vm.fullDiskAccessGranted ? .green : .orange)
           Text(
             vm.fullDiskAccessGranted
-              ? "1. Full Disk Access: Granted" : "1. Full Disk Access: Required to read Messages"
+              ? "1. Messages database is readable"
+              : "1. Full Disk Access: Required to read Messages"
           )
           Spacer()
           if !vm.fullDiskAccessGranted {

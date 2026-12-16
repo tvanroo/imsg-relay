@@ -7,6 +7,99 @@ import RelayReadModel
   import Glibc
 #endif
 
+/// Launcher-only bearer capability. The app stores the identity hash and checks
+/// current approval separately on each request. Never place the token in argv.
+public struct MCPLocalAssistantCredential: Sendable, CustomStringConvertible {
+  fileprivate let token: String
+  public var description: String { "Local MCP assistant credential (redacted)" }
+  public var caller: MCPCallerKind { .localAssistant(id: token, catalogRevision: .expanded) }
+
+  public init?(token: String) {
+    guard token.utf8.count == 36, let id = UUID(uuidString: token),
+      id.uuid.6 >> 4 == 4, id.uuid.8 >> 6 == 2,
+      id.uuidString.lowercased() == token.lowercased()
+    else { return nil }
+    self.token = id.uuidString.lowercased()
+  }
+}
+
+enum MCPLocalSocketHandshake {
+  // An unbound socket always speaks legacy JSON-RPC. A launcher explicitly opts in
+  // via the kernel-provided peer address, which old proxies cannot set via stdin.
+  // This random path is only a version signal, never an identity or a credential.
+  static let launcherPrefix = "/tmp/mac-relay-mcp2-"
+
+  static func address(_ path: String) -> sockaddr_un? {
+    var addr = sockaddr_un()
+    guard path.utf8.count < MemoryLayout.size(ofValue: addr.sun_path),
+      !path.utf8.contains(0)
+    else { return nil }
+    addr.sun_family = sa_family_t(AF_UNIX)
+    withUnsafeMutableBytes(of: &addr.sun_path) { $0.copyBytes(from: path.utf8) }
+    return addr
+  }
+
+  static func bindSocket(_ fd: Int32, path: String) -> Bool {
+    guard var addr = address(path) else { return false }
+    return withUnsafePointer(to: &addr) { ptr in
+      ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+        bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
+      }
+    }
+  }
+
+  static func markLauncher(_ fd: Int32) -> Bool {
+    let path = launcherPrefix + UUID().uuidString
+    guard bindSocket(fd, path: path) else { return false }
+    // The address remains attached to the descriptor after unlink.
+    return unlink(path) == 0
+  }
+
+  static func isPrivateSocket(_ path: String) -> Bool {
+    var info = stat()
+    return lstat(path, &info) == 0 && info.st_uid == geteuid()
+      && (info.st_mode & S_IFMT) == S_IFSOCK && (info.st_mode & 0o777) == 0o600
+  }
+
+  // Read exactly the preamble, without consuming any following JSON-RPC bytes.
+  // Never block the accept loop or the cooperative Swift executor on a stalled peer.
+  static func receive(_ count: Int, from fd: Int32) async -> [UInt8]? {
+    await withCheckedContinuation { continuation in
+      DispatchQueue.global(qos: .userInitiated).async {
+        var bytes = [UInt8](repeating: 0, count: count)
+        var offset = 0
+        let deadline = DispatchTime.now() + .seconds(2)
+        while offset < count {
+          let now = DispatchTime.now()
+          guard now < deadline else { return continuation.resume(returning: nil) }
+          let timeout = Int32((deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1_000_000)
+          var waiter = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+          let ready = poll(&waiter, 1, timeout)
+          if ready < 0 && errno == EINTR { continue }
+          guard ready > 0 else { return continuation.resume(returning: nil) }
+          let n = bytes.withUnsafeMutableBytes { raw in
+            recv(fd, raw.baseAddress?.advanced(by: offset), count - offset, 0)
+          }
+          if n < 0 && errno == EINTR { continue }
+          guard n > 0 else { return continuation.resume(returning: nil) }
+          offset += n
+        }
+        continuation.resume(returning: bytes)
+      }
+    }
+  }
+
+  static func handshake(read: FileHandle, write: FileHandle) async -> MCPCallerKind? {
+    // A previous Mac app never sends this acknowledgement, so an old server
+    // cannot accidentally receive a credential as a JSON-RPC frame.
+    do { try write.write(contentsOf: Data([2])) } catch { return nil }
+    guard let bytes = await receive(36, from: read.fileDescriptor),
+      let token = String(bytes: bytes, encoding: .utf8)
+    else { return nil }
+    return MCPLocalAssistantCredential(token: token)?.caller
+  }
+}
+
 /// Local owner-only (`0600`) Unix domain socket server hosted by `Mac Relay.app`.
 ///
 /// Local MCP harnesses (Antigravity, Codex, Claude Desktop, Cursor, etc.) spawn
@@ -51,51 +144,27 @@ public final class MCPLocalSocketServer: @unchecked Sendable {
     try? FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
 
     let path = socketURL.path
-    var addr = sockaddr_un()
-    let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
-    let pathBytes = Array(path.utf8)
-    guard pathBytes.count < maxLen else { return false }
-
-    #if canImport(Darwin)
-      _ = Darwin.unlink(path)
-      let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-    #else
-      _ = Glibc.unlink(path)
-      let fd = Glibc.socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
-    #endif
-    guard fd >= 0 else { return false }
-
-    addr.sun_family = sa_family_t(AF_UNIX)
-    withUnsafeMutableBytes(of: &addr.sun_path) { rawBuf in
-      rawBuf.initializeMemory(as: UInt8.self, repeating: 0)
-      for (idx, byte) in pathBytes.enumerated() {
-        rawBuf[idx] = byte
-      }
-    }
-
-    let addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
-    let bindResult = withUnsafePointer(to: &addr) { ptr in
-      ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-        #if canImport(Darwin)
-          Darwin.bind(fd, sockPtr, addrLen)
-        #else
-          Glibc.bind(fd, sockPtr, addrLen)
-        #endif
-      }
-    }
-    guard bindResult == 0 else {
-      Self.closeFD(fd)
+    var existing = stat()
+    if lstat(path, &existing) == 0 {
+      guard MCPLocalSocketHandshake.isPrivateSocket(path), unlink(path) == 0 else { return false }
+    } else if errno != ENOENT {
       return false
     }
 
     #if canImport(Darwin)
-      _ = Darwin.chmod(path, 0o600)
-      let listenResult = Darwin.listen(fd, 16)
+      let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
     #else
-      _ = Glibc.chmod(path, 0o600)
-      let listenResult = Glibc.listen(fd, 16)
+      let fd = Glibc.socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
     #endif
-    guard listenResult == 0 else {
+    guard fd >= 0 else { return false }
+    guard MCPLocalSocketHandshake.bindSocket(fd, path: path) else {
+      Self.closeFD(fd)
+      return false
+    }
+
+    guard chmod(path, 0o600) == 0, MCPLocalSocketHandshake.isPrivateSocket(path),
+      listen(fd, 16) == 0
+    else {
       Self.closeFD(fd)
       Self.unlinkPath(path)
       return false
@@ -128,14 +197,14 @@ public final class MCPLocalSocketServer: @unchecked Sendable {
         _ = Glibc.shutdown(fdToClose, Int32(SHUT_RDWR))
       #endif
       Self.closeFD(fdToClose)
-      Self.unlinkPath(socketURL.path)
+      if MCPLocalSocketHandshake.isPrivateSocket(socketURL.path) { Self.unlinkPath(socketURL.path) }
     }
   }
 
   private func acceptLoop(listenFD: Int32) {
     while true {
-      var clientAddr = sockaddr_storage()
-      var clientLen = socklen_t(MemoryLayout<sockaddr_storage>.size)
+      var clientAddr = sockaddr_un()
+      var clientLen = socklen_t(MemoryLayout<sockaddr_un>.size)
       let clientFD = withUnsafeMutablePointer(to: &clientAddr) { ptr in
         ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
           #if canImport(Darwin)
@@ -181,11 +250,28 @@ public final class MCPLocalSocketServer: @unchecked Sendable {
       let policyStore = self.policyStore
       let configuration = self.configuration
 
+      let isLauncher = withUnsafeBytes(of: &clientAddr.sun_path) {
+        $0.starts(with: MCPLocalSocketHandshake.launcherPrefix.utf8)
+      }
       Task.detached(priority: .userInitiated) {
+        defer {
+          try? readHandle.close()
+          try? writeHandle.close()
+        }
+        let caller: MCPCallerKind
+        if isLauncher {
+          guard
+            let negotiated = await MCPLocalSocketHandshake.handshake(
+              read: readHandle, write: writeHandle)
+          else { return }
+          caller = negotiated
+        } else {
+          caller = .local
+        }
         let server = MCPServer(
           service: service,
           policyStore: policyStore,
-          caller: .local,
+          caller: caller,
           configuration: configuration
         )
         let transport = MCPStdioTransport(
@@ -194,13 +280,11 @@ public final class MCPLocalSocketServer: @unchecked Sendable {
           outputHandle: writeHandle
         )
         await transport.run()
-        try? readHandle.close()
-        try? writeHandle.close()
       }
     }
   }
 
-  private static func isSameUserPeer(_ fd: Int32) -> Bool {
+  fileprivate static func isSameUserPeer(_ fd: Int32) -> Bool {
     #if canImport(Darwin)
       var euid: uid_t = 0
       var egid: gid_t = 0
@@ -235,14 +319,14 @@ public enum MCPLocalSocketClientProxy {
   /// (so the caller can fall back to running `MCPServer` in-process).
   public static func tryRunProxy(
     socketURL: URL,
+    credential: MCPLocalAssistantCredential? = nil,
     inputHandle: FileHandle = .standardInput,
     outputHandle: FileHandle = .standardOutput
   ) async -> Bool {
     let path = socketURL.path
-    var addr = sockaddr_un()
-    let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
-    let pathBytes = Array(path.utf8)
-    guard pathBytes.count < maxLen else { return false }
+    guard MCPLocalSocketHandshake.isPrivateSocket(path),
+      var addr = MCPLocalSocketHandshake.address(path)
+    else { return false }
 
     #if canImport(Darwin)
       let sockFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
@@ -251,12 +335,9 @@ public enum MCPLocalSocketClientProxy {
     #endif
     guard sockFD >= 0 else { return false }
 
-    addr.sun_family = sa_family_t(AF_UNIX)
-    withUnsafeMutableBytes(of: &addr.sun_path) { rawBuf in
-      rawBuf.initializeMemory(as: UInt8.self, repeating: 0)
-      for (idx, byte) in pathBytes.enumerated() {
-        rawBuf[idx] = byte
-      }
+    if credential != nil && !MCPLocalSocketHandshake.markLauncher(sockFD) {
+      closeFD(sockFD)
+      return false
     }
 
     let addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
@@ -269,7 +350,7 @@ public enum MCPLocalSocketClientProxy {
         #endif
       }
     }
-    guard connectResult == 0 else {
+    guard connectResult == 0, MCPLocalSocketServer.isSameUserPeer(sockFD) else {
       closeFD(sockFD)
       return false
     }
@@ -279,6 +360,16 @@ public enum MCPLocalSocketClientProxy {
       _ = Darwin.setsockopt(
         sockFD, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
     #endif
+
+    if let credential {
+      let bytes = Array(credential.token.utf8)
+      guard await MCPLocalSocketHandshake.receive(1, from: sockFD) == [2],
+        writeAll(fd: sockFD, buffer: bytes, count: bytes.count)
+      else {
+        closeFD(sockFD)
+        return false
+      }
+    }
 
     let inFD = inputHandle.fileDescriptor
     let outFD = outputHandle.fileDescriptor

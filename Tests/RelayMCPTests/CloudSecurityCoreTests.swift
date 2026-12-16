@@ -489,6 +489,8 @@ struct CloudBridgeTests {
         licenseCode: code, slot: nil, deviceId: "dev-4", publicKey: k4.publicKey
       ).slot == 3)
 
+    let validPolicy = MCPPolicySnapshot(policyVersion: 2, local: [.messages], remote: [.messages])
+    #expect(try await client.syncRemotePolicy(deviceId: "dev-1", policy: validPolicy) == 2)
     let pairing = try await client.issuePairingCode(deviceId: "dev-1")
     #expect(pairing.pairCode.count == 6)
     try await client.confirmPairing(deviceId: "dev-1", requestId: pairing.requestId, approved: true)
@@ -509,10 +511,11 @@ struct CloudBridgeTests {
         challengeId: chg.challengeId, matchCode: "000000", slot: nil)
     }
 
-    let validPolicy = MCPPolicySnapshot(policyVersion: 2, local: [.messages], remote: [.messages])
+    // Replaying identical state after a lost acknowledgment must not change the session.
     #expect(try await client.syncRemotePolicy(deviceId: "dev-1", policy: validPolicy) == 2)
+    let conflict = MCPPolicySnapshot(policyVersion: 2, local: [.messages], remote: [])
     await #expect(throws: CloudBridgeError.stalePolicyVersion(expectedGreaterThan: 2, got: 2)) {
-      _ = try await client.syncRemotePolicy(deviceId: "dev-1", policy: validPolicy)
+      _ = try await client.syncRemotePolicy(deviceId: "dev-1", policy: conflict)
     }
     var invalidSubset = MCPPolicySnapshot(policyVersion: 3, local: [.messages], remote: [.messages])
     invalidSubset.remote.insert(.photos)

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import RelayCore
 
 /// An additional Google account. The existing primary keeps its original
 /// configuration, Keychain entries and state database.
@@ -9,6 +10,8 @@ public struct GoogleDestination: Identifiable, Codable, Equatable, Sendable {
   public var isEnabled: Bool
   public var reusePrimaryClient: Bool
   public var config: RelayConfig
+  /// Configures access to Gmail for voicemail. Turning on copying is a separate action.
+  public var hasVoicemail = false
 
   public static var defaultConfig: RelayConfig {
     RelayConfig(
@@ -43,17 +46,28 @@ public struct GoogleDestination: Identifiable, Codable, Equatable, Sendable {
     self.config.restrictToSelectedServices = true
   }
 
+  /// Message formatting resolves participants even when contact sync is off.
+  /// Never inject the address book when this destination cannot read Contacts.
+  public func deliveryDirectory(
+    _ directory: any ContactDirectoryProviding, policy: CopyRoutePolicy
+  ) -> any ContactDirectoryProviding {
+    guard policy.permits(from: .contacts, to: .google(id.uuidString)) else {
+      return InMemoryContactsDirectory(cards: [])
+    }
+    return directory
+  }
+
   public var hasMessages: Bool { config.relayIMessages || config.relaySMS }
   public var hasContacts: Bool { config.enableContactEnrichmentSync }
 
   public var usesIMAPForMessages: Bool {
-    hasMessages && config.gmailTransport == .imapAppPassword
+    (hasMessages || hasVoicemail) && config.gmailTransport == .imapAppPassword
   }
 
   /// Whether this account requires a Google OAuth client (either Gmail API for messages,
   /// or non-restricted Contacts-only OAuth for contact enrichment).
   public var requiresGoogleOAuth: Bool {
-    (hasMessages && config.gmailTransport == .gmailAPI) || hasContacts
+    ((hasMessages || hasVoicemail) && config.gmailTransport == .gmailAPI) || hasContacts
   }
 
   /// Editing the display name must preserve access. Changing the recipient must
@@ -98,6 +112,7 @@ public struct GoogleDestination: Identifiable, Codable, Equatable, Sendable {
     name = try fields.decode(String.self, forKey: .name)
     isEnabled = try fields.decode(Bool.self, forKey: .isEnabled)
     reusePrimaryClient = try fields.decode(Bool.self, forKey: .reusePrimaryClient)
+    hasVoicemail = try fields.decodeIfPresent(Bool.self, forKey: .hasVoicemail) ?? false
     config = try fields.decode(RelayConfig.self, forKey: .config)
     guard config.restrictToSelectedServices else { throw GoogleDestinationError.incompletePolicy }
   }
@@ -203,7 +218,7 @@ public struct GoogleDestinationsStore: Sendable {
           throw GoogleDestinationError.missingClient
         }
       }
-      guard destination.hasMessages || destination.hasContacts else {
+      guard destination.hasMessages || destination.hasContacts || destination.hasVoicemail else {
         throw GoogleDestinationError.missingSources
       }
       if destination.hasMessages && !validLabel(config.rootLabel)
@@ -229,7 +244,7 @@ public struct GoogleDestinationsStore: Sendable {
 
   // Consumer Gmail addresses can reach the same mailbox via dots, plus tags
   // and either Google domain. Workspace addresses have domain-specific rules.
-  static func mailboxKey(_ address: String) -> String {
+  public static func mailboxKey(_ address: String) -> String {
     let email = address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let parts = email.split(separator: "@", omittingEmptySubsequences: false)
     guard parts.count == 2, parts[1] == "gmail.com" || parts[1] == "googlemail.com" else {

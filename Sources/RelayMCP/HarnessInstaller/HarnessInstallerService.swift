@@ -81,19 +81,21 @@ public struct HarnessInstallerService: Sendable {
       )
     }
 
-    let status = inspectStatus(data: data, harness: harness)
+    let (status, identity) = inspectStatus(data: data, harness: harness)
     return HarnessDetectionResult(
       harness: harness,
       status: status,
       targetPath: targetPath,
       cliAvailable: cliAvailable,
-      appInstalled: appInstalled
+      appInstalled: appInstalled,
+      assistantIdentity: identity
     )
   }
 
   public func previewInstall(
     for harness: HarnessID,
-    replaceConflicting: Bool = false
+    replaceConflicting: Bool = false,
+    assistantToken: String? = nil
   ) async throws -> HarnessInstallPlan {
     let targetPath = try environment.resolveTargetPath(for: harness)
     let existing = try readExistingWrapped(at: targetPath)
@@ -104,7 +106,7 @@ public struct HarnessInstallerService: Sendable {
         targetPath: targetPath,
         existingData: existing.data,
         command: environment.relayExecutableURL.path,
-        args: ["mcp"],
+        launcher: try HarnessLauncher(token: assistantToken),
         replaceConflicting: replaceConflicting
       ).plan
     } catch HarnessInstallerError.conflictingEntry(let reason) {
@@ -122,20 +124,21 @@ public struct HarnessInstallerService: Sendable {
     for harness: HarnessID,
     replaceConflicting: Bool = false,
     expectedPreimageSHA256: Data? = nil,
-    preferCLI: Bool = false
+    preferCLI: Bool = false,
+    assistantToken: String? = nil
   ) async throws -> HarnessInstallOutcome {
     let targetPath = try environment.resolveTargetPath(for: harness)
     let existing = try readExistingWrapped(at: targetPath)
     let preimage = expectedPreimageSHA256 ?? existing.sha256
     let command = environment.relayExecutableURL.path
-    let args = ["mcp"]
+    let launcher = try HarnessLauncher(token: assistantToken)
 
     let (plan, newData, previousEntry) = try computeInstallEdit(
       harness: harness,
       targetPath: targetPath,
       existingData: existing.data,
       command: command,
-      args: args,
+      launcher: launcher,
       replaceConflicting: replaceConflicting
     )
 
@@ -143,12 +146,12 @@ public struct HarnessInstallerService: Sendable {
       return HarnessInstallOutcome(plan: plan, receipt: nil, usedCLI: false, cliProbeSummary: nil)
     }
 
-    if preferCLI,
+    if preferCLI, assistantToken == nil, existing.data == nil,
       previousEntry == nil,
       let cliOutcome = try await attemptCLIDirectInstall(
         harness: harness,
         command: command,
-        args: args,
+        args: launcher.args,
         targetPath: targetPath,
         plan: plan
       )
@@ -157,15 +160,17 @@ public struct HarnessInstallerService: Sendable {
     }
 
     try writeValidatedAtomically(
-      newData, to: targetPath, format: harness.configFormat, expectedPreimage: preimage)
+      newData, to: targetPath, format: harness.configFormat, expectedPreimage: preimage,
+      ownerOnly: assistantToken != nil)
 
     let receipt = HarnessInstallReceipt(
       harness: harness,
       targetPath: targetPath,
-      previousEntryJSONOrTOML: previousEntry
+      previousEntryJSONOrTOML: previousEntry,
+      assistantIdentity: launcher.identity
     )
     let probeSummary: String?
-    if preferCLI && harness.supportsAutoCLI {
+    if preferCLI && assistantToken == nil && harness.supportsAutoCLI {
       if case .passed(let output) = await probeClientRegistration(for: harness) {
         probeSummary = output
       } else {
@@ -187,7 +192,7 @@ public struct HarnessInstallerService: Sendable {
     let existing = try readExistingWrapped(at: receipt.targetPath)
     let preimage = expectedPreimageSHA256 ?? existing.sha256
     let command = environment.relayExecutableURL.path
-    let args = ["mcp"]
+    let args = HarnessLauncher.legacyArguments
 
     let (changed, restored, updatedData) = try computeUndoEdit(
       receipt: receipt,
@@ -206,7 +211,17 @@ public struct HarnessInstallerService: Sendable {
       )
     }
 
-    if let cliOutcome = try await undoViaCLIIfApplicable(receipt: receipt, preferCLI: preferCLI) {
+    if let data = existing.data {
+      let (_, currentIdentity) = inspectStatus(data: data, harness: receipt.harness)
+      if currentIdentity != receipt.assistantIdentity {
+        throw HarnessInstallerError.conflictingEntry(
+          "Assistant configuration has changed. Review the connection before removing it.")
+      }
+    }
+
+    if receipt.assistantIdentity == nil,
+      let cliOutcome = try await undoViaCLIIfApplicable(receipt: receipt, preferCLI: preferCLI)
+    {
       return cliOutcome
     }
 
@@ -247,11 +262,11 @@ public struct HarnessInstallerService: Sendable {
         stdinData: nil
       )
       if result.exitCode == 0 {
-        return .passed(result.stdoutString)
+        return .passed("The client registration check completed.")
       }
-      return .failed("exit \(result.exitCode): \(result.stderrString)")
+      return .failed("Client registration check exited with code \(result.exitCode).")
     } catch {
-      return .failed(error.localizedDescription)
+      return .failed("Couldn’t run the client registration check.")
     }
   }
 

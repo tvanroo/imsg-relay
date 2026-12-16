@@ -1,6 +1,15 @@
 {
-  "originHash" : "7b28f5ce12cd728e9239bcd12196d0a324b646bc5c49dc9776e844c70f5895fc",
+  "originHash" : "fe8f76a5fbf1329c260cb0afc46050f13eb6b5c8aef0056b4762a614b51e1441",
   "pins" : [
+    {
+      "identity" : "argmax-oss-swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/argmaxinc/argmax-oss-swift.git",
+      "state" : {
+        "revision" : "1bbc57cb7fe6410248a685b1c5a3c6d56adc2ed4",
+        "version" : "1.1.1"
+      }
+    },
     {
       "identity" : "commander",
       "kind" : "remoteSourceControl",
@@ -44,6 +53,15 @@
       "state" : {
         "revision" : "4114679379eeb4538638f49ec14e1854dd9cf73c",
         "version" : "0.17.0"
+      }
+    },
+    {
+      "identity" : "swift-argument-parser",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-argument-parser.git",
+      "state" : {
+        "revision" : "6a52f3251125d74daf04fcbd5e6f08a75d074382",
+        "version" : "1.8.2"
       }
     }
   ],

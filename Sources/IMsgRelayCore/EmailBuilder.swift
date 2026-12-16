@@ -582,7 +582,7 @@ public struct EmailBuilder: Sendable {
 
   // MARK: - MIME Assembly
 
-  private static func assembleMIME(
+  static func assembleMIME(
     headers: [(String, String)],
     plainBody: String,
     htmlBody: String,
@@ -687,7 +687,7 @@ public struct EmailBuilder: Sendable {
     return filtered.isEmpty ? "chat" : filtered
   }
 
-  private static func escapeHTML(_ text: String) -> String {
+  static func escapeHTML(_ text: String) -> String {
     text
       .replacingOccurrences(of: "&", with: "&amp;")
       .replacingOccurrences(of: "<", with: "&lt;")

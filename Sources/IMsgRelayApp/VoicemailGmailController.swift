@@ -1,0 +1,182 @@
+import CryptoKit
+import Foundation
+import IMsgRelayCore
+import RelayCore
+import RelayReadModel
+import SwiftUI
+
+/// Only the app scheduler owns these jobs. No MCP entry point holds the delivery capability.
+@MainActor
+final class VoicemailGmailController: ObservableObject {
+  static let shared = VoicemailGmailController()
+  private var archives = [String: VoicemailGmailArchive]()
+  private var running = Set<String>()
+  @Published private(set) var progress = [String: VoicemailCopyProgress]()
+  @Published private(set) var issues = [String: String]()
+  private var scheduler: Task<Void, Never>?
+
+  struct Target: Sendable {
+    let account: GoogleDestination?
+    let config: RelayConfig
+    var id: String { account?.id.uuidString ?? "primary" }
+    var email: String { config.userEmail }
+    var mailbox: String { GoogleDestinationsStore.mailboxKey(email) }
+    var key: String {
+      let digest = SHA256.hash(data: Data(mailbox.utf8)).map { String(format: "%02x", $0) }.joined()
+      return "VoicemailGmail.\(id).\(digest)"
+    }
+
+    @MainActor
+    func blocker(_ vm: RelayViewModel) -> String? {
+      guard !email.isEmpty else { return "Sign in to Google first." }
+      guard vm.multiConfig.messagesGmailEnabled, !vm.googleStopping else {
+        return "Turn on Messages Relay in Overview to resume Google routes."
+      }
+      guard vm.multiConfig.routePolicy.permits(from: .voicemail, to: .google(id)) else {
+        return "Review Voicemail permissions and pauses in Configure routes."
+      }
+      guard !config.dryRun else { return "Turn off dry run to copy voicemail." }
+      if let account {
+        guard account.hasVoicemail, vm.googleDestinations.contains(account), account.isEnabled,
+          !UserDefaults.standard.bool(forKey: "GooglePausePending." + id)
+        else { return "Enable this account and allow voicemail copies." }
+        guard vm.googleConnected.contains(account.id) else {
+          return "Reconnect this Google account."
+        }
+        if account.usesIMAPForMessages,
+          config.imapHost.lowercased() != IMAPGmailClient.defaultGmailHost
+            || config.imapPort != IMAPGmailClient.defaultIMAPPort
+        {
+          return "Choose Gmail’s IMAP server on port 993 to archive voicemail."
+        }
+      } else {
+        guard vm.isSignedIn, vm.config == config else { return "Sign in to the primary account." }
+        guard config.gmailTransport == .gmailAPI else {
+          return "Configure OAuth for the primary account."
+        }
+      }
+      return nil
+    }
+
+    @MainActor
+    func transport(_ vm: RelayViewModel) -> VoicemailGmailArchive.Transport {
+      if let account, account.usesIMAPForMessages {
+        return { check in
+          IMAPGmailClient(
+            email: email, credentialStore: IMAPCredentialStore(namespace: account.keychainService),
+            markAsRead: config.markAsRead, beforeInsert: check)
+        }
+      }
+      let oauth = account.map { vm.googleClient(for: $0) } ?? GoogleOAuthClient()
+      return { check in
+        LiveGmailClient(
+          oauth: oauth, session: URLSession(configuration: .ephemeral),
+          expectedMailbox: email, beforeInsert: check)
+      }
+    }
+  }
+
+  func start(vm: RelayViewModel) {
+    guard scheduler == nil else { return }
+    scheduler = Task { [weak vm] in
+      while !Task.isCancelled {
+        if let vm {
+          let targets =
+            [Target(account: nil, config: vm.config)]
+            + vm.googleDestinations.filter(\.hasVoicemail).map {
+              Target(account: $0, config: $0.config)
+            }
+          for target in targets where consent(target) != nil {
+            Task { await self.refresh(target, vm: vm) }
+          }
+        }
+        try? await Task.sleep(for: .seconds(60))
+      }
+    }
+  }
+
+  func isEnabled(email: String, accountID: String) -> Bool {
+    let digest = SHA256.hash(data: Data(GoogleDestinationsStore.mailboxKey(email).utf8))
+      .map { String(format: "%02x", $0) }.joined()
+    return read("VoicemailGmail.\(accountID).\(digest)") != nil
+  }
+
+  private func read(_ key: String) -> VoicemailCopyConsent? {
+    guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+    return try? JSONDecoder().decode(VoicemailCopyConsent.self, from: data)
+  }
+
+  func consent(_ target: Target) -> VoicemailCopyConsent? { read(target.key) }
+
+  func archive(_ target: Target, creating: Bool = false) async throws -> VoicemailGmailArchive {
+    let mailbox = target.mailbox
+    if let found = archives[mailbox] { return found }
+    let opened = try await Task.detached(priority: .utility) {
+      try VoicemailGmailArchive.open(email: target.email, creating: creating)
+    }.value
+    if let found = archives[mailbox] { return found }
+    archives[mailbox] = opened
+    return opened
+  }
+
+  func enable(_ target: Target, vm: RelayViewModel, audio: Bool) async {
+    do {
+      guard target.blocker(vm) == nil, consent(target) == nil else { return }
+      _ = try await archive(target, creating: true)
+      guard target.blocker(vm) == nil, consent(target) == nil else { return }
+      let data = try JSONEncoder().encode(VoicemailCopyConsent(reviewAudio: audio))
+      UserDefaults.standard.set(data, forKey: target.key)
+      issues[target.key] = nil
+      await refresh(target, vm: vm)
+    } catch { issues[target.key] = "Check access to Keychain and local storage, then try again." }
+  }
+
+  func remove(account: GoogleDestination) async throws {
+    let target = Target(account: account, config: account.config)
+    if consent(target) != nil { await disable(target) }
+  }
+
+  func disable(_ target: Target) async {
+    UserDefaults.standard.removeObject(forKey: target.key)
+    issues[target.key] = nil
+    progress[target.key] = nil
+    do {
+      try await archive(target).cancelHistory()
+    } catch {
+      issues[target.key] =
+        "Copying is off. Couldn’t clear the local queue. Check Keychain and storage."
+    }
+  }
+
+  func recheck(_ target: Target, vm: RelayViewModel, consent: VoicemailCopyConsent)
+    -> VoicemailGmailArchive.Recheck
+  {
+    { [weak vm] in
+      await MainActor.run {
+        guard let vm else { return false }
+        return self.consent(target) == consent && target.blocker(vm) == nil
+          && !vm.isAuthenticating && !vm.googleBusy
+      }
+    }
+  }
+
+  func refresh(_ target: Target, vm: RelayViewModel) async {
+    guard let consent = consent(target), target.blocker(vm) == nil,
+      !vm.googleBusy, !vm.isAuthenticating, running.insert(target.mailbox).inserted
+    else { return }
+    defer { running.remove(target.mailbox) }
+    do {
+      let result = try await archive(target).reconcile(
+        consent: consent, clientID: target.config.oauthClientID, transport: target.transport(vm),
+        allowed: recheck(target, vm: vm, consent: consent))
+      guard self.consent(target) == consent else { return }
+      progress[target.key] = result
+      issues[target.key] = nil
+    } catch {
+      if self.consent(target) == consent {
+        issues[target.key] =
+          "Copying interrupted. Check Phone access, Keychain and Google sign-in. Retrying automatically."
+      }
+    }
+  }
+}

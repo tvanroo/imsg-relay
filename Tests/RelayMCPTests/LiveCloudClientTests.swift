@@ -162,7 +162,7 @@ extension LockBox where T == Bool {
   }
 }
 
-private func idStore(_ dir: URL, now: @escaping @Sendable () -> Date = Date.init)
+func idStore(_ dir: URL, now: @escaping @Sendable () -> Date = Date.init)
   -> DeviceIdentityStore
 {
   .init(
@@ -242,6 +242,7 @@ private func makeTunnel(
   dir: URL, url: String, epoch: Int, gwKey: Curve25519.Signing.PublicKey,
   keepAwake: KeepAwakeController? = nil,
   ws: any CloudWebSocketFactory = URLSessionCloudWebSocketFactory(),
+  server: MCPServer? = nil,
   onPair: (@Sendable (CloudPairingRequest) async -> Void)? = nil
 ) throws -> (tunnel: CloudTunnelClient, macPub: Curve25519.Signing.PublicKey) {
   let store = idStore(dir)
@@ -253,7 +254,8 @@ private func makeTunnel(
       deviceId: testDevId, joinGroups: ["device.\(testDevId)"],
       heartbeatInterval: .milliseconds(80),
       minBackoffSeconds: 0.05, maxBackoffSeconds: 0.1, allowInsecureLocalWS: true),
-    negotiator: StaticNegotiator(creds), identityStore: store, mcpServer: try makeMCPServer(dir),
+    negotiator: StaticNegotiator(creds), identityStore: store,
+    mcpServer: try server ?? makeMCPServer(dir),
     keepAwakeController: keepAwake, webSocketFactory: ws, onPairRequest: onPair)
   return (tun, try store.publicKey())
 }
@@ -493,5 +495,52 @@ struct LiveCloudClientTests {
     #expect(await waitUntil { await awake() })
     await tunnel.stop()
     #expect(!keepAwake.state.isTunnelConnected)
+  }
+}
+
+extension LiveCloudClientTests {
+  @Test("HPKE expanded grant restricts text and structured output to the active revision")
+  func expandedHPKEGrant() async throws {
+    let dir = try tempDir("expanded")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let signer = Curve25519.Signing.PrivateKey()
+    let recipient = Curve25519.KeyAgreement.PrivateKey()
+    let conn = InMemoryWS()
+    let (tunnel, publicKey) = try makeTunnel(
+      dir: dir, url: "wss://example.invalid/tunnel", epoch: 1, gwKey: signer.publicKey,
+      ws: InMemoryWSFactory([conn]), server: MCPServer(service: SyntheticCatalogReader()))
+    await tunnel.start()
+    #expect(await waitUntil { await tunnel.state == .connected })
+    let presence = try #require(await conn.sent.first { $0.contains("\"presence\"") })
+    let key = try openPresenceHPKE(presence, macPub: publicKey)
+    let reply = Base64URLCodec.encode(recipient.publicKey.rawRepresentation)
+    for i in 0...2 {
+      let rid = UUID().uuidString.lowercased()
+      let payload: MCPJSONValue = .object([
+        "grantId": .string(testLicId), "catalogRevision": .int(2),
+        "grantRevision": .int(i == 0 ? 0 : 1),
+        "sources": .array([.string("mail")]),
+        "contentSources": .array(i == 1 ? [] : [.string("mail")]),
+        "timeoutMs": .int(900), "scope": .string("mcp:read"), "name": .string("item_read"),
+        "arguments": .object([
+          "source": .string("mail"), "id": .string("opaque_12345678901234567890"),
+        ]),
+        "returnKey": .string(reply),
+      ])
+      await conn.pushInbound(
+        try sealFrame(.call, rid: rid, pt: payload.serializedString(), to: key, by: signer))
+      if i == 0 { continue }
+      #expect(await waitUntil { await conn.sent.contains { $0.contains(rid) } })
+      let wire = try #require(await conn.sent.first { $0.contains(rid) })
+      let result = try openFrame(wire, macPub: publicKey, hpke: recipient, rid: rid)
+      let plaintext = try #require(result.text)
+      let output = try MCPJSONValue.parse(plaintext)
+      #expect(output["isError"] == .bool(i == 1))
+      #expect(plaintext.contains("private-marker") == (i == 2))
+      #expect((output["structuredContent"] != nil) == (i == 2))
+      #expect(plaintext.utf8.count <= 131072)
+    }
+    #expect(await conn.sent.filter { $0.contains("\"result\"") }.count == 2)
+    await tunnel.stop()
   }
 }

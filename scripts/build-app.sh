@@ -189,6 +189,11 @@ cp "$BIN_DIR/IMsgRelayApp" "$MACOS_DIR/IMsgRelayApp"
 cp "$BIN_DIR/imsg" "$MACOS_DIR/imsg"
 chmod +x "$MACOS_DIR/IMsgRelayApp" "$MACOS_DIR/imsg"
 
+# Only a reviewed manifest may enable an optional local model. No model weights ship in the app.
+if [[ -f "$ROOT_DIR/Resources/VoicemailModel.json" ]]; then
+  cp "$ROOT_DIR/Resources/VoicemailModel.json" "$RESOURCES_DIR/VoicemailModel.json"
+fi
+
 if [[ -f "$ROOT_DIR/Resources/AppIcon.icns" ]]; then
   cp "$ROOT_DIR/Resources/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 fi

@@ -307,7 +307,7 @@ public actor PhotosRelayPipeline: ManagedPipeline {
   /// - Otherwise cleans up orphaned `.tmp.<intentID>` and local staging dirs and marks intent abandoned.
   public func recoverPendingIntents() async throws {
     let incomplete = try journal.incompleteIntents(pipelineID: id)
-    for intent in incomplete {
+    for intent in incomplete where intent.destinationID == primaryDestination.id {
       if let verifiedResult = try? await primaryDestination.verifyRevision(
         relativeAssetDir: intent.relativeAssetDir,
         revisionName: intent.revisionName
@@ -475,6 +475,23 @@ public actor PhotosRelayPipeline: ManagedPipeline {
     }
   }
 
+  /// Unavailable storage must never redirect a copy. Keep the saved primary
+  /// pending, and only deliver to the other explicitly selected destinations.
+  private func preparePrimaryForCopy(recover: Bool = true) async throws -> Bool {
+    do {
+      _ = try await primaryDestination.ensureArchiveIdentity()
+    } catch {
+      try Task.checkCancellation()
+      if let failure = error as? DestinationError { applyDestinationError(failure) }
+      guard !secondaryDestinations.isEmpty else { throw error }
+      emit(.warning, "Couldn’t open \(primaryDestination.name). Continuing other copies.")
+      return false
+    }
+    // A live event can arrive while a backfill owns an in-flight intent.
+    if recover { try await recoverPendingIntents() }
+    return true
+  }
+
   private func performBackfill(
     albumName: String?, batchSize: Int?, recordCheckpointCrashCheck: Bool
   ) async throws -> PilotRunReport {
@@ -494,16 +511,7 @@ public actor PhotosRelayPipeline: ManagedPipeline {
       throw PhotosExtractionError.permissionDenied
     }
 
-    do {
-      _ = try await primaryDestination.ensureArchiveIdentity()
-    } catch let err as DestinationError {
-      applyDestinationError(err)
-      let phase = activeOperation ?? "Destination error"
-      emitProgress(phase: phase, processedInRun: 0, bytesTransferredInRun: 0)
-      throw err
-    }
-
-    try await recoverPendingIntents()
+    let primaryReady = try await preparePrimaryForCopy()
 
     activeOperation = "Scanning Apple Photos library..."
     emitProgress(
@@ -632,7 +640,8 @@ public actor PhotosRelayPipeline: ManagedPipeline {
         let filename = asset.resources.first?.originalFilename ?? asset.shortID
         activeOperation = "Batch \(currentBatchNum) · \(index + 1)/\(totalToProcess) (\(filename))"
 
-        let (single, itemBytes) = try await exportOrSkipSingleAssetMeasured(asset)
+        let (single, itemBytes) = try await exportOrSkipSingleAssetMeasured(
+          asset, primaryReady: primaryReady)
         if single.revisionsCreated > 0 && transferStart == nil {
           transferStart = Date()
         }
@@ -738,7 +747,7 @@ public actor PhotosRelayPipeline: ManagedPipeline {
       liveETA = nil
       let finalPhase =
         pending > 0
-        ? "Backfill paused — \(pending) iCloud items deferred (disk headroom)"
+        ? "Backfill paused — \(pending) items pending"
         : "Backfill complete"
       emitProgress(
         phase: finalPhase,
@@ -781,8 +790,17 @@ public actor PhotosRelayPipeline: ManagedPipeline {
     var secOK = 0
     var secFail = 0
 
+    let primaryReady = matched.isEmpty ? true : try await preparePrimaryForCopy(recover: false)
     for asset in matched {
-      let res = try await exportOrSkipSingleAsset(asset)
+      try Task.checkCancellation()
+      let exclusion = exclusionReason(for: asset)
+      try inventoryStore.upsertDiscoveredAsset(asset, exclusionReason: exclusion)
+      if let exclusion {
+        try inventoryStore.recordExcluded(assetID: asset.localIdentifier, reason: exclusion)
+        excluded += 1
+        continue
+      }
+      let (res, _) = try await exportOrSkipSingleAssetMeasured(asset, primaryReady: primaryReady)
       created += res.revisionsCreated
       skipped += res.skippedIdentical
       pending += res.pendingAssets
@@ -826,14 +844,7 @@ public actor PhotosRelayPipeline: ManagedPipeline {
       throw PhotosExtractionError.permissionDenied
     }
 
-    do {
-      _ = try await primaryDestination.ensureArchiveIdentity()
-    } catch let err as DestinationError {
-      applyDestinationError(err)
-      throw err
-    }
-
-    try await recoverPendingIntents()
+    let primaryReady = try await preparePrimaryForCopy()
 
     let rawAssets = try await library.fetchAssets(albumName: albumName)
     let seenIDs = Set(rawAssets.map(\.localIdentifier))
@@ -868,7 +879,7 @@ public actor PhotosRelayPipeline: ManagedPipeline {
         continue
       }
 
-      let single = try await exportOrSkipSingleAsset(asset)
+      let (single, _) = try await exportOrSkipSingleAssetMeasured(asset, primaryReady: primaryReady)
       created += single.revisionsCreated
       skipped += single.skippedIdentical
       pending += single.pendingAssets
@@ -899,14 +910,9 @@ public actor PhotosRelayPipeline: ManagedPipeline {
     )
   }
 
-  private func exportOrSkipSingleAsset(_ asset: PhotosAssetDescriptor) async throws
-    -> PilotRunReport
-  {
-    let (report, _) = try await exportOrSkipSingleAssetMeasured(asset)
-    return report
-  }
-
-  private func exportOrSkipSingleAssetMeasured(_ asset: PhotosAssetDescriptor) async throws
+  private func exportOrSkipSingleAssetMeasured(
+    _ asset: PhotosAssetDescriptor, primaryReady: Bool
+  ) async throws
     -> (report: PilotRunReport, bytesTransferred: Int64)
   {
     let intentID = UUID().uuidString.lowercased()
@@ -1004,35 +1010,12 @@ public actor PhotosRelayPipeline: ManagedPipeline {
       let existingRecord = try inventoryStore.asset(id: asset.localIdentifier)
       let relativeDir = existingRecord?.relativeAssetDir ?? asset.relativeArchiveDirectory
 
-      // Deduplication check against inventory + destination latest.json
-      if let existingRecord,
-        existingRecord.status == .verified,
-        existingRecord.currentFingerprint == fingerprint,
-        let existingRevName = existingRecord.currentRevisionName,
-        let latest = try? await primaryDestination.readLatestPointer(relativeAssetDir: relativeDir),
-        latest.currentRevision == existingRevName,
-        latest.revisionFingerprint == fingerprint
-      {
-        // Still fan out to any secondary destination that has not verified this revision yet
-        let (sOK, sFail) = await fanOutToSecondaries(
-          asset: asset,
-          relativeAssetDir: relativeDir,
-          revisionName: existingRevName,
-          fingerprint: fingerprint,
-          stagedDir: nil
-        )
-        return (
-          PilotRunReport(
-            scannedAssets: 1,
-            skippedIdentical: 1,
-            secondaryDeliveriesSucceeded: sOK,
-            secondaryDeliveriesFailed: sFail
-          ),
-          0
-        )
-      }
-
-      let nextRevNum = (existingRecord?.currentRevisionNumber ?? 0) + 1
+      // Route changes are not content changes. Keep the revision stable when a
+      // previously blocked destination catches up or the primary changes.
+      let sameRevision =
+        existingRecord?.currentFingerprint == fingerprint
+        && existingRecord?.currentRevisionName != nil
+      let nextRevNum = (existingRecord?.currentRevisionNumber ?? 0) + (sameRevision ? 0 : 1)
       let revName = SidecarWriter.revisionDirectoryName(
         revisionNumber: nextRevNum, fingerprint: fingerprint)
 
@@ -1056,6 +1039,51 @@ public actor PhotosRelayPipeline: ManagedPipeline {
         filenames: allFilenames,
         manifest: manifest
       )
+
+      if !primaryReady {
+        if sameRevision,
+          try inventoryStore.isRevisionDelivered(
+            assetID: asset.localIdentifier, revisionName: revName,
+            destinationID: primaryDestination.id)
+        {
+          // An offline check cannot invalidate a previously verified delivery.
+          let (completed, failed) = await fanOutToSecondaries(
+            asset: asset, relativeAssetDir: relativeDir, revisionName: revName,
+            stagedDir: stagedRevision)
+          return (
+            PilotRunReport(
+              scannedAssets: 1, skippedIdentical: 1,
+              secondaryDeliveriesSucceeded: completed, secondaryDeliveriesFailed: failed), 0
+          )
+        }
+        return try await deliverIndependentCopies(
+          asset: asset, relativeDir: relativeDir, staged: stagedRevision, bytes: stagedBytes)
+      }
+      if sameRevision,
+        let latest = try? await primaryDestination.readLatestPointer(relativeAssetDir: relativeDir),
+        latest.currentRevision == revName, latest.revisionFingerprint == fingerprint
+      {
+        // Additional copies must come from the selected source. Reading the
+        // primary archive may be blocked and it may contain different edits.
+        if existingRecord?.status != .verified
+          || (try? inventoryStore.isRevisionDelivered(
+            assetID: asset.localIdentifier, revisionName: revName,
+            destinationID: primaryDestination.id
+          )) != true
+        {
+          try inventoryStore.recordVerifiedRevision(
+            assetID: asset.localIdentifier, relativeAssetDir: relativeDir,
+            manifest: manifest, destinationID: primaryDestination.id)
+        }
+        let (ok, failed) = await fanOutToSecondaries(
+          asset: asset, relativeAssetDir: relativeDir,
+          revisionName: revName, stagedDir: stagedRevision)
+        return (
+          PilotRunReport(
+            scannedAssets: 1, skippedIdentical: 1,
+            secondaryDeliveriesSucceeded: ok, secondaryDeliveriesFailed: failed), 0
+        )
+      }
 
       let intent = PublicationIntentRecord(
         intentID: intentID,
@@ -1119,9 +1147,20 @@ public actor PhotosRelayPipeline: ManagedPipeline {
           try? journal.updateState(
             intentID: intentID, state: .failed, errorMessage: destErr.localizedDescription)
           applyDestinationError(destErr)
+          if !secondaryDestinations.isEmpty {
+            return try await deliverIndependentCopies(
+              asset: asset, relativeDir: relativeDir, staged: stagedRevision, bytes: stagedBytes)
+          }
           try inventoryStore.recordPending(
             assetID: asset.localIdentifier, reason: .destinationOffline)
           throw destErr
+        } catch {
+          try Task.checkCancellation()
+          guard !secondaryDestinations.isEmpty else { throw error }
+          try journal.updateState(
+            intentID: intentID, state: .failed, errorMessage: error.localizedDescription)
+          return try await deliverIndependentCopies(
+            asset: asset, relativeDir: relativeDir, staged: stagedRevision, bytes: stagedBytes)
         }
       }
 
@@ -1144,7 +1183,6 @@ public actor PhotosRelayPipeline: ManagedPipeline {
           asset: asset,
           relativeAssetDir: relativeDir,
           revisionName: revName,
-          fingerprint: fingerprint,
           stagedDir: stagedRevision
         )
         return (
@@ -1165,14 +1203,22 @@ public actor PhotosRelayPipeline: ManagedPipeline {
           destinationID: primaryDestination.id
         )
         try journal.updateState(intentID: intentID, state: .verified)
-        return (PilotRunReport(scannedAssets: 1, skippedIdentical: 1), 0)
+        let (ok, failed) = await fanOutToSecondaries(
+          asset: asset, relativeAssetDir: relativeDir,
+          revisionName: revName, stagedDir: stagedRevision)
+        return (
+          PilotRunReport(
+            scannedAssets: 1, skippedIdentical: 1,
+            secondaryDeliveriesSucceeded: ok, secondaryDeliveriesFailed: failed), 0
+        )
 
       case .conflict(let path, let reason):
         let msg = "Destination conflict at \(path): \(reason)"
         try journal.updateState(intentID: intentID, state: .conflict, errorMessage: msg)
-        try inventoryStore.recordConflict(assetID: asset.localIdentifier, reason: msg)
         emit(.warning, msg)
-        return (PilotRunReport(scannedAssets: 1, conflictAssets: 1), 0)
+        return try await deliverIndependentCopies(
+          asset: asset, relativeDir: relativeDir, staged: stagedRevision, bytes: stagedBytes,
+          conflict: msg)
       }
     } catch let err as PhotosExtractionError {
       switch err {
@@ -1212,75 +1258,54 @@ public actor PhotosRelayPipeline: ManagedPipeline {
     }
   }
 
+  private func deliverIndependentCopies(
+    asset: PhotosAssetDescriptor, relativeDir: String, staged: StagedRevision, bytes: Int64,
+    conflict: String? = nil
+  ) async throws -> (PilotRunReport, Int64) {
+    try Task.checkCancellation()
+    let (completed, failed) = await fanOutToSecondaries(
+      asset: asset, relativeAssetDir: relativeDir, revisionName: staged.revisionName,
+      stagedDir: staged, saveRevision: true)
+    try inventoryStore.recordDeliveryStatus(
+      assetID: asset.localIdentifier, revisionName: staged.revisionName,
+      destinationID: primaryDestination.id, status: conflict == nil ? "failed" : "conflict",
+      errorMessage: conflict ?? "Destination unavailable")
+    if let conflict {
+      try inventoryStore.recordConflict(assetID: asset.localIdentifier, reason: conflict)
+    } else {
+      try inventoryStore.recordPending(assetID: asset.localIdentifier, reason: .destinationOffline)
+    }
+    return (
+      PilotRunReport(
+        scannedAssets: 1, pendingAssets: conflict == nil ? 1 : 0,
+        conflictAssets: conflict == nil ? 0 : 1,
+        secondaryDeliveriesSucceeded: completed, secondaryDeliveriesFailed: failed),
+      completed == 0 ? 0 : bytes
+    )
+  }
+
   private func fanOutToSecondaries(
     asset: PhotosAssetDescriptor,
     relativeAssetDir: String,
     revisionName: String,
-    fingerprint: String,
-    stagedDir: StagedRevision?
+    stagedDir: StagedRevision, saveRevision: Bool = false
   ) async -> (succeeded: Int, failed: Int) {
     guard !secondaryDestinations.isEmpty else { return (0, 0) }
     var okCount = 0
     var failCount = 0
 
     for dest in secondaryDestinations {
+      if Task.isCancelled || isPaused { break }
       if (try? inventoryStore.isRevisionDelivered(
         assetID: asset.localIdentifier, revisionName: revisionName, destinationID: dest.id)) == true
       {
         continue
       }
 
-      // If no stagedDir was provided (primary was skipped), stage from primary via restoreRevision
-      var tempRestoreURL: URL?
-      let effectiveStaged: StagedRevision?
-      if let stagedDir {
-        effectiveStaged = stagedDir
-      } else {
-        let tmp = stagingManager.rootURL.appendingPathComponent("fanout-\(UUID().uuidString)")
-        do {
-          try await primaryDestination.restoreRevision(
-            relativeAssetDir: relativeAssetDir, revisionName: revisionName, to: tmp)
-          tempRestoreURL = tmp
-          let manifestData = try Data(contentsOf: tmp.appendingPathComponent("manifest.json"))
-          let dec = JSONDecoder()
-          dec.dateDecodingStrategy = .iso8601
-          let manifest = try dec.decode(ArchiveManifest.self, from: manifestData)
-          let files = try FileManager.default.contentsOfDirectory(atPath: tmp.path)
-          effectiveStaged = StagedRevision(
-            assetID: asset.localIdentifier,
-            revisionName: revisionName,
-            revisionNumber: manifest.revisionNumber,
-            fingerprint: fingerprint,
-            directoryURL: tmp,
-            filenames: files,
-            manifest: manifest
-          )
-        } catch {
-          effectiveStaged = nil
-        }
-      }
-      defer {
-        if let tempRestoreURL {
-          try? FileManager.default.removeItem(at: tempRestoreURL)
-        }
-      }
-
-      guard let toSend = effectiveStaged else {
-        failCount += 1
-        try? inventoryStore.recordDeliveryStatus(
-          assetID: asset.localIdentifier,
-          revisionName: revisionName,
-          destinationID: dest.id,
-          status: "failed",
-          errorMessage: "Could not prepare revision for secondary copy"
-        )
-        continue
-      }
-
       do {
         let secIntentID = "sec-\(UUID().uuidString.lowercased())"
         let outcome = try await dest.publishRevision(
-          toSend,
+          stagedDir,
           relativeAssetDir: relativeAssetDir,
           intentID: secIntentID,
           journal: nil,
@@ -1288,13 +1313,19 @@ public actor PhotosRelayPipeline: ManagedPipeline {
         )
         switch outcome {
         case .published, .alreadyPresentIdentical:
-          try? inventoryStore.recordDeliveryStatus(
-            assetID: asset.localIdentifier,
-            revisionName: revisionName,
-            destinationID: dest.id,
-            status: "verified",
-            verifiedAt: Date()
-          )
+          if saveRevision && okCount == 0, let manifest = stagedDir.manifest {
+            try inventoryStore.recordVerifiedRevision(
+              assetID: asset.localIdentifier, relativeAssetDir: relativeAssetDir,
+              manifest: manifest, destinationID: dest.id)
+          } else {
+            try inventoryStore.recordDeliveryStatus(
+              assetID: asset.localIdentifier,
+              revisionName: revisionName,
+              destinationID: dest.id,
+              status: "verified",
+              verifiedAt: Date()
+            )
+          }
           okCount += 1
         case .conflict(_, let reason):
           try? inventoryStore.recordDeliveryStatus(

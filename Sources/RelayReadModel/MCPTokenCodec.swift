@@ -100,6 +100,13 @@ public struct MCPTokenCodec: Sendable {
     case .voiceMemos: return 3
     case .contacts: return 4
     case .immich: return 5
+    case .safari: return 6
+    case .callHistory: return 7
+    case .whatsapp: return 8
+    case .mail: return 9
+    case .podcasts: return 10
+    case .books: return 11
+    case .folders: return 12
     }
   }
 
@@ -111,6 +118,13 @@ public struct MCPTokenCodec: Sendable {
     case 3: return .voiceMemos
     case 4: return .contacts
     case 5: return .immich
+    case 6: return .safari
+    case 7: return .callHistory
+    case 8: return .whatsapp
+    case 9: return .mail
+    case 10: return .podcasts
+    case 11: return .books
+    case 12: return .folders
     default: return nil
     }
   }
@@ -134,7 +148,10 @@ public struct MCPTokenCodec: Sendable {
     plaintext.append(Self.sourceByte(source))
     plaintext.append(Self.queryHash(for: query))  // 16 bytes
     plaintext.append(Self.callerFingerprintHash(for: caller))  // 16 bytes
-    appendBigEndian(UInt32(max(1, policyVersion)), to: &plaintext)
+    guard let revision = UInt32(exactly: policyVersion), revision > 0 else {
+      throw MCPTokenError.malformed
+    }
+    appendBigEndian(revision, to: &plaintext)
     appendBigEndian(Self.timestampMicros(snapshotTime), to: &plaintext)
     appendBigEndian(Self.timestampMicros(issuedAt), to: &plaintext)
     if let lastTimestampMicros {
@@ -226,7 +243,7 @@ public struct MCPTokenCodec: Sendable {
     }
 
     let age = now().timeIntervalSince(payload.issuedAt)
-    if age > Self.cursorTTLSeconds || age < -Self.maxClockSkewSeconds {
+    if age >= Self.cursorTTLSeconds || age < -Self.maxClockSkewSeconds {
       throw MCPTokenError.expired
     }
 
@@ -248,7 +265,10 @@ public struct MCPTokenCodec: Sendable {
     plaintext.append(1)  // version
     plaintext.append(Self.sourceByte(source))
     plaintext.append(Self.callerFingerprintHash(for: caller))  // 16 bytes
-    appendBigEndian(UInt32(max(1, policyVersion)), to: &plaintext)
+    guard let revision = UInt32(exactly: policyVersion), revision > 0 else {
+      throw MCPTokenError.malformed
+    }
+    appendBigEndian(revision, to: &plaintext)
     appendBigEndian(Self.timestampMicros(issuedAt), to: &plaintext)
 
     let rawBytes = Data(rawRecordKey.utf8)
@@ -335,7 +355,7 @@ public struct MCPTokenCodec: Sendable {
 
     let issuedAt = Date(timeIntervalSince1970: Double(issuedMicros) / 1_000_000.0)
     let age = now().timeIntervalSince(issuedAt)
-    if age > Self.itemIDTTLSeconds || age < -Self.maxClockSkewSeconds {
+    if age >= Self.itemIDTTLSeconds || age < -Self.maxClockSkewSeconds {
       throw MCPTokenError.expired
     }
 

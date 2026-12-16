@@ -10,14 +10,17 @@ struct CommandRouter {
 
   init() {
     self.version = CommandRouter.resolveVersion()
-    self.specs = [
+    var commands = [
       ChatsCommand.spec,
       StatsCommand.spec,
       GroupCommand.spec,
       HistoryCommand.spec,
       WatchCommand.spec,
-      RelayCommand.spec,
-      MCPCommand.spec,
+    ]
+    #if os(macOS)
+      commands.append(contentsOf: [RelayCommand.spec, MCPCommand.spec])
+    #endif
+    commands.append(contentsOf: [
       SendCommand.spec,
       ReactCommand.spec,
       ReadCommand.spec,
@@ -55,7 +58,8 @@ struct CommandRouter {
       NicknameCommand.spec,
       NamePhotoCommand.spec,
       ICloudCommand.spec,
-    ]
+    ])
+    self.specs = commands
     let descriptor = CommandDescriptor(
       name: rootName,
       abstract: "Send and read iMessage / SMS from the terminal",

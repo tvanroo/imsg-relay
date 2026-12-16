@@ -44,7 +44,7 @@ public struct StdioProcessMCPTransport: MCPProbeTransport {
     )
     guard result.exitCode == 0 else {
       throw HarnessInstallerError.probeFailed(
-        "MCP process exited with \(result.exitCode): \(result.stderrString)"
+        "MCP process exited with code \(result.exitCode)."
       )
     }
 
@@ -226,9 +226,8 @@ public struct HarnessProbe: Sendable {
   }
 
   private func assertNoError(in response: [String: Any], step: String) throws {
-    if let err = response["error"] as? [String: Any] {
-      let message = (err["message"] as? String) ?? "unknown error"
-      throw HarnessInstallerError.probeFailed("\(step) returned JSON-RPC error: \(message)")
+    if response["error"] != nil {
+      throw HarnessInstallerError.probeFailed("\(step) returned a JSON-RPC error.")
     }
   }
 

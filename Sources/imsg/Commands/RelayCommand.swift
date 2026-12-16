@@ -23,6 +23,8 @@ enum RelayCommand {
         uninstall-agent  Unload & remove macOS LaunchAgent
         photos <subaction>   Apple Photos -> Archive (pilot | verify | status | backfill | reconcile | restore-verify | two-way-sync)
         sources <subaction>  Additional Apple Sources (run | status)
+        Saved archive runs follow active routes. Use --dest-id to narrow the run to one connection.
+        Without storage settings, give an explicit destination for a one-time run.
         discover             Probe an endpoint (--probe HOST) or scan LAN/Tailscale/Bonjour services
       """,
     signature: CommandSignatures.withRuntimeFlags(
@@ -133,6 +135,18 @@ enum RelayCommand {
 
   static func run(values: ParsedValues, runtime: RuntimeOptions) async throws {
     let action = (values.positional.first ?? "").lowercased()
+    switch action {
+    case "photos":
+      return try await runPhotosSubcommand(values: values, runtime: runtime)
+
+    case "sources":
+      return try await runSourcesSubcommand(values: values, runtime: runtime)
+
+    case "discover":
+      return try await runDiscoverSubcommand(values: values, runtime: runtime)
+
+    default: break
+    }
     let configStore = RelayConfigStore()
     var config = try configStore.load()
     if let dbOverride = values.option("db"), !dbOverride.isEmpty {
@@ -144,6 +158,22 @@ enum RelayCommand {
     }
 
     let oauth = GoogleOAuthClient()
+    var contactsAllowed = false
+    if ["run", "backfill", "contacts-sync", "smoke-test"].contains(action) {
+      let policy = try MultiRelayConfigStore().load()
+      contactsAllowed = policy.routePolicy.permits(from: .contacts, to: .google("primary"))
+      config = config.limitedByRoutes(policy, accountID: "primary")
+      let messagesAllowed = config.relayIMessages || config.relaySMS
+      guard policy.messagesGmailEnabled,
+        action != "backfill" || messagesAllowed,
+        action != "contacts-sync" || config.enableContactEnrichmentSync,
+        action != "smoke-test" || (contactsAllowed && messagesAllowed),
+        messagesAllowed || config.enableContactEnrichmentSync
+      else {
+        throw ParsedValuesError.invalidOption(
+          "This flow is off or blocked. Check Connections and Flows in Mac Relay.")
+      }
+    }
 
     switch action {
     case "auth":
@@ -208,6 +238,8 @@ enum RelayCommand {
         relayStore: relayStore,
         gmailClient: gmail,
         peopleClient: people,
+        contactsDirectory: contactsAllowed
+          ? AppleContactsDirectory() : InMemoryContactsDirectory(cards: []),
         config: config,
         onEvent: { event in
           let ts = ISO8601DateFormatter().string(from: event.timestamp)
@@ -236,6 +268,8 @@ enum RelayCommand {
         relayStore: relayStore,
         gmailClient: gmail,
         peopleClient: people,
+        contactsDirectory: contactsAllowed
+          ? AppleContactsDirectory() : InMemoryContactsDirectory(cards: []),
         config: config,
         onEvent: { event in
           StdoutWriter.writeLine("[\(event.level.rawValue.uppercased())] \(event.summary)")
@@ -257,6 +291,8 @@ enum RelayCommand {
         relayStore: relayStore,
         gmailClient: gmail,
         peopleClient: people,
+        contactsDirectory: contactsAllowed
+          ? AppleContactsDirectory() : InMemoryContactsDirectory(cards: []),
         config: config
       )
       let report = try await service.runContactSync(dryRun: dryRunFlag || config.dryRun)
@@ -357,15 +393,6 @@ enum RelayCommand {
       try configStore.save(config)
       StdoutWriter.writeLine("Removed LaunchAgent \(RelayPaths.launchAgentPlist.path)")
 
-    case "photos":
-      try await runPhotosSubcommand(values: values, runtime: runtime)
-
-    case "sources":
-      try await runSourcesSubcommand(values: values, runtime: runtime)
-
-    case "discover":
-      try await runDiscoverSubcommand(values: values, runtime: runtime)
-
     default:
       throw ParsedValuesError.invalidOption(
         "action '\(action)' (expected: auth, run, backfill, contacts-sync, smoke-test, status, install-agent, uninstall-agent, photos, sources, discover)"
@@ -380,15 +407,9 @@ enum RelayCommand {
     let multiStore = MultiRelayConfigStore()
     var multiConfig = try multiStore.load()
 
-    let selectedDestCfg: DestinationConfig?
-    if let explicitID = values.option("destID"), !explicitID.isEmpty {
-      selectedDestCfg = multiConfig.destinations.first { $0.id == explicitID }
-    } else if let pid = multiConfig.photos.primaryDestinationID {
-      selectedDestCfg = multiConfig.destinations.first { $0.id == pid }
-    } else {
-      selectedDestCfg = multiConfig.destinations.first
-    }
-
+    let selectedDestCfg = try photoStorage(values: values, config: multiConfig, action: subaction)
+    let routes = multiConfig.routePolicy
+    let mayImport = selectedDestCfg.map { multiConfig.activeImport(from: $0.id) != nil } ?? false
     let immichURLOption = values.option("immichURL") ?? ""
     var immichEndpoints: [NetworkShareEndpoint] = []
     if !immichURLOption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -413,7 +434,9 @@ enum RelayCommand {
           NetworkShareEndpoint(id: "cli-ep-\(idx + 1)", label: "Endpoint \(idx + 1)", shareURL: u)
         )
       }
-    } else if let cfgEndpoints = selectedDestCfg?.shareEndpoints, !cfgEndpoints.isEmpty {
+    } else if selectedDestCfg?.kind == .smbNAS, let cfgEndpoints = selectedDestCfg?.shareEndpoints,
+      !cfgEndpoints.isEmpty
+    {
       endpoints = cfgEndpoints
     }
 
@@ -422,11 +445,16 @@ enum RelayCommand {
       || (endpointOption.isEmpty && values.option("dest") == nil
         && selectedDestCfg?.kind == .immich)
     let destPath =
-      values.option("dest")
-      ?? (selectedDestCfg?.rootPath.isEmpty == false ? selectedDestCfg?.rootPath : nil)
+      selectedDestCfg.map { $0.rootPath } ?? values.option("dest")
     let subpath = values.option("subpath") ?? selectedDestCfg?.archiveSubpath ?? ""
     let hasDestinationTarget =
-      isImmichMode || (destPath != nil && !(destPath ?? "").isEmpty) || !endpoints.isEmpty
+      selectedDestCfg != nil || isImmichMode || destPath?.isEmpty == false || !endpoints.isEmpty
+    if (isImmichMode || values.option("immichURL") != nil) && immichEndpoints.isEmpty {
+      throw ParsedValuesError.invalidOption("immich-url (missing Immich endpoint)")
+    }
+    if values.option("endpoint") != nil && endpoints.isEmpty {
+      throw ParsedValuesError.invalidOption("endpoint (missing share endpoint)")
+    }
 
     if let album = values.option("album"), !album.isEmpty {
       multiConfig.photos.pilotAlbumName = album
@@ -450,9 +478,11 @@ enum RelayCommand {
     let resolvedEndpoints = endpoints
     let resolvedImmichEndpoints = immichEndpoints
     let apiKeyEnvName = values.option("immichAPIKeyEnv") ?? "IMMICH_API_KEY"
-    let immichEnvKey = ProcessInfo.processInfo.environment[apiKeyEnvName]
+    let immichEnvKey =
+      selectedDestCfg == nil && isImmichMode
+      ? ProcessInfo.processInfo.environment[apiKeyEnvName] : nil
 
-    let buildPrimaryDest: @Sendable () -> any ArchiveDestination = {
+    let buildPrimaryDest: @Sendable () throws -> any ArchiveDestination = {
       if isImmichMode {
         let creds: any ImmichCredentialProviding =
           if let immichEnvKey, !immichEnvKey.isEmpty {
@@ -472,20 +502,28 @@ enum RelayCommand {
             syncPeopleAndFaces: selectedDestCfg?.immichSyncPeopleAndFaces ?? true
           ),
           keychainAccount: selectedDestCfg?.keychainAccount ?? "cli-immich",
-          credentialProvider: creds
+          credentialProvider: creds,
+          transport: URLSessionHTTPTransport(
+            allowSelfSignedTLS: selectedDestCfg?.immichAllowSelfSignedTLS ?? false),
+          preferredLibrary: routes.preferredLibrary(for: selectedDestCfg?.id ?? "cli-immich"),
+          syncFavorites: mayImport && selectedDestCfg?.immichTwoWayFavorites == true,
+          syncDatesAndLocations: mayImport && selectedDestCfg?.immichTwoWayDatesAndLocations == true
         )
+      }
+      if let selectedDestCfg {
+        return try savedArchive(selectedDestCfg, requireNetwork: requireNet)
       }
       let fallbackRoot = URL(
         fileURLWithPath: destPath
           ?? FileManager.default.temporaryDirectory.appendingPathComponent("mac-relay-unconfigured")
           .path, isDirectory: true)
       return AtomicFilesystemDestination(
-        id: selectedDestCfg?.id ?? "cli-primary",
-        name: selectedDestCfg?.name ?? fallbackRoot.path,
+        id: "cli-primary",
+        name: fallbackRoot.path,
         rootURL: fallbackRoot,
         shareEndpoints: resolvedEndpoints,
         archiveSubpath: subpath,
-        autoMountEnabled: selectedDestCfg?.autoMountEnabled ?? true,
+        autoMountEnabled: true,
         requireNetworkFilesystem: requireNet,
         mountManager: NetworkMountManager.shared
       )
@@ -497,7 +535,7 @@ enum RelayCommand {
         throw ParsedValuesError.invalidOption(
           "--dest, --endpoint, or --immich-url is required for `photos verify`")
       }
-      let primary = buildPrimaryDest()
+      let primary = try buildPrimaryDest()
       if let immich = primary as? ImmichDestination {
         let health = try await immich.checkHealth()
         StdoutWriter.writeLine("Immich Health: \(health.detail)")
@@ -523,14 +561,22 @@ enum RelayCommand {
         break
       }
       let verifyRoot: URL
-      if !endpoints.isEmpty, let fsPrimary = primary as? AtomicFilesystemDestination {
-        _ = try await fsPrimary.checkHealth()
+      if let fsPrimary = primary as? AtomicFilesystemDestination {
+        if !fsPrimary.shareEndpoints.isEmpty || fsPrimary.requireNetworkFilesystem
+          || fsPrimary.expectedVolumeUUID != nil
+        {
+          _ = try await fsPrimary.checkHealth()
+        }
         verifyRoot = fsPrimary.currentArchiveRootURL()
         if let summary = await fsPrimary.activeEndpointSummary() {
           StdoutWriter.writeLine("Active Endpoint: \(summary)")
         }
+      } else if let local = primary as? LocalVolumeDestination {
+        _ = try await local.checkHealth()
+        verifyRoot = local.rootURL
       } else {
-        verifyRoot = URL(fileURLWithPath: destPath!, isDirectory: true)
+        throw ParsedValuesError.invalidOption(
+          "dest-id (verification requires a filesystem or Immich)")
       }
       let verifier = RestoreVerifier()
       let report = try await verifier.verifyFilesystemSample(
@@ -591,7 +637,7 @@ enum RelayCommand {
       }
 
     case "pilot", "backfill", "reconcile", "status", "two-way-sync":
-      let primaryDest = buildPrimaryDest()
+      let primaryDest = try buildPrimaryDest()
       #if os(macOS)
         let enricher = LivePhotosSQLiteEnricher(
           databasePath: multiConfig.photos.resolvedPhotosDatabasePath)
@@ -652,7 +698,9 @@ enum RelayCommand {
           )
         }
         let opts =
-          selectedDestCfg.map(ImmichTwoWaySyncOptions.init(from:))
+          selectedDestCfg.map {
+            ImmichTwoWaySyncOptions(from: $0, preferredLibrary: routes.preferredLibrary(for: $0.id))
+          }
           ?? ImmichTwoWaySyncOptions(
             importNewAssets: true, syncFavorites: true, syncAlbums: true,
             syncDatesAndLocations: true)
@@ -754,74 +802,104 @@ enum RelayCommand {
   {
     let subaction = (values.argument(1) ?? "status").lowercased()
     let multiConfig = try MultiRelayConfigStore().load()
-    let destPath = values.option("dest") ?? multiConfig.destinations.first?.rootPath
-    let inv = try SourcesInventoryStore()
-
-    if subaction == "status" {
-      for kind in [PipelineKind.voiceMemos, .appleNotes, .contactsSnapshot] {
-        let items = try inv.items(sourceKind: kind)
-        let verified = items.filter { $0.status == .verified }.count
-        let retained = items.filter { $0.status == .sourceDeletedRetained }.count
-        StdoutWriter.writeLine(
-          "\(kind.displayName): verified=\(verified), retainedDeleted=\(retained)")
-      }
-      return
-    }
-
-    guard subaction == "run" else {
+    guard subaction == "status" || subaction == "run" else {
       throw ParsedValuesError.invalidOption(
         "sources subaction '\(subaction)' (expected: run, status)")
     }
-    guard let destPath, !destPath.isEmpty else {
-      throw ParsedValuesError.invalidOption("--dest is required for `sources run`")
+    let copies = try sourceCopies(
+      values: values, config: multiConfig, status: subaction == "status")
+    try SourcesInventoryStore.migrateLegacyIfNeeded(config: multiConfig)
+    if subaction == "status" {
+      if copies.isEmpty {
+        if hasArchiveSetup(multiConfig) {
+          StdoutWriter.writeLine("No sources have a saved archive destination.")
+          return
+        }
+        try showSourcesStatus(
+          inventory: SourcesInventoryStore(), sources: [.voiceMemos, .notes, .contacts])
+      }
+      for copy in copies {
+        StdoutWriter.writeLine("Destination: \(copy.destination.name)")
+        try showSourcesStatus(
+          inventory: SourcesInventoryStore(destinationID: copy.destination.id),
+          sources: copy.sources)
+      }
+      return
     }
-
-    let dest = AtomicFilesystemDestination(
-      id: "cli-sources",
-      name: destPath,
-      rootURL: URL(fileURLWithPath: destPath, isDirectory: true),
-      requireNetworkFilesystem: values.flag("requireNetworkMount")
-    )
     let staging = StagingManager()
+    for copy in copies {
+      let dest = try savedArchive(
+        copy.destination, requireNetwork: values.flag("requireNetworkMount"))
+      let inv = try SourcesInventoryStore(destinationID: copy.destination.id)
+      StdoutWriter.writeLine("Destination: \(copy.destination.name)")
+      try await runSources(
+        copy.sources, config: multiConfig, dest: dest, inv: inv, staging: staging)
+    }
+  }
 
-    let vmSource = VoiceMemosSource(
-      recordingsDirectory: URL(
-        fileURLWithPath: multiConfig.additionalSources.voiceMemosSourcePath, isDirectory: true),
-      inventoryStore: inv,
-      stagingManager: staging,
-      destination: dest
-    )
-    let vmRes = try await vmSource.syncOnce()
-    StdoutWriter.writeLine(
-      "Voice Memos: scanned=\(vmRes.scanned), created=\(vmRes.revisionsCreated), skipped=\(vmRes.skippedIdentical)"
-    )
+  private static func showSourcesStatus(inventory: SourcesInventoryStore, sources: [ArchiveSource])
+    throws
+  {
+    for (kind, source) in [
+      (PipelineKind.voiceMemos, ArchiveSource.voiceMemos), (.appleNotes, .notes),
+      (.contactsSnapshot, .contacts),
+    ] where sources.contains(source) {
+      let items = try inventory.items(sourceKind: kind)
+      let verified = items.filter { $0.status == .verified }.count
+      let retained = items.filter { $0.status == .sourceDeletedRetained }.count
+      StdoutWriter.writeLine(
+        "\(kind.displayName): verified=\(verified), retainedDeleted=\(retained)")
+    }
+  }
 
-    let notesSource = AppleNotesSource(
-      noteStoreDatabasePath: multiConfig.additionalSources.notesDatabasePath,
-      inventoryStore: inv,
-      stagingManager: staging,
-      destination: dest
-    )
-    let notesRes = try await notesSource.syncOnce()
-    StdoutWriter.writeLine(
-      "Apple Notes: scanned=\(notesRes.scanned), created=\(notesRes.revisionsCreated), skipped=\(notesRes.skippedIdentical)"
-    )
+  private static func runSources(
+    _ sources: [ArchiveSource], config multiConfig: MultiRelayConfig, dest: any ArchiveDestination,
+    inv: SourcesInventoryStore, staging: StagingManager
+  ) async throws {
+    if sources.contains(.voiceMemos) {
+      let vmSource = VoiceMemosSource(
+        recordingsDirectory: URL(
+          fileURLWithPath: multiConfig.additionalSources.voiceMemosSourcePath, isDirectory: true),
+        inventoryStore: inv,
+        stagingManager: staging,
+        destination: dest
+      )
+      let vmRes = try await vmSource.syncOnce()
+      StdoutWriter.writeLine(
+        "Voice Memos: scanned=\(vmRes.scanned), created=\(vmRes.revisionsCreated), skipped=\(vmRes.skippedIdentical)"
+      )
 
-    #if os(macOS)
-      let contactsProvider = LiveAppleContactsSnapshotProvider()
-    #else
-      let contactsProvider = InMemoryContactsSnapshotProvider(records: [])
-    #endif
-    let contactsSource = ContactsSnapshotSource(
-      provider: contactsProvider,
-      inventoryStore: inv,
-      stagingManager: staging,
-      destination: dest
-    )
-    let csRes = try await contactsSource.snapshotNow()
-    StdoutWriter.writeLine(
-      "Contacts Snapshot: contacts=\(csRes.contactCount), newRevision=\(csRes.createdNewRevision), rev=\(csRes.revisionName)"
-    )
+    }
+    if sources.contains(.notes) {
+      let notesSource = AppleNotesSource(
+        noteStoreDatabasePath: multiConfig.additionalSources.notesDatabasePath,
+        inventoryStore: inv,
+        stagingManager: staging,
+        destination: dest
+      )
+      let notesRes = try await notesSource.syncOnce()
+      StdoutWriter.writeLine(
+        "Apple Notes: scanned=\(notesRes.scanned), created=\(notesRes.revisionsCreated), skipped=\(notesRes.skippedIdentical)"
+      )
+
+    }
+    if sources.contains(.contacts) {
+      #if os(macOS)
+        let contactsProvider = LiveAppleContactsSnapshotProvider()
+      #else
+        let contactsProvider = InMemoryContactsSnapshotProvider(records: [])
+      #endif
+      let contactsSource = ContactsSnapshotSource(
+        provider: contactsProvider,
+        inventoryStore: inv,
+        stagingManager: staging,
+        destination: dest
+      )
+      let csRes = try await contactsSource.snapshotNow()
+      StdoutWriter.writeLine(
+        "Contacts Snapshot: contacts=\(csRes.contactCount), newRevision=\(csRes.createdNewRevision), rev=\(csRes.revisionName)"
+      )
+    }
   }
 
   private static func runDiscoverSubcommand(values: ParsedValues, runtime: RuntimeOptions)
@@ -952,5 +1030,200 @@ enum RelayCommand {
     }
     // Default to last 7 days
     return Date().addingTimeInterval(-7 * 86_400)
+  }
+}
+
+extension RelayCommand {
+  // Archive CLI overrides narrow saved selections. They never retarget a saved ID,
+  // borrow its credentials for a different server, or substitute another destination.
+  static func hasArchiveSetup(_ config: MultiRelayConfig) -> Bool {
+    // Removing the last destination does not erase its pause or endpoint restrictions.
+    let policy = config.routePolicy
+    func storage(_ endpoint: CopyEndpoint) -> Bool {
+      if case .storage = endpoint { return true }
+      return false
+    }
+    return !config.destinations.isEmpty
+      || policy.readDisabled.contains(where: storage)
+      || policy.writeDisabled.contains(where: storage)
+      || [policy.sourceRefusals, policy.destinationRefusals, policy.paused].contains { routes in
+        routes.contains { storage($0.from) || storage($0.to) }
+      }
+      || ArchiveSource.allCases.contains {
+        config.primaryID(for: $0) != nil || !config.secondaryIDs(for: $0).isEmpty
+          || config.isEnabled($0)
+      }
+  }
+
+  static func requestedStorage(
+    values: ParsedValues, config: MultiRelayConfig
+  ) throws -> DestinationConfig? {
+    let options = ["dest", "destID", "endpoint", "immichURL", "immichAPIKeyEnv", "subpath"]
+    guard !config.hasAmbiguousStorageIDs,
+      options.allSatisfy({ key in
+        values.optionValues(key).count <= 1
+          && values.option(key)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != true
+      })
+    else {
+      throw ParsedValuesError.invalidOption("dest-id (ambiguous storage selection)")
+    }
+    let id = values.option("destID")
+    let path = values.option("dest")
+    if !hasArchiveSetup(config) {
+      guard id == nil,
+        values.option("immichURL") == nil || (path == nil && values.option("endpoint") == nil)
+      else { throw ParsedValuesError.invalidOption("dest-id (choose one explicit target)") }
+      return nil
+    }
+    guard options.dropFirst(2).allSatisfy({ values.option($0) == nil }), id == nil || path == nil
+    else {
+      throw ParsedValuesError.invalidOption("dest-id (saved storage cannot be overridden)")
+    }
+    if let id {
+      guard let match = config.destinations.first(where: { $0.id == id }) else {
+        throw ParsedValuesError.invalidOption("dest-id (unknown storage connection)")
+      }
+      return match
+    }
+    if let path {
+      let target = canonicalRoot(path)
+      let matches = config.destinations.filter {
+        ($0.kind == .smbNAS || $0.kind == .localVolume) && !$0.rootPath.isEmpty
+          && canonicalRoot($0.rootPath) == target
+      }
+      guard matches.count == 1 else {
+        throw ParsedValuesError.invalidOption(
+          "dest (select one saved storage connection with --dest-id)")
+      }
+      return matches[0]
+    }
+    return nil
+  }
+
+  private static func canonicalRoot(_ path: String) -> String {
+    URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath().path
+  }
+
+  static func photoStorage(
+    values: ParsedValues, config: MultiRelayConfig, action: String
+  ) throws -> DestinationConfig? {
+    let requested = try requestedStorage(values: values, config: config)
+    let writes = ["pilot", "backfill", "reconcile", "two-way-sync"].contains(action)
+    let importing = action == "two-way-sync"
+    let blocked = ParsedValuesError.invalidOption(
+      "dest-id (choose an active photo flow in the correct direction)")
+    guard hasArchiveSetup(config) else {
+      if writes {
+        let immich = values.option("immichURL") != nil
+        let target = CopyEndpoint.storage(immich ? "cli-immich" : "cli-primary")
+        guard immich || values.option("dest") != nil || values.option("endpoint") != nil,
+          importing
+            ? (immich && config.routePolicy.permits(from: target, to: .photos))
+            : config.routePolicy.permits(from: .photos, to: target)
+        else { throw blocked }
+      }
+      return nil
+    }
+    let selected =
+      requested ?? config.destinations.first { $0.id == config.primaryID(for: .photos) }
+    guard let selected, selected.enabled else {
+      if !writes && requested == nil { return nil }
+      throw blocked
+    }
+    if writes {
+      let allowed =
+        importing
+        ? config.activeImport(from: selected.id) != nil
+        : config.activeDestinations(for: .photos).contains { $0.id == selected.id }
+      guard allowed else { throw blocked }
+    }
+    return selected
+  }
+
+  struct SourceCopy {
+    let destination: DestinationConfig
+    let sources: [ArchiveSource]
+  }
+
+  static func sourceCopies(
+    values: ParsedValues, config: MultiRelayConfig, status: Bool = false
+  ) throws -> [SourceCopy] {
+    let requested = try requestedStorage(values: values, config: config)
+    let all: [ArchiveSource] = [.voiceMemos, .notes, .contacts]
+    guard
+      ["endpoint", "immichURL", "immichAPIKeyEnv", "subpath"].allSatisfy({
+        values.option($0) == nil
+      })
+    else {
+      throw ParsedValuesError.invalidOption(
+        "dest (use --dest-id or a single filesystem path for sources)")
+    }
+    guard hasArchiveSetup(config) else {
+      guard let path = values.option("dest") else {
+        if status { return [] }
+        throw ParsedValuesError.missingOption("dest")
+      }
+      let id = "cli-" + DigestUtils.sha256Hex(string: canonicalRoot(path))
+      let sources = all.filter { config.routePolicy.permits(from: $0.endpoint, to: .storage(id)) }
+      guard status || !sources.isEmpty else {
+        throw ParsedValuesError.invalidOption("dest (all source flows are blocked)")
+      }
+      return [
+        SourceCopy(
+          destination: DestinationConfig(id: id, name: path, kind: .smbNAS, rootPath: path),
+          sources: status ? all : sources)
+      ]
+    }
+    let copies: [SourceCopy] = (requested.map { [$0] } ?? config.destinations).compactMap { dest in
+      let sources = all.filter { source in
+        if status { return source.accepts(dest.kind) && config.routes(source, to: dest.id) }
+        return config.activeDestinations(for: source).contains { $0.id == dest.id }
+      }
+      return sources.isEmpty ? nil : SourceCopy(destination: dest, sources: sources)
+    }
+    guard !copies.isEmpty || (status && requested == nil) else {
+      throw ParsedValuesError.invalidOption("dest-id (no eligible source routes for this storage)")
+    }
+    return copies
+  }
+
+  private static func savedArchive(_ config: DestinationConfig, requireNetwork: Bool) throws
+    -> any ArchiveDestination
+  {
+    let invalid = ParsedValuesError.invalidOption("dest-id (check the saved storage settings)")
+    switch config.kind {
+    case .smbNAS:
+      guard !config.rootPath.isEmpty || !config.shareEndpoints.isEmpty else { throw invalid }
+      let root =
+        config.rootPath.isEmpty
+        ? RelayCorePaths.managedMountsDirectory.appendingPathComponent(config.id, isDirectory: true)
+        : URL(fileURLWithPath: config.rootPath, isDirectory: true)
+      return AtomicFilesystemDestination(
+        id: config.id, name: config.name, rootURL: root, shareEndpoints: config.shareEndpoints,
+        archiveSubpath: config.archiveSubpath, autoMountEnabled: config.autoMountEnabled,
+        requireNetworkFilesystem: requireNetwork || config.requireNetworkFilesystem
+          || !config.shareEndpoints.isEmpty,
+        expectedVolumeUUID: config.expectedVolumeUUID)
+    case .localVolume:
+      guard !requireNetwork, !config.rootPath.isEmpty else { throw invalid }
+      return LocalVolumeDestination(
+        id: config.id, name: config.name,
+        rootURL: URL(fileURLWithPath: config.rootPath, isDirectory: true),
+        expectedVolumeUUID: config.expectedVolumeUUID ?? "")
+    case .s3Compatible:
+      guard !requireNetwork else { throw invalid }
+      return S3CompatibleDestination(
+        id: config.id, name: config.name, endpoint: config.s3Endpoint, bucket: config.s3Bucket,
+        region: config.s3Region, prefix: config.s3Prefix, forcePathStyle: config.s3ForcePathStyle,
+        keychainAccount: config.keychainAccount, credentialProvider: KeychainS3CredentialProvider())
+    case .restic:
+      guard !requireNetwork else { throw invalid }
+      return ResticDestination(
+        id: config.id, name: config.name, repository: config.resticRepo,
+        binaryPath: config.resticBinaryPath,
+        keychainAccount: config.keychainAccount)
+    case .immich:
+      throw invalid
+    }
   }
 }

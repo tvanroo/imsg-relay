@@ -12,7 +12,7 @@ struct LocalMCPView: View {
       RelayPageHeader(
         title: "Local MCP",
         subtitle:
-          "All local assistants share the same read permissions. Changing sources affects every connected app."
+          "Free, read-only access on this Mac. Choose shared limits first, then review each assistant. Saved copies are separate."
       ) {
         HStack(spacing: 8) {
           Button("Re-scan") {
@@ -20,11 +20,13 @@ struct LocalMCPView: View {
           }
           .accessibilityLabel("Re-scan permissions and local AI clients")
 
-          Button(mcpVM.isProbingServer ? "Probing…" : "Probe Server") {
+          Button(mcpVM.isProbingServer ? "Probing…" : "Probe legacy server") {
             Task { await mcpVM.probeLocalMCPServer() }
           }
           .buttonStyle(.borderedProminent)
-          .disabled(mcpVM.isProbingServer)
+          .disabled(
+            mcpVM.isProbingServer || !mcpVM.policy.local.contains(where: { !$0.isExpanded })
+          )
           .accessibilityLabel("Run stdio MCP server self-test")
         }
       }
@@ -38,9 +40,9 @@ struct LocalMCPView: View {
       if let focusedID {
         LocalMCPHarnessesCard(mcpVM: mcpVM, focusedID: focusedID)
       }
-      LocalMCPSecurityCard(mcpVM: mcpVM)
       LocalMCPSourcesCard(vm: vm, mcpVM: mcpVM)
       if focusedID == nil { LocalMCPHarnessesCard(mcpVM: mcpVM) }
+      DisclosureGroup("Tools and security") { LocalMCPSecurityCard(mcpVM: mcpVM) }
     }
     .task {
       await mcpVM.refreshAll(from: vm)
@@ -68,7 +70,7 @@ private struct LocalMCPSecurityCard: View {
   var body: some View {
     RelayCard(
       title: "Read-Only Tool Contract",
-      subtitle: "imsg mcp runs under your macOS user account with all 5 sources defaulting to OFF.",
+      subtitle: "Local assistants run under your macOS user account. Each source starts off.",
       systemImage: "shield.lefthalf.filled",
       tint: .teal
     ) {
@@ -111,132 +113,22 @@ private struct LocalMCPSecurityCard: View {
   }
 }
 
-private struct LocalMCPSourcesCard: View {
+struct LocalMCPSourcesCard: View {
   @ObservedObject var vm: RelayViewModel
   @ObservedObject var mcpVM: RelayMCPViewModel
 
   var body: some View {
     RelayCard(
-      title: "Local Source Consent",
+      title: "Access on this Mac",
       subtitle:
-        "Each source requires both your explicit MCP Approved toggle and macOS TCC authorization.",
-      systemImage: "checklist",
-      tint: .blue
+        "Messages, Photos, Notes, Voice Memos, Contacts and Immich are shared with all local clients when enabled. Other sources need a separate selection for each assistant.",
+      systemImage: "checklist", tint: .blue
     ) {
-      VStack(alignment: .leading, spacing: 10) {
-        if mcpVM.policy.local.isEmpty {
-          HStack(spacing: 8) {
-            Image(systemName: "info.circle")
-              .foregroundStyle(.orange)
-            Text(
-              "All 5 sources are currently OFF. Enable one or more sources below to expose them to local MCP clients."
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-          }
-          .padding(10)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-        }
-
-        ForEach(MCPSource.allCases, id: \.self) { source in
-          LocalSourceRow(source: source, vm: vm, mcpVM: mcpVM)
-        }
-      }
-    }
-  }
-}
-
-struct LocalSourceRow: View {
-  let source: MCPSource
-  @ObservedObject var vm: RelayViewModel
-  @ObservedObject var mcpVM: RelayMCPViewModel
-
-  private var isApproved: Bool {
-    mcpVM.policy.local.contains(source)
-  }
-
-  private var tccStatus: TCCAuthorizationStatus {
-    mcpVM.tccStatuses[source] ?? .notDetermined
-  }
-
-  var body: some View {
-    HStack(spacing: 12) {
-      RelayIconBadge(systemImage: source.systemImage, tint: source.tintColor, size: 30)
-
-      VStack(alignment: .leading, spacing: 3) {
-        HStack(spacing: 6) {
-          Text(source.displayName)
-            .font(.subheadline.weight(.medium))
-          RelayPill(text: tccStatus.displayName, tint: tccStatus.tintColor)
-          if isApproved && tccStatus != .authorized {
-            RelayPill(text: "Needs \(source.permissionRequirementLabel)", tint: .orange)
-          }
-        }
-        Text(source.descriptionText)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      }
-
-      Spacer(minLength: 8)
-
-      if tccStatus != .authorized {
-        remediationControls
-      }
-
-      Toggle(
-        "MCP Approved",
-        isOn: Binding(
-          get: { isApproved },
-          set: { mcpVM.setLocalSource(source, enabled: $0) }
-        )
+      Text(
+        "Search only lets an assistant find items by their visible details. Full content also lets it read eligible text. Turning a source off here disables cloud access too."
       )
-      .labelsHidden()
-      .toggleStyle(.switch)
-      .accessibilityLabel("Approve \(source.displayName) for Local MCP")
-    }
-    .padding(10)
-    .background(
-      Color(nsColor: .windowBackgroundColor).opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
-  }
-
-  @ViewBuilder
-  private var remediationControls: some View {
-    HStack(spacing: 6) {
-      switch source {
-      case .photos:
-        Button("Grant Access") {
-          vm.requestPhotosPermission()
-        }
-        .controlSize(.small)
-        .accessibilityLabel("Grant Photos Access")
-        Button("System Settings") {
-          vm.openPhotosSettings()
-        }
-        .controlSize(.small)
-        .accessibilityLabel("Open Photos Privacy Settings")
-      case .contacts:
-        Button("Grant Access") {
-          vm.requestContactsPermission()
-        }
-        .controlSize(.small)
-        .accessibilityLabel("Grant Contacts Access")
-        Button("System Settings") {
-          vm.openContactsSettings()
-        }
-        .controlSize(.small)
-        .accessibilityLabel("Open Contacts Privacy Settings")
-      case .immich:
-        Text("Configure in Destinations")
-          .font(.caption2)
-          .foregroundStyle(.secondary)
-      case .messages, .notes, .voiceMemos:
-        Button("System Settings") {
-          vm.openFullDiskAccessSettings()
-        }
-        .controlSize(.small)
-        .accessibilityLabel("Open Full Disk Access Settings")
-      }
+      .font(.callout).foregroundStyle(.secondary)
+      SourceAccessGroups(vm: vm, mcpVM: mcpVM)
     }
   }
 }
@@ -277,9 +169,10 @@ private struct LocalMCPHarnessesCard: View {
 
 private struct HarnessDetectionRow: View {
   let detection: HarnessDetectionResult
+  @State private var editing: AssistantTarget?
   @ObservedObject var mcpVM: RelayMCPViewModel
 
-  private var isBusy: Bool { mcpVM.harnessBusyID == detection.harness }
+  private var isBusy: Bool { mcpVM.harnessBusyID != nil }
   private var hasReceipt: Bool { mcpVM.receiptsByHarness[detection.harness] != nil }
 
   var body: some View {
@@ -302,6 +195,21 @@ private struct HarnessDetectionRow: View {
         actionButtons
       }
 
+      if detection.status == .configured {
+        localAccess
+      }
+      if mcpVM.policy.localAssistants[detection.harness.rawValue] != nil,
+        mcpVM.localIdentity(for: detection.harness) == nil
+      {
+        Text(
+          "The saved connection no longer matches this configuration. Its previous launcher may still have access."
+        )
+        .font(.callout).foregroundStyle(.orange)
+        Button("Revoke previous expanded access", role: .destructive) {
+          mcpVM.revokeLocalAccess(detection.harness)
+        }
+        .disabled(mcpVM.harnessBusyID != nil)
+      }
       if case .conflict(let reason) = detection.status {
         Text("Conflict: \(reason)")
           .font(.caption)
@@ -329,6 +237,35 @@ private struct HarnessDetectionRow: View {
     .padding(12)
     .background(
       Color(nsColor: .windowBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
+  }
+
+  private var localAccess: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      if let identity = mcpVM.localIdentity(for: detection.harness) {
+        let selected = mcpVM.policy.selections(for: identity).count
+        Text("Expanded catalog · \(selected) additional sources approved")
+          .font(.caption).foregroundStyle(.secondary)
+        HStack {
+          Button("Review access…") { editing = .local(detection.harness, identity) }
+          Button("Check access") { Task { await mcpVM.probeAssistant(detection.harness) } }
+          Button("Use legacy catalog…") {
+            Task { await mcpVM.previewInstall(for: detection.harness) }
+          }
+        }
+      } else {
+        Text(
+          detection.assistantIdentity == nil
+            ? "Legacy catalog · Shared sources only"
+            : "Client identity has changed. Reconnect and choose sources again."
+        )
+        .font(.caption).foregroundStyle(.secondary)
+        Button("Set up expanded catalog…") {
+          Task { await mcpVM.previewInstall(for: detection.harness, expanded: true) }
+        }
+      }
+    }
+    .controlSize(.small).disabled(mcpVM.harnessBusyID != nil)
+    .sheet(item: $editing) { target in AssistantEditor(mcpVM: mcpVM, target: target) }
   }
 
   private var statusPill: some View {
@@ -422,6 +359,15 @@ private struct HarnessDiffPreviewSheet: View {
         Spacer()
       }
 
+      if mcpVM.previewAssistantToken != nil {
+        Text(
+          "Adds a private launcher credential to this client’s configuration and restricts the file to your Mac user. After installation, review access before sharing additional sources. Your assistant can retain approved results."
+        )
+      } else if mcpVM.policy.localAssistants[plan.harness.rawValue] != nil {
+        Text(
+          "Switching to the legacy catalog removes expanded permissions for this assistant. Shared sources remain available."
+        ).foregroundStyle(.orange)
+      }
       if let conflict = plan.conflictReason {
         Text("Conflict: \(conflict)")
           .font(.caption)
@@ -438,6 +384,7 @@ private struct HarnessDiffPreviewSheet: View {
       .frame(minHeight: 220, maxHeight: 320)
       .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
 
+      if let error = mcpVM.mcpErrorMessage { Text(error).foregroundStyle(.orange) }
       Text(plan.harness.restartHint)
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -453,7 +400,7 @@ private struct HarnessDiffPreviewSheet: View {
           }
         }
         .buttonStyle(.borderedProminent)
-        .disabled(!plan.willModify && plan.conflictReason != nil)
+        .disabled(!plan.willModify || mcpVM.harnessBusyID != nil)
       }
     }
     .padding(20)

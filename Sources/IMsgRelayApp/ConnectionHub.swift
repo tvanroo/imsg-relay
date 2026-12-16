@@ -26,6 +26,7 @@ private struct HubRow: Identifiable {
   let target: EditorTarget
   var destination: String? = nil
   var twoWay = false
+  var endpoint: CopyEndpoint?
 
   func matches(_ search: String) -> Bool {
     [title, destination ?? "", scope.rawValue, detail, status].joined(separator: " ")
@@ -36,6 +37,8 @@ private struct HubRow: Identifiable {
 struct ConnectionHub: View {
   @ObservedObject var vm: RelayViewModel
   @ObservedObject var mcpVM: RelayMCPViewModel
+  @ObservedObject var voicemail = VoicemailGmailController.shared
+  @State private var selectedEndpoint: CopyEndpoint?
   let flows: Bool
   @Binding var query: String
   @Binding var scope: HubScope
@@ -113,13 +116,33 @@ struct ConnectionHub: View {
                   }
                 }.padding(.top, 6)
                 ForEach(section) { row in
-                  Button {
-                    open(row.target)
-                  } label: {
-                    HubRowView(row: row)
+                  HStack(spacing: 8) {
+                    Button {
+                      if flows, let endpoint = row.endpoint,
+                        ["Blocked", "Manual"].contains(row.status)
+                      {
+                        selectedEndpoint = endpoint
+                      } else {
+                        open(row.target)
+                      }
+                    } label: {
+                      HubRowView(row: row)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Open settings")
+                    if let endpoint = row.endpoint {
+                      Button {
+                        selectedEndpoint = endpoint
+                      } label: {
+                        Label("Routes", systemImage: "arrow.triangle.branch")
+                          .fixedSize()
+                      }
+                      .help("Configure routes for " + row.title)
+                      .accessibilityLabel(
+                        "Configure routes for " + row.title
+                          + (row.destination.map { " to " + $0 } ?? ""))
+                    }
                   }
-                  .buttonStyle(.plain)
-                  .accessibilityHint("Open settings")
                 }
               }
             }
@@ -130,6 +153,9 @@ struct ConnectionHub: View {
     .padding(22)
     .frame(maxWidth: 1024, maxHeight: .infinity, alignment: .topLeading)
     .background(Color(nsColor: .windowBackgroundColor))
+    .sheet(item: $selectedEndpoint) { endpoint in
+      CopyRouteEditor(vm: vm, endpoint: endpoint, open: open)
+    }
     .task {
       await mcpVM.refreshHarnesses()
       if mcpVM.isCloudDeviceBound { await mcpVM.refreshCloudStatus() }
@@ -140,16 +166,26 @@ struct ConnectionHub: View {
     var rows: [HubRow] = []
     if !flows {
       for source in MCPSource.allCases where source != .immich {
-        var roles = [source == .messages ? "Google accounts" : "Archive settings"]
+        let endpoint = CopyEndpoint(source: source.rawValue)
+        var roles = [String]()
+        if source == .messages { roles.append("Google accounts") }
+        if source == .callHistory { roles.append("Calls and voicemail") }
+        if let archive = endpoint?.archiveSource {
+          let count = vm.multiConfig.destinations.filter {
+            vm.multiConfig.routes(archive, to: $0.id)
+          }.count
+          roles.append(count == 1 ? "1 archive" : "\(count) archives")
+        }
         if source == .contacts { roles.append("Google Contacts") }
-        if mcpVM.policy.local.contains(source) { roles.append("Local access allowed") }
-        if mcpVM.policy.remote.contains(source) { roles.append("Cloud access allowed") }
+        if mcpVM.policy.local.contains(source) { roles.append("Local MCP enabled") }
+        if mcpVM.policy.remote.contains(source) { roles.append("Cloud Bridge enabled") }
+        if roles.isEmpty { roles.append("Check setup and choose assistant permissions") }
         rows.append(
           HubRow(
             id: "mac/" + source.rawValue, scope: .mac, icon: source.systemImage,
             tint: source.tintColor, title: source.displayName,
             detail: roles.joined(separator: " · "),
-            status: "Source", target: EditorTarget(.source, source.rawValue)))
+            status: "Source", target: EditorTarget(.source, source.rawValue), endpoint: endpoint))
       }
     }
     if vm.isSignedIn || !vm.config.userEmail.isEmpty {
@@ -182,11 +218,34 @@ struct ConnectionHub: View {
         : !connected ? "Sign in" : config.dryRun ? "Dry run" : running ? "Running" : "Stopped"
     let prefix = "google/" + id
     let label = name.isEmpty ? "" : name + " · "
+    let account = CopyEndpoint.google(id)
+    let copyVoicemail = voicemail.isEnabled(email: config.userEmail, accountID: id)
+    let policy = vm.multiConfig.routePolicy
+    let voicemailState =
+      !vm.multiConfig.messagesGmailEnabled
+      ? "Google off"
+      : !enabled && id != "primary"
+        ? "Paused"
+        : !connected ? "Sign in" : config.dryRun ? "Dry run" : "Enabled"
+    func status(_ source: CopyEndpoint, to destination: CopyEndpoint? = nil) -> String {
+      let issues = policy.blockers(for: CopyRoute(from: source, to: destination ?? account))
+      if issues == [.paused] { return "Paused" }
+      return issues.isEmpty ? state : "Blocked"
+    }
     if !flows {
+      let summary =
+        config.relayIMessages || config.relaySMS || config.enableContactEnrichmentSync
+        ? config.sourceSummary + (copyVoicemail ? " · Voicemail" : "")
+        : copyVoicemail ? "Voicemail" : "No sources selected"
       return [
         HubRow(
           id: prefix, scope: .google, icon: "envelope", tint: .blue, title: address,
-          detail: label + config.sourceSummary, status: state, target: target)
+          detail: label + summary,
+          status: copyVoicemail && !config.relayIMessages && !config.relaySMS
+            && !config.enableContactEnrichmentSync
+            ? (policy.permits(from: .voicemail, to: account) ? voicemailState : status(.voicemail))
+            : state,
+          target: target, endpoint: account)
       ]
     }
     var rows: [HubRow] = []
@@ -198,7 +257,17 @@ struct ConnectionHub: View {
         HubRow(
           id: prefix + "/messages", scope: .google, icon: "bubble.left.and.bubble.right",
           tint: .blue, title: "Messages", detail: label + delivery + " · " + messages.sourceSummary,
-          status: state, target: target, destination: address))
+          status: status(.messages), target: target, destination: address, endpoint: account))
+    }
+    if copyVoicemail {
+      let transport = config.gmailTransport == .imapAppPassword ? "IMAP" : "Gmail API"
+      let allowed = policy.permits(from: .voicemail, to: account)
+      let copyState = allowed ? voicemailState : status(.voicemail)
+      rows.append(
+        HubRow(
+          id: prefix + "/voicemail", scope: .google, icon: "recordingtape",
+          tint: .indigo, title: "Voicemail", detail: label + transport + " · Separate Gmail copy",
+          status: copyState, target: target, destination: address, endpoint: account))
     }
     if config.enableContactEnrichmentSync {
       rows.append(
@@ -206,8 +275,15 @@ struct ConnectionHub: View {
           id: prefix + "/contacts", scope: .google, icon: "person.crop.circle",
           tint: .green, title: "Contacts",
           detail: label + "Google Contacts · Independent of chat filters",
-          status: state, target: target, destination: address,
-          twoWay: config.enableTwoWayContactSync))
+          status: status(.contacts), target: target, destination: address, endpoint: account))
+      if config.enableTwoWayContactSync {
+        rows.append(
+          HubRow(
+            id: prefix + "/contacts-import", scope: .google, icon: "person.crop.circle",
+            tint: .green, title: address, detail: label + "Google Contacts changes",
+            status: status(account, to: .contacts), target: target, destination: "Contacts",
+            endpoint: account))
+      }
     }
     return rows
   }
@@ -219,8 +295,7 @@ struct ConnectionHub: View {
     for dest in config.destinations {
       let primary = config.photos.primaryDestinationID == dest.id
       let sources = ArchiveSource.allCases.filter { config.routes($0, to: dest.id) }
-      let reverse =
-        primary && dest.kind == .immich && ImmichTwoWaySyncOptions(from: dest).anyEnabled
+      let reverse = dest.hasImportScope
       if !flows {
         var roles = [dest.kind.displayName]
         if !sources.isEmpty {
@@ -234,7 +309,8 @@ struct ConnectionHub: View {
           HubRow(
             id: "storage/" + dest.id, scope: .archive, icon: dest.kind.systemImage,
             tint: dest.kind.tintColor, title: dest.name, detail: roles.joined(separator: " · "),
-            status: dest.enabled ? "Enabled" : "Off", target: EditorTarget(.destinations, dest.id)))
+            status: dest.enabled ? "Enabled" : "Off", target: EditorTarget(.destinations, dest.id),
+            endpoint: .storage(dest.id)))
         continue
       }
       for source in sources {
@@ -245,18 +321,20 @@ struct ConnectionHub: View {
           HubRow(
             id: "storage/" + dest.id + "/" + source.rawValue, scope: .archive,
             icon: dest.kind.systemImage, tint: dest.kind.tintColor, title: source.rawValue,
-            detail: state == "Paused"
+            detail: state == "Paused" && vm.photosBackupPaused && photo
               ? "Open to resume the photo backup" : role + " · " + dest.kind.displayName,
             status: state,
-            target: EditorTarget(.archiveFlows), destination: dest.name))
+            target: EditorTarget(.archiveFlows), destination: dest.name, endpoint: .storage(dest.id)
+          ))
       }
       if reverse {
         rows.append(
           HubRow(
             id: "import/" + dest.id, scope: .archive, icon: "photo.stack",
             tint: .indigo, title: dest.name, detail: "Immich · Selected imports and changes",
-            status: dest.enabled ? "Manual" : "Off", target: EditorTarget(.destinations, dest.id),
-            destination: "Apple Photos"))
+            status: config.activeImport(from: dest.id) == nil ? "Blocked" : "Manual",
+            target: EditorTarget(.destinations, dest.id),
+            destination: "Apple Photos", endpoint: .storage(dest.id)))
       }
     }
     if flows {
@@ -282,7 +360,10 @@ struct ConnectionHub: View {
     if !source.accepts(dest.kind) { return "Incompatible" }
     if !dest.enabled { return "Storage off" }
     if !vm.multiConfig.isEnabled(source) { return "Off" }
-    if vm.multiConfig.activePrimary(for: source) == nil { return "Primary unavailable" }
+    let issues = vm.multiConfig.routePolicy.blockers(
+      for: CopyRoute(from: source.endpoint, to: .storage(dest.id)))
+    if !issues.isEmpty { return issues == [.paused] ? "Paused" : "Blocked" }
+    if vm.multiConfig.primaryID(for: source) == nil { return "Primary unavailable" }
     if source != .photos { return "Manual" }
     if vm.photosBackupPaused { return "Paused" }
     if vm.isRunningPhotosBackup { return "Backing up" }
@@ -308,21 +389,22 @@ struct ConnectionHub: View {
       rows.append(
         HubRow(
           id: "local", scope: .local, icon: "server.rack", tint: .indigo,
-          title: "Local access", detail: "Shared read permissions · " + names(policy.local),
+          title: "Local access", detail: "Local limits · " + names(policy.local),
           status: "Settings", target: EditorTarget(.localMCP)))
     }
     for detection in mcpVM.harnessDetections {
       let harness = detection.harness
       let installed = detection.status == .configured
       guard installed || mcpVM.receiptsByHarness[harness] != nil else { continue }
-      let sources = names(policy.local)
+      let effective = mcpVM.effectiveLocalSources(for: harness)
+      let sources = names(effective)
       rows.append(
         HubRow(
           id: "local/" + harness.rawValue, scope: .local, icon: "desktopcomputer",
           tint: .indigo, title: flows ? sources : harness.displayName,
           detail: flows
-            ? "Read on demand · Shared local permissions" : "Read on demand · " + sources,
-          status: !installed ? "Check setup" : policy.local.isEmpty ? "Blocked" : "Configured",
+            ? "Read on demand · Local MCP" : "Read on demand · " + sources,
+          status: !installed ? "Check setup" : effective.isEmpty ? "Blocked" : "Configured",
           target: EditorTarget(.localMCP, harness.rawValue),
           destination: flows ? harness.displayName : nil))
     }
@@ -330,22 +412,23 @@ struct ConnectionHub: View {
       rows.append(
         HubRow(
           id: "cloud", scope: .cloud, icon: "lock.icloud", tint: .teal,
-          title: "Cloud Bridge", detail: "Remote read permissions · " + names(policy.remote),
+          title: "Cloud Bridge", detail: "Remote limits · " + names(policy.remote),
           status: cloudStatus, target: EditorTarget(.cloudBridge)))
     }
     for grant in mcpVM.grants where !grant.isRevoked && grant.revokedAt == nil {
-      let allowed = grant.sources.intersection(policy.local).intersection(policy.remote)
+      guard grant.deviceId == mcpVM.cloudState.deviceId else { continue }
+      let allowed = mcpVM.effectiveCloudSources(for: grant)
       let expired = grant.expiresAt <= Date()
       let detail =
         "Read on demand · Expires " + grant.expiresAt.formatted(date: .abbreviated, time: .omitted)
       rows.append(
         HubRow(
           id: "cloud/" + grant.grantId, scope: .cloud, icon: "lock.icloud",
-          tint: .teal, title: flows ? names(allowed) : grant.clientName,
+          tint: .teal, title: flows ? names(allowed) : grant.connectionLabel,
           detail: flows ? detail : names(allowed) + " · " + detail,
           status: expired ? "Expired" : allowed.isEmpty ? "Blocked" : cloudStatus,
           target: EditorTarget(.cloudBridge, grant.grantId),
-          destination: flows ? grant.clientName : nil))
+          destination: flows ? grant.connectionLabel : nil))
     }
     return rows
   }
@@ -390,48 +473,5 @@ private struct HubRowView: View {
       RoundedRectangle(cornerRadius: 10).stroke(Color(nsColor: .separatorColor).opacity(0.55))
     )
     .contentShape(Rectangle())
-  }
-}
-
-struct GrantDetail: View {
-  @ObservedObject var mcpVM: RelayMCPViewModel
-  let id: String
-  let manage: () -> Void
-  @State private var confirming = false
-
-  var body: some View {
-    RelayPageContainer {
-      if let grant = mcpVM.grants.first(where: {
-        $0.grantId == id && !$0.isRevoked && $0.revokedAt == nil
-      }) {
-        RelayPageHeader(
-          title: grant.clientName, subtitle: "Cloud Bridge · Expires " + grant.expiresAt.formatted()
-        ) {
-          Button("Revoke access…", role: .destructive) { confirming = true }.disabled(
-            mcpVM.isCloudBusy)
-        }
-        .confirmationDialog("Revoke access for " + grant.clientName + "?", isPresented: $confirming)
-        {
-          Button("Revoke access", role: .destructive) { Task { await mcpVM.revokeGrant(grant) } }
-        }
-        RelayCard {
-          Text(
-            "This assistant can only request sources you approved. Your Mac and Cloud Bridge must also allow access."
-          )
-          ForEach(MCPSource.allCases.filter { grant.sources.contains($0) }, id: \.self) { source in
-            HStack {
-              Label(source.displayName, systemImage: source.systemImage)
-              Spacer()
-              Text(
-                mcpVM.policy.local.contains(source) && mcpVM.policy.remote.contains(source)
-                  ? "Allowed by policy" : "Blocked by settings")
-            }
-          }
-        }
-      } else {
-        Text("This authorization is no longer available.")
-      }
-      Button("Manage shared Cloud Bridge permissions…", action: manage)
-    }
   }
 }

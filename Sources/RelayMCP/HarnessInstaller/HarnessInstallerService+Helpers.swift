@@ -1,7 +1,8 @@
 import Foundation
+import RelayReadModel
 
 extension HarnessInstallerService {
-  func inspectStatus(data: Data, harness: HarnessID) -> HarnessStatus {
+  func inspectStatus(data: Data, harness: HarnessID) -> (HarnessStatus, MCPAssistantIdentity?) {
     let command = environment.relayExecutableURL.path
     let args = ["mcp"]
     do {
@@ -10,10 +11,15 @@ extension HarnessInstallerService {
         let text = try decodeUTF8(data)
         let inspection = try tomlEditor.inspect(text, expectedCommand: command, expectedArgs: args)
         if inspection.hasConflict {
-          return .conflict(
-            inspection.conflictReason ?? "Conflicting [mcp_servers.mac-relay] entry.")
+          return (
+            .conflict(
+              inspection.conflictReason ?? "Conflicting [mcp_servers.mac-relay] entry."), nil
+          )
         }
-        return inspection.isConfigured ? .configured : .availableNotConfigured
+        return (
+          inspection.isConfigured ? .configured : .availableNotConfigured,
+          inspection.assistantIdentity
+        )
       case .json:
         let inspection = try jsonEditor.inspect(
           data: data,
@@ -22,15 +28,18 @@ extension HarnessInstallerService {
           expectedArgs: args
         )
         if let remoteReason = inspection.remoteGatewayReason {
-          return .unsupportedRemote(remoteReason)
+          return (.unsupportedRemote(remoteReason), nil)
         }
         if inspection.hasConflict {
-          return .conflict(inspection.conflictReason ?? "Conflicting mac-relay entry.")
+          return (.conflict(inspection.conflictReason ?? "Conflicting mac-relay entry."), nil)
         }
-        return inspection.isConfigured ? .configured : .availableNotConfigured
+        return (
+          inspection.isConfigured ? .configured : .availableNotConfigured,
+          inspection.assistantIdentity
+        )
       }
     } catch {
-      return .error(error.localizedDescription)
+      return (.error(error.localizedDescription), nil)
     }
   }
 
@@ -54,7 +63,8 @@ extension HarnessInstallerService {
     _ data: Data,
     to targetPath: URL,
     format: HarnessConfigFormat,
-    expectedPreimage: Data?
+    expectedPreimage: Data?,
+    ownerOnly: Bool = false
   ) throws {
     do {
       try writer.writeAtomically(
@@ -62,7 +72,8 @@ extension HarnessInstallerService {
         to: targetPath,
         boundaryRoot: environment.homeDirectory,
         expectedPreimageSHA256: expectedPreimage,
-        defaultMode: 0o600
+        defaultMode: 0o600,
+        ownerOnly: ownerOnly
       ) { tempURL in
         let writtenData = try Data(contentsOf: tempURL)
         switch format {
@@ -85,7 +96,7 @@ extension HarnessInstallerService {
     targetPath: URL,
     existingData: Data?,
     command: String,
-    args: [String],
+    launcher: HarnessLauncher,
     replaceConflicting: Bool
   ) throws -> (plan: HarnessInstallPlan, updatedData: Data, previousEntry: String?) {
     do {
@@ -95,8 +106,9 @@ extension HarnessInstallerService {
         let edit = try tomlEditor.applyInstall(
           to: text,
           command: command,
-          args: args,
-          replaceExisting: replaceConflicting
+          args: launcher.args,
+          replaceExisting: replaceConflicting,
+          assistantToken: launcher.token
         )
         let plan = HarnessInstallPlan(
           harness: harness,
@@ -111,8 +123,9 @@ extension HarnessInstallerService {
           data: existingData,
           layout: JSONHarnessLayout(harness: harness),
           command: command,
-          args: args,
-          replaceExisting: replaceConflicting
+          args: launcher.args,
+          replaceExisting: replaceConflicting,
+          assistantToken: launcher.token
         )
         let plan = HarnessInstallPlan(
           harness: harness,
@@ -149,7 +162,7 @@ extension HarnessInstallerService {
       throw HarnessInstallerError.cliExecutionFailed(
         command: "claude mcp remove",
         exitCode: removeRes.exitCode,
-        stderr: removeRes.stderrString
+        stderr: "Removal failed."
       )
     }
     return HarnessUndoOutcome(
@@ -220,7 +233,7 @@ extension HarnessInstallerService {
         throw HarnessInstallerError.cliExecutionFailed(
           command: "claude mcp add",
           exitCode: addResult.exitCode,
-          stderr: addResult.stderrString
+          stderr: "Installation failed."
         )
       }
       let listResult = try await processRunner.run(
@@ -232,7 +245,8 @@ extension HarnessInstallerService {
       let receipt = HarnessInstallReceipt(
         harness: harness, targetPath: targetPath, previousEntryJSONOrTOML: nil)
       return HarnessInstallOutcome(
-        plan: plan, receipt: receipt, usedCLI: true, cliProbeSummary: listResult.stdoutString)
+        plan: plan, receipt: receipt, usedCLI: true,
+        cliProbeSummary: listResult.exitCode == 0 ? "Registration check completed." : nil)
 
     case .openClaw:
       let addArgs =
@@ -243,7 +257,7 @@ extension HarnessInstallerService {
         throw HarnessInstallerError.cliExecutionFailed(
           command: "openclaw mcp add",
           exitCode: addResult.exitCode,
-          stderr: addResult.stderrString
+          stderr: "Installation failed."
         )
       }
       let doctorResult = try await processRunner.run(
@@ -255,7 +269,8 @@ extension HarnessInstallerService {
       let receipt = HarnessInstallReceipt(
         harness: harness, targetPath: targetPath, previousEntryJSONOrTOML: nil)
       return HarnessInstallOutcome(
-        plan: plan, receipt: receipt, usedCLI: true, cliProbeSummary: doctorResult.stdoutString)
+        plan: plan, receipt: receipt, usedCLI: true,
+        cliProbeSummary: doctorResult.exitCode == 0 ? "Registration check completed." : nil)
 
     case .codexCLI, .antigravity, .claudeDesktop, .cursor, .geminiCLI, .windsurf, .vsCodeCopilot:
       return nil

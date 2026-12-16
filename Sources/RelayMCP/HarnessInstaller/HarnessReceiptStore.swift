@@ -32,6 +32,9 @@ public struct HarnessReceiptStore: Sendable {
   }
 
   public func save(_ receipt: HarnessInstallReceipt) throws {
+    if let previous = receipt.previousEntryJSONOrTOML {
+      try HarnessLauncher.checkRestorable(previous)
+    }
     let existing = try writer.readExisting(at: fileURL)
     var map: [String: HarnessInstallReceipt] =
       if let data = existing.data {

@@ -1115,7 +1115,11 @@ struct DestinationEditorSheet: View {
       return
     }
 
-    vm.upsertDestination(draft, makePhotosPrimary: setAsPhotosPrimary)
+    guard vm.upsertDestination(draft, makePhotosPrimary: setAsPhotosPrimary) else {
+      testSucceeded = false
+      testStatusMessage = vm.lastError ?? "Storage settings could not be saved."
+      return
+    }
     dismiss()
   }
 }

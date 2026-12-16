@@ -400,6 +400,7 @@ public struct MultiRelayConfig: Codable, Sendable, Equatable {
   /// nil preserves pre-selection files. An explicit selection never falls
   /// through to another library, even when the selected server disappears.
   public var assistantLibrary: AssistantLibrarySelection?
+  public var routePolicy = CopyRoutePolicy()
   public var additionalSources: AdditionalSourcesConfig
   public var throttle: RelayThrottleConfig
 
@@ -441,6 +442,15 @@ public struct MultiRelayConfig: Codable, Sendable, Equatable {
       try c.decodeIfPresent(PhotosPipelineConfig.self, forKey: .photos) ?? PhotosPipelineConfig()
     self.destinations =
       try c.decodeIfPresent([DestinationConfig].self, forKey: .destinations) ?? []
+    if c.contains(.routePolicy) {
+      self.routePolicy = try c.decode(CopyRoutePolicy.self, forKey: .routePolicy)
+    } else if photos.enabled && photos.primaryDestinationID == nil {
+      // Prior versions implicitly chose the first enabled destination. Resolve it
+      // only while decoding legacy files, before any storage reorder or edit.
+      let legacyID = destinations.first(where: \.enabled)?.id
+      photos.primaryDestinationID = legacyID
+      photos.secondaryDestinationIDs.removeAll { $0 == legacyID }
+    }
     self.assistantLibrary = try c.decodeIfPresent(
       AssistantLibrarySelection.self, forKey: .assistantLibrary)
     self.additionalSources =

@@ -15,7 +15,8 @@ import UniformTypeIdentifiers
 @Suite("Photo Preview Sanitization & Source Adapters Tests")
 struct PhotoPreviewAndAdaptersTests {
   private func makeTempDir() throws -> URL {
-    let dir = FileManager.default.temporaryDirectory
+    // SQLite NOFOLLOW also rejects macOS's /var parent symlink.
+    let dir = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
       .appendingPathComponent("mr-adapters-test-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     return dir
@@ -420,7 +421,8 @@ struct PhotoPreviewAndAdaptersTests {
       CREATE TABLE ZICCLOUDSYNCINGOBJECT (
         Z_PK INTEGER PRIMARY KEY, ZIDENTIFIER TEXT, ZTITLE1 TEXT, ZTITLE2 TEXT,
         ZSNIPPET TEXT, ZCREATIONDATE3 REAL, ZMODIFICATIONDATE1 REAL,
-        ZFOLDER INTEGER, ZMARKEDFORDELETION INTEGER
+        ZFOLDER INTEGER, ZFOLDERTYPE INTEGER DEFAULT 0,
+        ZISPASSWORDPROTECTED INTEGER DEFAULT 0, ZMARKEDFORDELETION INTEGER DEFAULT 0
       );
       CREATE TABLE ZICNOTEDATA (Z_PK INTEGER PRIMARY KEY, ZNOTE INTEGER, ZDATA BLOB);
       INSERT INTO ZICCLOUDSYNCINGOBJECT(Z_PK, ZTITLE2) VALUES (1, 'Projects');
@@ -446,9 +448,9 @@ struct PhotoPreviewAndAdaptersTests {
       """
       CREATE TABLE ZCLOUDRECORDING (
         Z_PK INTEGER PRIMARY KEY, ZPATH TEXT, ZCUSTOMLABEL TEXT,
-        ZDATE REAL, ZDURATION REAL, ZTRANSCRIPT TEXT
+        ZDATE REAL, ZDURATION REAL, ZTRANSCRIPT TEXT, ZDELETIONDATE REAL
       );
-      INSERT INTO ZCLOUDRECORDING VALUES (1, '/ignored/memo-1.m4a', 'Standup Notes', 750000000.0, 12.345, 'Ship M03 today.');
+      INSERT INTO ZCLOUDRECORDING VALUES (1, 'memo-1.m4a', 'Standup Notes', 750000000.0, 12.345, 'Ship M03 today.', NULL);
       """
     )
     let vmAdapter = VoiceMemosSourceAdapter(recordingsDirectory: vmDir)

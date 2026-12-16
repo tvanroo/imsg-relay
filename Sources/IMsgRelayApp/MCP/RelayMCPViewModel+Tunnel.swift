@@ -30,7 +30,8 @@ extension RelayMCPViewModel {
   }
 
   var activeRecoverURL: URL {
-    var comps = URLComponents(url: cloudBridgeEnvironment.defaultManageURL, resolvingAgainstBaseURL: false)
+    var comps = URLComponents(
+      url: cloudBridgeEnvironment.defaultManageURL, resolvingAgainstBaseURL: false)
     comps?.path = "/recover"
     return comps?.url ?? URL(string: "https://mac-relay.com/recover")!
   }
@@ -221,9 +222,6 @@ extension RelayMCPViewModel {
         requestId: request.requestId,
         approved: approved
       )
-      if approved {
-        recordPairingAudit(for: request, fallbackCode: activePairingRequest?.pairCode)
-      }
       if activePairingRequest?.requestId.isEmpty == true
         || activePairingRequest?.pairCode == request.pairCode
       {
@@ -232,8 +230,8 @@ extension RelayMCPViewModel {
       clearIncomingPairRequest()
       await refreshCloudStatus()
       cloudStatusMessage =
-        approved ? "Approved remote client pairing." : "Denied remote client pairing."
-      cloudErrorMessage = nil
+        approved
+        ? "Paired. Review access under Connected assistants." : "Denied remote client pairing."
     } catch CloudBridgeError.pairingNotFound, CloudBridgeError.pairingExpired {
       clearIncomingPairRequest()
       cloudErrorMessage = "Pairing request expired or was no longer valid."

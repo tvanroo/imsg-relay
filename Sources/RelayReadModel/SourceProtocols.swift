@@ -19,6 +19,16 @@ public enum TCCAuthorizationStatus: String, Codable, Sendable, Equatable {
 
 public protocol TCCAuthorizationChecking: Sendable {
   func status(for source: MCPSource) async -> TCCAuthorizationStatus
+  func status(for source: MCPSource, selection: MCPResourceSelection) async
+    -> TCCAuthorizationStatus
+}
+
+extension TCCAuthorizationChecking {
+  public func status(for source: MCPSource, selection: MCPResourceSelection) async
+    -> TCCAuthorizationStatus
+  {
+    await status(for: source)
+  }
 }
 
 public final class StaticTCCAuthorizationChecker: TCCAuthorizationChecking, @unchecked Sendable {
@@ -43,15 +53,18 @@ public final class StaticTCCAuthorizationChecker: TCCAuthorizationChecking, @unc
 }
 
 public struct LiveTCCAuthorizationChecker: TCCAuthorizationChecking {
+  private let scopedReaders: [MCPSource: any MCPScopedSourceReading]
   private let messagesDBPath: String
   private let notesDBPath: String
   private let voiceMemosPath: String
 
   public init(
+    scopedReaders: [MCPSource: any MCPScopedSourceReading] = LiveScopedReaders.make(),
     messagesDBPath: String = MessageStore.defaultPath,
     notesDBPath: String = AdditionalSourcesConfig.defaultNotesDatabasePath,
     voiceMemosPath: String = AdditionalSourcesConfig.defaultVoiceMemosPath
   ) {
+    self.scopedReaders = scopedReaders
     self.messagesDBPath = NSString(string: messagesDBPath).expandingTildeInPath
     self.notesDBPath = NSString(string: notesDBPath).expandingTildeInPath
     self.voiceMemosPath = NSString(string: voiceMemosPath).expandingTildeInPath
@@ -99,6 +112,8 @@ public struct LiveTCCAuthorizationChecker: TCCAuthorizationChecking {
       #else
         return .denied
       #endif
+    case .safari, .callHistory, .whatsapp, .mail, .podcasts, .books, .folders:
+      return await scopedReaders[source]?.status() ?? .notDetermined
     case .immich:
       if let cfg = try? MultiRelayConfigStore().load(),
         let dest = cfg.destinations.first(where: {
@@ -110,6 +125,13 @@ public struct LiveTCCAuthorizationChecker: TCCAuthorizationChecking {
       }
       return .notDetermined
     }
+  }
+
+  public func status(for source: MCPSource, selection: MCPResourceSelection) async
+    -> TCCAuthorizationStatus
+  {
+    guard source.isExpanded else { return await status(for: source) }
+    return await scopedReaders[source]?.status(for: selection) ?? .notDetermined
   }
 
   private static func fileReadStatus(atPath path: String) -> TCCAuthorizationStatus {
@@ -126,7 +148,7 @@ public struct LiveTCCAuthorizationChecker: TCCAuthorizationChecking {
 // MARK: - Normalized Intermediate Record
 
 public struct NormalizedSourceRecord: Sendable, Equatable {
-  public enum Payload: Sendable, Equatable {
+  public enum Payload: Sendable, Equatable, Codable {
     case message(
       direction: MCPMessageDirection,
       service: MCPMessageService,
@@ -141,6 +163,17 @@ public struct NormalizedSourceRecord: Sendable, Equatable {
     )
     case note(text: String, folder: String)
     case voiceMemo(durationMs: Int, transcript: String?)
+    case safari(kind: String, domain: String, sanitizedURL: String?, lastVisitedAt: String?)
+    case callHistory(
+      service: String, direction: String, outcome: String, durationSeconds: Int?,
+      participant: String, voicemailText: String?)
+    case whatsapp(chatKind: String, sender: String, direction: String, text: String?)
+    case mail(from: String, mailbox: String, bodyText: String?, bodyAvailable: Bool)
+    case podcasts(
+      show: String, lastPlayedAt: String?, positionSeconds: Int?, saved: Bool?, queuePosition: Int?,
+      transcriptText: String?)
+    case books(author: String, kind: String, highlight: String?, note: String?, chapter: String?)
+    case folders(format: String, text: String?, pageRange: String?)
     case contact(displayName: String, phones: [String], emails: [String])
   }
 
@@ -153,6 +186,8 @@ public struct NormalizedSourceRecord: Sendable, Equatable {
   public let snippet: String
   public let hasPreview: Bool
   public let searchableFields: [String]
+  public let resourceID: String?
+  public let truncated: Bool
   public let payload: Payload
 
   public init(
@@ -163,7 +198,7 @@ public struct NormalizedSourceRecord: Sendable, Equatable {
     snippet: String,
     hasPreview: Bool,
     searchableFields: [String],
-    payload: Payload
+    payload: Payload, resourceID: String? = nil, truncated: Bool = false
   ) {
     self.source = source
     self.rawRecordKey = rawRecordKey
@@ -174,6 +209,8 @@ public struct NormalizedSourceRecord: Sendable, Equatable {
     self.snippet = snippet
     self.hasPreview = hasPreview
     self.searchableFields = searchableFields
+    self.resourceID = resourceID
+    self.truncated = truncated
     self.payload = payload
   }
 
@@ -266,6 +303,47 @@ public struct NormalizedSourceRecord: Sendable, Equatable {
           truncated: false
         )
       )
+    case .safari(let kind, let domain, let sanitizedURL, let lastVisitedAt):
+      return .safari(
+        MCPSafariDetail(
+          id: id, when: whenString, title: title, kind: kind, domain: domain,
+          sanitizedURL: sanitizedURL, lastVisitedAt: lastVisitedAt, truncated: truncated))
+    case .callHistory(
+      let service, let direction, let outcome, let durationSeconds, let participant,
+      let voicemailText):
+      return .callHistory(
+        MCPCallHistoryDetail(
+          id: id, when: whenString, title: title, service: service, direction: direction,
+          outcome: outcome, durationSeconds: durationSeconds, participant: participant,
+          voicemailText: voicemailText, truncated: truncated))
+    case .whatsapp(let chatKind, let sender, let direction, let text):
+      return .whatsapp(
+        MCPWhatsappDetail(
+          id: id, when: whenString, title: title, chatKind: chatKind, sender: sender,
+          direction: direction, text: text, truncated: truncated))
+    case .mail(let from, let mailbox, let bodyText, let bodyAvailable):
+      return .mail(
+        MCPMailDetail(
+          id: id, when: whenString, title: title, from: from, mailbox: mailbox, bodyText: bodyText,
+          bodyAvailable: bodyAvailable, truncated: truncated))
+    case .podcasts(
+      let show, let lastPlayedAt, let positionSeconds, let saved, let queuePosition,
+      let transcriptText):
+      return .podcasts(
+        MCPPodcastsDetail(
+          id: id, when: whenString, title: title, show: show, lastPlayedAt: lastPlayedAt,
+          positionSeconds: positionSeconds, saved: saved, queuePosition: queuePosition,
+          transcriptText: transcriptText, truncated: truncated))
+    case .books(let author, let kind, let highlight, let note, let chapter):
+      return .books(
+        MCPBooksDetail(
+          id: id, when: whenString, title: title, author: author, kind: kind, highlight: highlight,
+          note: note, chapter: chapter, truncated: truncated))
+    case .folders(let format, let text, let pageRange):
+      return .folders(
+        MCPFoldersDetail(
+          id: id, when: whenString, title: title, format: format, text: text, pageRange: pageRange,
+          truncated: truncated))
     case .contact(let displayName, let phones, let emails):
       return .contacts(
         MCPContactDetail(

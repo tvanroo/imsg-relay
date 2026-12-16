@@ -34,6 +34,13 @@ extension MCPSource {
     case .voiceMemos: return "Voice Memos"
     case .contacts: return "Contacts"
     case .immich: return "Immich"
+    case .safari: return "Safari"
+    case .callHistory: return "Call History"
+    case .whatsapp: return "WhatsApp"
+    case .mail: return "Mail"
+    case .podcasts: return "Podcasts"
+    case .books: return "Books"
+    case .folders: return "Folders and vaults"
     }
   }
 
@@ -41,11 +48,31 @@ extension MCPSource {
     switch self {
     case .messages: return "Read conversations available in Messages on this Mac"
     case .photos: return "Apple Photos metadata, GPS, on-device ML/OCR tags, and JPEG previews"
-    case .notes: return "Apple Notes text & folder metadata from NoteStore.sqlite"
+    case .notes: return "Unlocked Apple Notes and their folders"
     case .voiceMemos: return "Voice Memos metadata and available transcripts"
     case .contacts: return "Apple Contacts names, handles, and email addresses"
     case .immich:
       return "Self-hosted Immich library with CLIP smart search, EXIF/GPS, and fast LAN thumbnails"
+    case .safari:
+      return
+        "Selected profiles and browsing categories. Full content adds sanitized destination paths."
+    case .callHistory:
+      return
+        "Selected calls with masked numbers. Full content adds caller details and optional voicemail text. Caller names also need Contacts."
+    case .whatsapp:
+      return "Eligible desktop chats and participants. Full content adds available message text."
+    case .mail:
+      return
+        "Senders, subjects and dates in chosen mailboxes. Full content adds downloaded message text."
+    case .podcasts:
+      return
+        "Episodes and selected listening activity. Full content can include cached transcripts."
+    case .books:
+      return
+        "Selected titles, authors and annotation types. Full content adds chosen highlights and notes."
+    case .folders:
+      return
+        "File names, types and dates in chosen folders. Full content adds eligible local PDF, Markdown and plain text."
     }
   }
 
@@ -57,6 +84,13 @@ extension MCPSource {
     case .voiceMemos: return "waveform"
     case .contacts: return "person.crop.circle"
     case .immich: return "photo.stack"
+    case .safari: return "safari"
+    case .callHistory: return "phone"
+    case .whatsapp: return "message"
+    case .mail: return "envelope"
+    case .podcasts: return "dot.radiowaves.left.and.right"
+    case .books: return "book"
+    case .folders: return "folder"
     }
   }
 
@@ -68,12 +102,20 @@ extension MCPSource {
     case .voiceMemos: return .red
     case .contacts: return .green
     case .immich: return .indigo
+    case .safari: return .blue
+    case .callHistory: return .green
+    case .whatsapp: return .green
+    case .mail: return .blue
+    case .podcasts: return .purple
+    case .books: return .orange
+    case .folders: return .teal
     }
   }
 
   var permissionRequirementLabel: String {
     switch self {
-    case .messages, .notes, .voiceMemos:
+    case .folders: return "Folder selection"
+    case .messages, .notes, .voiceMemos, .safari, .callHistory, .mail, .books, .podcasts, .whatsapp:
       return "Full Disk Access"
     case .photos:
       return "Photos Access"
@@ -113,6 +155,7 @@ final class RelayMCPViewModel: ObservableObject {
 
   // MARK: - Policy & Permissions
   @Published var policy: MCPPolicySnapshot
+  @Published var sourceReadiness: [MCPSource: SourceReadiness] = [:]
   @Published var tccStatuses: [MCPSource: TCCAuthorizationStatus] = [:]
   @Published var fullDiskAccessGranted: Bool = false
   @Published var contactsAuthorized: Bool = false
@@ -122,7 +165,16 @@ final class RelayMCPViewModel: ObservableObject {
   // MARK: - Local Harnesses
   @Published var harnessDetections: [HarnessDetectionResult] = []
   @Published var receiptsByHarness: [HarnessID: HarnessInstallReceipt] = [:]
-  @Published var activePlan: HarnessInstallPlan? = nil
+  @Published var activePlan: HarnessInstallPlan? = nil {
+    didSet {
+      if activePlan == nil {
+        previewAssistantToken = nil
+        previewPreimage = nil
+      }
+    }
+  }
+  var previewAssistantToken: String?
+  var previewPreimage: Data?
   @Published var activePlanReplaceConflicting: Bool = false
   @Published var harnessBusyID: HarnessID? = nil
   @Published var harnessMessages: [HarnessID: String] = [:]
@@ -293,9 +345,19 @@ final class RelayMCPViewModel: ObservableObject {
 
   func refreshTCCStatuses(from relayVM: RelayViewModel? = nil) async {
     var updated: [MCPSource: TCCAuthorizationStatus] = [:]
-    for source in MCPSource.allCases {
-      updated[source] = await tccChecker.status(for: source)
+    for source in MCPSource.allCases where !source.isExpanded || policy.local.contains(source) {
+      if source == .folders {
+        let roots = policy.folderBookmarks
+        let selection = MCPResourceSelection(resourceIDs: Set(roots.keys), bookmarks: roots)
+        updated[source] =
+          roots.isEmpty
+          ? .notDetermined
+          : await LiveScopedReaders.make()[source]?.status(for: selection)
+      } else {
+        updated[source] = await tccChecker.status(for: source)
+      }
     }
+    sourceReadiness = sourceReadiness.filter { updated[$0.key] == tccStatuses[$0.key] }
     tccStatuses = updated
     if let relayVM {
       syncPermissions(from: relayVM)
@@ -330,7 +392,7 @@ final class RelayMCPViewModel: ObservableObject {
       refreshKeepAwakeConditions()
       Task {
         await syncRemotePolicyIfBound()
-        await pushPolicyVersionToTunnel(updated.policyVersion)
+        await pushPolicyVersionToTunnel(policy.policyVersion)
       }
     } catch {
       mcpErrorMessage = error.localizedDescription
@@ -350,7 +412,7 @@ final class RelayMCPViewModel: ObservableObject {
       refreshKeepAwakeConditions()
       Task {
         await syncRemotePolicyIfBound()
-        await pushPolicyVersionToTunnel(updated.policyVersion)
+        await pushPolicyVersionToTunnel(policy.policyVersion)
       }
     } catch {
       cloudErrorMessage = error.localizedDescription
@@ -358,9 +420,9 @@ final class RelayMCPViewModel: ObservableObject {
   }
 
   func setPhotoPreviewAllowed(_ allowed: Bool) {
-    if allowed && !(policy.local.contains(.photos) && policy.remote.contains(.photos)) {
+    if allowed && policy.remote.isDisjoint(with: [.photos, .immich]) {
       cloudErrorMessage =
-        "Photo preview requires Photos to be approved both locally and in Cloud Bridge."
+        "Allow Photos or Immich on this Mac and in Cloud Bridge first."
       return
     }
     do {
@@ -369,7 +431,7 @@ final class RelayMCPViewModel: ObservableObject {
       cloudErrorMessage = nil
       Task {
         await syncRemotePolicyIfBound()
-        await pushPolicyVersionToTunnel(updated.policyVersion)
+        await pushPolicyVersionToTunnel(policy.policyVersion)
       }
     } catch {
       cloudErrorMessage = error.localizedDescription

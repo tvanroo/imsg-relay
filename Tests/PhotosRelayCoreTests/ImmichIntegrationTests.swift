@@ -405,5 +405,22 @@ struct ImmichIntegrationTests {
     let syncRep2 = try await activeEngine.runSync()
     #expect(syncRep2.importedAssets == 0)
     #expect(writer.importedFiles.count == 1)
+
+    // A second server can contain an onward copy with an unrelated remote ID.
+    let otherHTTP = PipelineMockImmichHTTP()
+    await otherHTTP.addExternalRemoteAsset(
+      id: "unrelated-id", filename: "RENAMED.JPG", bytes: externalBytes, albumName: nil)
+    let other = ImmichDestination(
+      id: "other", name: "Other",
+      endpoints: [NetworkShareEndpoint(label: "Other", shareURL: "https://example.org")],
+      credentialProvider: StaticImmichCredentialProvider("synthetic"), transport: otherHTTP,
+      indexFileURL: temp.appendingPathComponent("other.json"))
+    let otherEngine = ImmichTwoWaySyncEngine(
+      destination: other, library: lib, writer: writer, inventoryStore: store,
+      stagingManager: staging, options: ImmichTwoWaySyncOptions(importNewAssets: true))
+    let repeated = try await otherEngine.runSync()
+    #expect(repeated.importedAssets == 0)
+    #expect(repeated.skippedAlreadyIndexed == 1)
+    #expect(writer.importedFiles.count == 1)
   }
 }

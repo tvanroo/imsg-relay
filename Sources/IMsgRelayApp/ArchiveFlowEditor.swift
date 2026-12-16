@@ -5,6 +5,7 @@ struct ArchiveFlowEditor: View {
   @ObservedObject var vm: RelayViewModel
   @Environment(\.dismiss) private var dismiss
   @State private var draft: MultiRelayConfig
+  @State private var selectedEndpoint: CopyEndpoint?
 
   init(vm: RelayViewModel) {
     self.vm = vm
@@ -32,6 +33,8 @@ struct ArchiveFlowEditor: View {
           HStack {
             Text(source.rawValue).font(.headline)
             Spacer()
+            Button("Configure routes…") { selectedEndpoint = source.endpoint }
+              .disabled(draft != vm.multiConfig)
             Toggle(
               "Enabled",
               isOn: Binding(
@@ -54,25 +57,30 @@ struct ArchiveFlowEditor: View {
             }
           }
           if draft.isEnabled(source) && draft.activePrimary(for: source) == nil {
-            Text("Choose an enabled destination or turn this flow off.").foregroundStyle(.orange)
+            Text(
+              "The primary route is blocked. Configure routes to see restrictions and available copies."
+            )
+            .foregroundStyle(.orange)
           }
           if source == .photos {
             PhotosBackupStatus(
               vm: vm,
               hasUnsavedChanges: draft.photos != vm.multiConfig.photos
                 || draft.destinations != vm.multiConfig.destinations)
-            let others = draft.destinations.filter { $0.id != draft.photos.primaryDestinationID }
-            if !others.isEmpty {
-              Text("Additional copies").font(.subheadline.bold())
-              ForEach(others) { destination in
-                Toggle(
-                  destination.name + (destination.enabled ? "" : " (off)"),
-                  isOn: Binding(
-                    get: { draft.photos.secondaryDestinationIDs.contains(destination.id) },
-                    set: { enabled in
-                      draft.photos.secondaryDestinationIDs.removeAll { $0 == destination.id }
-                      if enabled { draft.photos.secondaryDestinationIDs.append(destination.id) }
-                    }))
+          }
+          let others = draft.destinations.filter {
+            $0.id != draft.primaryID(for: source) && source.accepts($0.kind)
+          }
+          if !others.isEmpty && draft.primaryID(for: source) != nil {
+            DisclosureGroup("Additional copies (\(draft.secondaryIDs(for: source).count))") {
+              LazyVStack(alignment: .leading) {
+                ForEach(others) { destination in
+                  Toggle(
+                    destination.name + (destination.enabled ? "" : " (off)"),
+                    isOn: Binding(
+                      get: { draft.routes(source, to: destination.id) },
+                      set: { draft.setRoute($0, from: source, to: destination.id) }))
+                }
               }
             }
           }
@@ -84,11 +92,16 @@ struct ArchiveFlowEditor: View {
       .foregroundStyle(.secondary)
       Button("Cancel") { dismiss() }
     }
+    .sheet(item: $selectedEndpoint, onDismiss: refreshDraft) { endpoint in
+      CopyRouteEditor(vm: vm, endpoint: endpoint, open: nil)
+    }
   }
+
+  private func refreshDraft() { draft = vm.multiConfig }
 
   private var valid: Bool {
     ArchiveSource.allCases.allSatisfy {
-      !draft.isEnabled($0) || draft.activePrimary(for: $0) != nil
+      !draft.isEnabled($0) || draft.primaryID(for: $0) != nil
     }
   }
 }
@@ -112,7 +125,9 @@ struct PhotosBackupStatus: View {
           Button("Pause backup") { vm.pausePhotosPipeline() }
             .disabled(vm.photosBackupPaused)
         }
-      } else if vm.multiConfig.photos.enabled && vm.multiConfig.activePrimary(for: .photos) != nil {
+      } else if vm.multiConfig.photos.enabled
+        && !vm.multiConfig.activeDestinations(for: .photos).isEmpty
+      {
         if !vm.photosAuthorization.canReadAssets {
           Text("Allow Mac Relay to read Apple Photos to continue the backup.")
           Button("Grant Photos Access") { vm.requestPhotosPermission() }

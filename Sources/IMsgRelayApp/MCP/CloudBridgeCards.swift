@@ -177,9 +177,13 @@ struct CloudIncomingPairRequestCard: View {
         }
       }
 
+      Text(
+        "Approve only a client you recognize. Approved results reach the assistant. Review expanded sources separately in Connected assistants after pairing."
+      )
+      .font(.callout)
       if request.requestsPhotoPreview {
         RelayPill(
-          text: "Requests EXIF-Stripped Photo Previews",
+          text: "Requests photo previews, which may include location metadata",
           tint: .orange,
           systemImage: "photo.badge.exclamationmark"
         )

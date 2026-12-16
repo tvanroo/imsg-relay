@@ -120,7 +120,8 @@ public final class DeviceIdentityStore: @unchecked Sendable {
         encoded,
         to: stateFileURL,
         expectedPreimageSHA256: existing.sha256,
-        defaultMode: 0o600
+        defaultMode: 0o600,
+        ownerOnly: true
       ) { tempURL in
         let verifyData = try Data(contentsOf: tempURL)
         _ = try JSONDecoder().decode(CloudStateSnapshot.self, from: verifyData)
@@ -303,7 +304,28 @@ public final class DeviceIdentityStore: @unchecked Sendable {
       let existing = try atomicWriter.readExisting(at: fileURL)
       guard let data = existing.data else { return (.empty, false) }
       guard !data.isEmpty else { return (.empty, true) }
-      return (try JSONDecoder().decode(CloudStateSnapshot.self, from: data), false)
+      let snapshot = try JSONDecoder().decode(CloudStateSnapshot.self, from: data)
+      // Older builds retained the pairing challenge in audit entries. Scrub only that
+      // field, preserving unknown state keys and declining to overwrite concurrent edits.
+      // The decoded model always masks the value even on a read-only volume.
+      if !snapshot.pairingAuditLog.isEmpty,
+        var root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        var audit = root["pairingAuditLog"] as? [[String: Any]],
+        audit.contains(where: { $0["pairCode"] as? String != CloudPairingAuditEntry.codeMask })
+      {
+        for i in audit.indices { audit[i]["pairCode"] = CloudPairingAuditEntry.codeMask }
+        root["pairingAuditLog"] = audit
+        let sanitized = try JSONSerialization.data(
+          withJSONObject: root, options: [.sortedKeys, .withoutEscapingSlashes])
+        try? atomicWriter.writeAtomically(
+          sanitized, to: fileURL, expectedPreimageSHA256: existing.sha256, ownerOnly: true
+        ) { temporary in
+          let decoded = try JSONDecoder().decode(
+            CloudStateSnapshot.self, from: Data(contentsOf: temporary))
+          guard snapshot == decoded else { throw AtomicConfigWriterError.preimageMismatch }
+        }
+      }
+      return (snapshot, false)
     } catch {
       return (.empty, true)
     }

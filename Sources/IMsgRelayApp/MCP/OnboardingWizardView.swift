@@ -8,7 +8,7 @@ struct OnboardingWizardView: View {
   @State private var stepIndex: Int = 0
 
   private let stepTitles = [
-    "1. Stays on Your Mac",
+    "1. Choose what to share",
     "2. Permissions & Safety",
     "3. Free Relays & Local MCP",
     "4. Optional Cloud Bridge",
@@ -38,7 +38,7 @@ struct OnboardingWizardView: View {
           case 1:
             OnboardingStepTwoView(vm: vm, mcpVM: mcpVM)
           case 2:
-            OnboardingStepThreeView(mcpVM: mcpVM)
+            OnboardingStepThreeView(vm: vm, mcpVM: mcpVM)
           default:
             OnboardingStepFourView(mcpVM: mcpVM)
           }
@@ -88,19 +88,19 @@ private struct OnboardingStepOneView: View {
     VStack(alignment: .leading, spacing: 14) {
       RelayCard(
         title: "Private by Default",
-        subtitle: "Your messages, photos, notes, voice memos, and contacts stay on your Mac.",
+        subtitle: "Keep your sources on this Mac and decide which assistants can request results.",
         systemImage: "lock.desktopcomputer",
         tint: .teal
       ) {
         VStack(alignment: .leading, spacing: 8) {
           Label(
-            "All 5 MCP data sources default to OFF until you turn them on.",
+            "Each source starts off. Setup checks leave assistant access unchanged.",
             systemImage: "hand.raised")
           Label(
-            "Free local relays (Messages -> Gmail, Photos -> NAS/S3) and Local MCP work without a Cloud account.",
+            "Local MCP and saved copies are free. Copies sent to Gmail or storage stay there even after you revoke assistant access.",
             systemImage: "checkmark.circle")
           Label(
-            "You can inspect configuration diffs and undo every AI client install.",
+            "Approved results go to your assistant. Paid Cloud Bridge processes remote results in memory without storing their content.",
             systemImage: "arrow.uturn.backward.circle")
         }
         .font(.callout)
@@ -121,103 +121,30 @@ private struct OnboardingStepTwoView: View {
       .font(.callout)
       .foregroundStyle(.secondary)
 
-      PermissionRow(
-        title: "Full Disk Access (Messages, Notes, Voice Memos)",
-        granted: mcpVM.fullDiskAccessGranted,
-        primaryLabel: "Open Settings"
-      ) {
-        vm.openFullDiskAccessSettings()
-      }
-
-      PermissionRow(
-        title: "Contacts Access",
-        granted: mcpVM.contactsAuthorized,
-        primaryLabel: "Grant Contacts"
-      ) {
-        vm.requestContactsPermission()
-      }
-
-      PermissionRow(
-        title: "Photos Library Access",
-        granted: mcpVM.photosAuthorization.canReadAssets,
-        primaryLabel: "Grant Photos"
-      ) {
-        vm.requestPhotosPermission()
-      }
-
-      HStack {
-        Button("Re-check Permissions") {
-          Task {
-            await vm.refreshStatus()
-            await mcpVM.refreshTCCStatuses(from: vm)
-          }
-        }
-        Spacer()
-      }
+      SourceAccessGroups(vm: vm, mcpVM: mcpVM, checksOnly: true)
     }
-  }
-}
-
-private struct PermissionRow: View {
-  let title: String
-  let granted: Bool
-  let primaryLabel: String
-  let action: () -> Void
-
-  var body: some View {
-    HStack {
-      VStack(alignment: .leading, spacing: 2) {
-        Text(title)
-          .font(.subheadline.weight(.medium))
-        RelayPill(text: granted ? "Granted" : "Needs Access", tint: granted ? .green : .orange)
-      }
-      Spacer()
-      if !granted {
-        Button(primaryLabel, action: action)
-          .controlSize(.small)
-      }
-    }
-    .padding(10)
-    .background(
-      Color(nsColor: .controlBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
   }
 }
 
 private struct OnboardingStepThreeView: View {
+  @ObservedObject var vm: RelayViewModel
   @ObservedObject var mcpVM: RelayMCPViewModel
 
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
-      RelayCard(
-        title: "Local MCP Sources (All Default OFF)",
-        subtitle: "Opt in to any read-only sources you want local AI clients to access.",
-        systemImage: "checklist",
-        tint: .blue
-      ) {
-        VStack(alignment: .leading, spacing: 8) {
-          ForEach(MCPSource.allCases, id: \.self) { source in
-            Toggle(
-              source.displayName,
-              isOn: Binding(
-                get: { mcpVM.policy.local.contains(source) },
-                set: { mcpVM.setLocalSource(source, enabled: $0) }
-              )
-            )
-          }
-        }
-      }
-
+      LocalMCPSourcesCard(vm: vm, mcpVM: mcpVM)
+      if let error = mcpVM.mcpErrorMessage { Text(error).foregroundStyle(.orange) }
       RelayCard(
         title: "Detected Local AI Clients",
         subtitle:
-          "Install Mac Relay into any detected client now, or configure later in Local MCP.",
+          "Install with shared sources only. In Local MCP, open a client to enable its expanded catalog and select what it can read.",
         systemImage: "server.rack",
         tint: .indigo
       ) {
         let detected = mcpVM.harnessDetections.filter { $0.status != .notInstalled }
         if detected.isEmpty {
           Text(
-            "No local AI client configs detected yet. You can install any of the 9 supported clients anytime from Local MCP."
+            "No local clients detected. You can configure them later in Local MCP."
           )
           .font(.caption)
           .foregroundStyle(.secondary)
@@ -253,7 +180,7 @@ private struct OnboardingStepFourView: View {
       RelayCard(
         title: "Optional Cloud Bridge",
         subtitle:
-          "Access approved sources from Claude.ai, ChatGPT, or mobile clients using an encrypted tunnel.",
+          "Remote assistants use an encrypted tunnel. Review each request in Cloud Bridge after pairing.",
         systemImage: "lock.icloud",
         tint: .purple
       ) {

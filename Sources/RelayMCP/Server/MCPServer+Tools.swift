@@ -1,8 +1,6 @@
 import Foundation
 import RelayReadModel
 
-private struct MCPTimeoutError: Error {}
-
 extension MCPServer {
   func handleToolsCall(
     id: MCPJSONValue,
@@ -15,24 +13,33 @@ extension MCPServer {
       return makeErrorEnvelope(id: id, code: -32602, message: "Invalid params")
     }
 
+    let start = ContinuousClock.now
+    let caller = callerProvider()
     let validatedArgs: MCPValidatedToolArguments
     do {
-      validatedArgs = try MCPToolCatalog.validateArguments(params["arguments"], for: rawName)
+      validatedArgs = try MCPToolCatalog.validateArguments(
+        params["arguments"], for: rawName, revision: caller.catalogRevision)
     } catch {
       return makeErrorEnvelope(id: id, code: -32602, message: "Invalid params")
     }
 
-    policyReloadHandler?()
-    let caller = callerProvider()
-
+    let cutoff = start.advanced(by: configuration.requestTimeout)
+    let deadline = min(cutoff, MCPReadBudget.deadline ?? cutoff)
     do {
-      return try await executeWithTimeout(timeout: configuration.requestTimeout) {
-        try await self.runValidatedToolCall(
+      return try await MCPRequestDeadline.run(until: deadline) {
+        self.policyReloadHandler?()
+        let recheck = self.service.makeReturnCheck(caller: caller)
+        let result = try await self.runValidatedToolCall(
           id: id,
           args: validatedArgs,
           caller: caller,
           protocolVersion: protocolVersion
         )
+        try Task.checkCancellation()
+        self.policyReloadHandler?()
+        try await recheck()
+        guard self.callerProvider() == caller else { throw MCPErrorPayload.consentChanged() }
+        return result
       }
     } catch let mcpError as MCPErrorPayload {
       return makeToolErrorEnvelope(id: id, payload: mcpError, protocolVersion: protocolVersion)
@@ -67,8 +74,17 @@ extension MCPServer {
     switch args {
     case .sourcesList:
       let entries = try await service.listSources(caller: caller)
+        .filter { caller.allows(source: $0.source) }
+        .map { entry in
+          MCPApprovedSourceEntry(
+            source: entry.source,
+            canPreview: entry.canPreview && caller.allowsPreview,
+            canReadContent: entry.canReadContent == true
+              && caller.allowsContent(source: entry.source))
+        }
       let structured = try MCPJSONValue.fromEncodable(MCPSourcesListResponse(sources: entries))
-      try MCPToolCatalog.validateOutput(structured, for: .sourcesList)
+      try MCPToolCatalog.validateOutput(
+        structured, for: .sourcesList, revision: caller.catalogRevision)
       return try makeNonMediaSuccessEnvelope(
         id: id,
         structuredContent: structured,
@@ -76,10 +92,15 @@ extension MCPServer {
       )
 
     case .itemsList(let source, let limit, let cursor):
+      guard caller.allows(source: source) else { throw MCPErrorPayload.sourceDenied() }
       let page = try await service.listItems(
         source: source, limit: limit, cursor: cursor, caller: caller)
+      guard page.items.allSatisfy({ $0.source == source }) else {
+        throw MCPErrorPayload.itemUnavailable()
+      }
       let structured = try MCPJSONValue.fromEncodable(page)
-      try MCPToolCatalog.validateOutput(structured, for: .itemsList)
+      try MCPToolCatalog.validateOutput(
+        structured, for: .itemsList, revision: caller.catalogRevision)
       return try makeNonMediaSuccessEnvelope(
         id: id,
         structuredContent: structured,
@@ -87,10 +108,15 @@ extension MCPServer {
       )
 
     case .itemsSearch(let source, let query, let limit, let cursor):
+      guard caller.allows(source: source) else { throw MCPErrorPayload.sourceDenied() }
       let page = try await service.searchItems(
         source: source, query: query, limit: limit, cursor: cursor, caller: caller)
+      guard page.items.allSatisfy({ $0.source == source }) else {
+        throw MCPErrorPayload.itemUnavailable()
+      }
       let structured = try MCPJSONValue.fromEncodable(page)
-      try MCPToolCatalog.validateOutput(structured, for: .itemsSearch)
+      try MCPToolCatalog.validateOutput(
+        structured, for: .itemsSearch, revision: caller.catalogRevision)
       return try makeNonMediaSuccessEnvelope(
         id: id,
         structuredContent: structured,
@@ -98,9 +124,14 @@ extension MCPServer {
       )
 
     case .itemRead(let source, let itemID):
+      guard caller.allowsContent(source: source) else { throw MCPErrorPayload.sourceDenied() }
       let detail = try await service.readItem(source: source, id: itemID, caller: caller)
       let structured = try MCPJSONValue.fromEncodable(MCPItemReadResponse(item: detail))
-      try MCPToolCatalog.validateOutput(structured, for: .itemRead)
+      guard structured["item"]?["source"] == .string(source.rawValue) else {
+        throw MCPErrorPayload.itemUnavailable()
+      }
+      try MCPToolCatalog.validateOutput(
+        structured, for: .itemRead, revision: caller.catalogRevision)
       return try makeNonMediaSuccessEnvelope(
         id: id,
         structuredContent: structured,
@@ -108,6 +139,9 @@ extension MCPServer {
       )
 
     case .photoPreview(let source, let itemID):
+      guard caller.allows(source: source), caller.allowsPreview else {
+        throw MCPErrorPayload.previewBlocked()
+      }
       let preview = try await service.previewPhoto(source: source, id: itemID, caller: caller)
       guard preview.mimeType == "image/jpeg",
         (1...1024).contains(preview.width),
@@ -117,7 +151,8 @@ extension MCPServer {
         throw MCPErrorPayload.previewBlocked()
       }
       let structured = try MCPJSONValue.fromEncodable(preview.metadata)
-      try MCPToolCatalog.validateOutput(structured, for: .photoPreview)
+      try MCPToolCatalog.validateOutput(
+        structured, for: .photoPreview, revision: caller.catalogRevision)
       return try makePhotoPreviewSuccessEnvelope(
         id: id,
         structuredContent: structured,
@@ -126,6 +161,9 @@ extension MCPServer {
       )
 
     case .photosContactSheet(let source, let ids, let limit):
+      guard caller.allows(source: source), caller.allowsPreview else {
+        throw MCPErrorPayload.previewBlocked()
+      }
       let sheet = try await service.contactSheetPhotos(
         source: source, ids: ids, limit: limit, caller: caller)
       guard sheet.mimeType == "image/jpeg",
@@ -137,7 +175,8 @@ extension MCPServer {
         throw MCPErrorPayload.previewBlocked()
       }
       let structured = try MCPJSONValue.fromEncodable(sheet.metadata)
-      try MCPToolCatalog.validateOutput(structured, for: .photosContactSheet)
+      try MCPToolCatalog.validateOutput(
+        structured, for: .photosContactSheet, revision: caller.catalogRevision)
       return try makePhotoPreviewSuccessEnvelope(
         id: id,
         structuredContent: structured,
@@ -152,6 +191,57 @@ extension MCPServer {
     structuredContent: MCPJSONValue,
     protocolVersion: MCPProtocolVersion
   ) throws -> MCPJSONValue {
+    // Re-encode both representations after each reduction. A byte slice would corrupt JSON,
+    // split Unicode scalars, or leave the original text in one of the two representations.
+    var candidate = structuredContent
+    while true {
+      let envelope = try nonMediaEnvelope(
+        id: id, value: candidate, protocolVersion: protocolVersion)
+      guard try envelope.serializedByteCount() > Self.maxNonMediaResponseBytes else {
+        return envelope
+      }
+      guard let reduced = Self.reducingText(in: candidate) else {
+        throw MCPErrorPayload.resultTooLarge()
+      }
+      candidate = reduced
+    }
+  }
+
+  private static func reducingText(in structured: MCPJSONValue) -> MCPJSONValue? {
+    // Keep every row and the exact continuation. Dropping rows here would skip records.
+    if var page = structured.objectValue, let items = page["items"]?.arrayValue,
+      let name = items.first?["source"]?.stringValue, MCPSource(rawValue: name)?.isExpanded == true
+    {
+      var reduced = false
+      page["items"] = .array(
+        items.map { entry in
+          guard var row = entry.objectValue, let snippet = row["snippet"]?.stringValue,
+            !snippet.isEmpty
+          else { return entry }
+          row["snippet"] = .string(String(snippet.prefix(snippet.count / 2)))
+          reduced = true
+          return .object(row)
+        })
+      return reduced ? .object(page) : nil
+    }
+    guard var item = structured["item"]?.objectValue,
+      let name = item["source"]?.stringValue, let source = MCPSource(rawValue: name),
+      let fields = MCPExpandedField.fields(for: source)
+    else { return nil }
+    var changed = false
+    for (key, field) in fields where field == .text {
+      guard let text = item[key]?.stringValue, !text.isEmpty else { continue }
+      item[key] = .string(String(text.prefix(text.count / 2)))
+      changed = true
+    }
+    guard changed else { return nil }
+    item["truncated"] = .bool(true)
+    return .object(["item": .object(item)])
+  }
+
+  private func nonMediaEnvelope(
+    id: MCPJSONValue, value structuredContent: MCPJSONValue, protocolVersion: MCPProtocolVersion
+  ) throws -> MCPJSONValue {
     let serializedText = try structuredContent.serializedString()
     var result: [String: MCPJSONValue] = [
       "content": .array([
@@ -165,11 +255,7 @@ extension MCPServer {
     if protocolVersion == .v20260728 {
       result["resultType"] = .string("complete")
     }
-    let envelope = makeResultEnvelope(id: id, result: .object(result))
-    if try envelope.serializedByteCount() > Self.maxNonMediaResponseBytes {
-      throw MCPErrorPayload.resultTooLarge()
-    }
-    return envelope
+    return makeResultEnvelope(id: id, result: .object(result))
   }
 
   private func makePhotoPreviewSuccessEnvelope(
@@ -198,7 +284,7 @@ extension MCPServer {
     return envelope
   }
 
-  private func makeToolErrorEnvelope(
+  func makeToolErrorEnvelope(
     id: MCPJSONValue,
     payload: MCPErrorPayload,
     protocolVersion: MCPProtocolVersion
@@ -228,23 +314,4 @@ extension MCPServer {
     return makeResultEnvelope(id: id, result: .object(result))
   }
 
-  private func executeWithTimeout<T: Sendable>(
-    timeout: Duration,
-    operation: @escaping @Sendable () async throws -> T
-  ) async throws -> T {
-    try await withThrowingTaskGroup(of: T.self) { group in
-      group.addTask {
-        try await operation()
-      }
-      group.addTask {
-        try await Task.sleep(for: timeout)
-        throw MCPTimeoutError()
-      }
-      guard let first = try await group.next() else {
-        throw CancellationError()
-      }
-      group.cancelAll()
-      return first
-    }
-  }
 }

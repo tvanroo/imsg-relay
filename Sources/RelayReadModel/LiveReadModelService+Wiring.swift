@@ -13,11 +13,15 @@ extension LiveReadModelService {
       (try? RelayConfigStore().load()) ?? RelayConfig()
     },
     additionalConfig: AdditionalSourcesConfig = AdditionalSourcesConfig(),
-    photosMetadataProvider: (any PhotosMetadataProviding)? = nil
+    photosMetadataProvider: (any PhotosMetadataProviding)? = nil,
+    allowAppBookmarks: Bool = true
   ) -> LiveReadModelService {
     let config = relayConfigProvider()
     let messagesDBPath = config.messagesDBPath ?? MessageStore.defaultPath
+    var scopedReaders = LiveScopedReaders.make()
+    if !allowAppBookmarks { scopedReaders[.folders] = nil }
     let tcc = LiveTCCAuthorizationChecker(
+      scopedReaders: scopedReaders,
       messagesDBPath: messagesDBPath,
       notesDBPath: additionalConfig.notesDatabasePath,
       voiceMemosPath: additionalConfig.voiceMemosSourcePath
@@ -60,7 +64,8 @@ extension LiveReadModelService {
         recordingsDirectory: URL(fileURLWithPath: additionalConfig.voiceMemosSourcePath)
       ),
       contacts: ContactsSourceAdapter(provider: contactsProvider),
-      immich: LiveImmichSourceAdapter()
+      immich: LiveImmichSourceAdapter(),
+      scopedReaders: scopedReaders
     )
   }
 }

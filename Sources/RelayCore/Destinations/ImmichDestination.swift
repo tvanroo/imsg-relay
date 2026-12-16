@@ -201,6 +201,9 @@ public actor ImmichDestination: ArchiveDestination {
   private let credentialProvider: any ImmichCredentialProviding
   private let transport: any HTTPTransport
   private let indexFileURL: URL
+  private let preferredLibrary: PreferredLibrary
+  private let syncFavorites: Bool
+  private let syncDatesAndLocations: Bool
 
   private var activeEndpoint: NetworkShareEndpoint?
   private var lastFailedEndpointID: String?
@@ -217,7 +220,10 @@ public actor ImmichDestination: ArchiveDestination {
     keychainAccount: String = "",
     credentialProvider: any ImmichCredentialProviding = KeychainImmichCredentialProvider(),
     transport: any HTTPTransport = URLSessionHTTPTransport(),
-    indexFileURL: URL? = nil
+    indexFileURL: URL? = nil,
+    preferredLibrary: PreferredLibrary = .immich,
+    syncFavorites: Bool = false,
+    syncDatesAndLocations: Bool = false
   ) {
     self.id = id
     self.name = name
@@ -226,6 +232,9 @@ public actor ImmichDestination: ArchiveDestination {
     self.keychainAccount = keychainAccount.isEmpty ? id : keychainAccount
     self.credentialProvider = credentialProvider
     self.transport = transport
+    self.preferredLibrary = preferredLibrary
+    self.syncFavorites = syncFavorites
+    self.syncDatesAndLocations = syncDatesAndLocations
     self.indexFileURL = indexFileURL ?? Self.defaultIndexFileURL(destinationID: id)
     self.indexedByRelDir = Self.loadIndex(from: self.indexFileURL)
   }
@@ -419,8 +428,40 @@ public actor ImmichDestination: ArchiveDestination {
     }
 
     // Sync metadata updates (caption, backdated date, GPS, favorite) in-place on primary asset
+    var accepted = manifest
     if let manifest {
-      try await updateAssetMetadata(assetID: primaryAssetID, manifest: manifest)
+      var edits: LibraryEdits?
+      if syncFavorites || syncDatesAndLocations,
+        let previous = indexedByRelDir[relativeAssetDir],
+        previous.immichAssetID == primaryAssetID
+      {
+        let response = try await sendAPIRequest(method: "GET", apiPath: "/assets/\(primaryAssetID)")
+        guard (200..<300).contains(response.statusCode),
+          let remote = try? JSONDecoder().decode(ImmichRemoteAsset.self, from: response.body),
+          remote.id == primaryAssetID, remote.isTrashed != true
+        else {
+          throw DestinationError.invalidConfiguration(
+            "Check the existing Immich asset before syncing edits.")
+        }
+        edits = LibraryEdits(
+          baseline: previous.manifest, localFavorite: manifest.isFavorite,
+          localDate: manifest.effectiveCreationDate, latitude: manifest.latitude,
+          longitude: manifest.longitude, remote: remote, preferred: preferredLibrary)
+        // Keep the original baseline until a manual import accepts a winning remote edit.
+        if let baseline = previous.manifest {
+          if syncFavorites && edits?.favorite == .immich {
+            accepted?.isFavorite = baseline.isFavorite
+          }
+          if syncDatesAndLocations && edits?.date == .immich {
+            accepted?.effectiveCreationDate = baseline.effectiveCreationDate
+          }
+          if syncDatesAndLocations && edits?.location == .immich {
+            accepted?.latitude = baseline.latitude
+            accepted?.longitude = baseline.longitude
+          }
+        }
+      }
+      try await updateAssetMetadata(assetID: primaryAssetID, manifest: manifest, edits: edits)
 
       if features.syncStacks && stackCandidates.count > 1 {
         let uniqueStack = Array(NSOrderedSet(array: stackCandidates).compactMap { $0 as? String })
@@ -460,7 +501,7 @@ public actor ImmichDestination: ArchiveDestination {
       revisionName: staged.revisionName,
       revisionNumber: staged.revisionNumber,
       revisionFingerprint: staged.fingerprint,
-      manifest: manifest,
+      manifest: accepted,
       updatedAt: Date()
     )
     indexedByRelDir[relativeAssetDir] = entry
@@ -701,11 +742,16 @@ public actor ImmichDestination: ArchiveDestination {
     return uploaded.id
   }
 
-  private func updateAssetMetadata(assetID: String, manifest: ArchiveManifest) async throws {
-    var payload: [String: Any] = [
-      "isFavorite": manifest.isFavorite,
-      "dateTimeOriginal": Self.isoString(manifest.effectiveCreationDate),
-    ]
+  private func updateAssetMetadata(assetID: String, manifest: ArchiveManifest, edits: LibraryEdits?)
+    async throws
+  {
+    var payload: [String: Any] = [:]
+    if !syncFavorites || edits?.favorite != .immich {
+      payload["isFavorite"] = manifest.isFavorite
+    }
+    if !syncDatesAndLocations || edits?.date != .immich {
+      payload["dateTimeOriginal"] = Self.isoString(manifest.effectiveCreationDate)
+    }
     let combinedDesc = [manifest.title, manifest.caption]
       .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
       .filter { !$0.isEmpty }
@@ -713,10 +759,13 @@ public actor ImmichDestination: ArchiveDestination {
     if !combinedDesc.isEmpty {
       payload["description"] = combinedDesc
     }
-    if let lat = manifest.latitude, let lon = manifest.longitude {
+    if !syncDatesAndLocations || edits?.location != .immich,
+      let lat = manifest.latitude, let lon = manifest.longitude
+    {
       payload["latitude"] = lat
       payload["longitude"] = lon
     }
+    guard !payload.isEmpty else { return }
     let data = try JSONSerialization.data(withJSONObject: payload)
     let resp = try await sendAPIRequest(
       method: "PUT",

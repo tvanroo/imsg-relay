@@ -14,6 +14,11 @@ public struct MCPPolicySnapshot: Codable, Equatable, Sendable {
   public var photoPreviewAllowed: Bool
   public var sourceVersions: [String: Int]
   public var gmailFallbackActive: Bool
+  public var localContentSources: Set<MCPSource>
+  public var remoteContentSources: Set<MCPSource>
+  public var folderBookmarks: [String: Data] = [:]
+  public var localAssistants: [String: MCPAssistantIdentity] = [:]
+  var grants: [MCPAssistantIdentity: MCPAssistantGrant] = [:]
 
   public static let empty = MCPPolicySnapshot()
 
@@ -23,7 +28,9 @@ public struct MCPPolicySnapshot: Codable, Equatable, Sendable {
     remote: Set<MCPSource> = [],
     photoPreviewAllowed: Bool = false,
     sourceVersions: [String: Int] = [:],
-    gmailFallbackActive: Bool = false
+    gmailFallbackActive: Bool = false,
+    localContentSources: Set<MCPSource> = [],
+    remoteContentSources: Set<MCPSource> = []
   ) {
     self.policyVersion = max(1, policyVersion)
     self.local = local
@@ -31,6 +38,9 @@ public struct MCPPolicySnapshot: Codable, Equatable, Sendable {
     self.photoPreviewAllowed = photoPreviewAllowed
     self.sourceVersions = sourceVersions
     self.gmailFallbackActive = gmailFallbackActive
+    self.localContentSources = localContentSources.intersection(local).filter(\.isExpanded)
+    self.remoteContentSources = remoteContentSources.intersection(self.localContentSources)
+      .intersection(self.remote)
   }
 
   private enum CodingKeys: String, CodingKey {
@@ -40,35 +50,66 @@ public struct MCPPolicySnapshot: Codable, Equatable, Sendable {
     case photoPreviewAllowed
     case sourceVersions
     case gmailFallbackActive
+    case scopedAccess
   }
 
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     let version = try container.decode(Int.self, forKey: .policyVersion)
-    guard version >= 1 else {
+    guard version >= 1, version < Int(UInt32.max) else {
       throw DecodingError.dataCorruptedError(
         forKey: .policyVersion,
         in: container,
         debugDescription: "policyVersion must be >= 1"
       )
     }
-    let decodedLocal = try container.decode(Set<MCPSource>.self, forKey: .local)
-    let decodedRemote = try container.decode(Set<MCPSource>.self, forKey: .remote)
+    let decodedLocal = try container.decode([MCPSource].self, forKey: .local)
+    let decodedRemote = try container.decode([MCPSource].self, forKey: .remote)
     let previewAllowed = try container.decode(Bool.self, forKey: .photoPreviewAllowed)
     let versions = try container.decode([String: Int].self, forKey: .sourceVersions)
     let gmailFallback =
       try container.decodeIfPresent(Bool.self, forKey: .gmailFallbackActive) ?? false
 
     self.policyVersion = version
-    self.local = decodedLocal
-    self.remote = decodedRemote.intersection(decodedLocal)
+    guard Set(decodedLocal).count == decodedLocal.count,
+      Set(decodedRemote).count == decodedRemote.count,
+      !decodedLocal.contains(where: \.isExpanded), Set(decodedRemote).isSubset(of: decodedLocal),
+      versions.allSatisfy({
+        MCPSource(rawValue: $0.key)?.isExpanded == false && $0.value >= 0
+          && $0.value < Int(UInt32.max)
+      })
+    else { throw MCPErrorPayload.sourceDenied() }
+    self.local = Set(decodedLocal)
+    self.remote = Set(decodedRemote)
     self.photoPreviewAllowed = previewAllowed
     self.sourceVersions = versions
     self.gmailFallbackActive = gmailFallback
+    self.localContentSources = []
+    self.remoteContentSources = []
+    if container.contains(.scopedAccess) {
+      try apply(container.decode(MCPScopedPolicy.self, forKey: .scopedAccess))
+    }
+  }
+
+  // Older builds read only the original six. If they rewrite the policy, the private
+  // extension disappears atomically. A later upgrade cannot resurrect those grants.
+  public func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(policyVersion, forKey: .policyVersion)
+    try c.encode(MCPCatalogRevision.legacy.sources.filter(local.contains), forKey: .local)
+    try c.encode(MCPCatalogRevision.legacy.sources.filter(remote.contains), forKey: .remote)
+    try c.encode(photoPreviewAllowed, forKey: .photoPreviewAllowed)
+    try c.encode(
+      sourceVersions.filter { MCPSource(rawValue: $0.key)?.isExpanded == false },
+      forKey: .sourceVersions)
+    try c.encode(gmailFallbackActive, forKey: .gmailFallbackActive)
+    let scoped = MCPScopedPolicy(self)
+    if !scoped.isEmpty { try c.encode(scoped, forKey: .scopedAccess) }
   }
 
   public func isAllowed(source: MCPSource, for caller: MCPCallerKind) -> Bool {
-    guard local.contains(source) else { return false }
+    guard local.contains(source), caller.allows(source: source) else { return false }
+    if source.isExpanded { return effectiveSelection(for: caller, source: source) != nil }
     if caller.isRemote {
       return remote.contains(source) && caller.allows(source: source)
     }
@@ -79,7 +120,9 @@ public struct MCPPolicySnapshot: Codable, Equatable, Sendable {
     for caller: MCPCallerKind,
     source: MCPSource = .photos
   ) -> Bool {
-    guard isAllowed(source: source, for: caller), photoPreviewAllowed else {
+    guard [.photos, .immich].contains(source), isAllowed(source: source, for: caller),
+      photoPreviewAllowed
+    else {
       return false
     }
     return caller.allowsPreview
@@ -173,27 +216,44 @@ public final class MCPPolicyStore: MCPPolicyProviding, @unchecked Sendable {
   }
 
   @discardableResult
-  public func update(_ mutate: (inout MCPPolicySnapshot) -> Void) throws -> MCPPolicySnapshot {
+  public func update(_ mutate: (inout MCPPolicySnapshot) throws -> Void) throws -> MCPPolicySnapshot
+  {
     try lock.withLock {
+      // A stale settings window must not restore grants revoked by a different writer
+      // (including a downgrade that rewrote the legacy projection).
+      let persisted = Self.loadFromDisk(fileURL: fileURL)
+      guard persisted.snapshot == current, persisted.wasCorrupt == corruptOnLastLoad else {
+        current = persisted.snapshot
+        corruptOnLastLoad = persisted.wasCorrupt
+        throw MCPErrorPayload.consentChanged()
+      }
       let previous = current
       var next = previous
-      mutate(&next)
+      try mutate(&next)
 
       // Enforce invariant: remote must remain a subset of local.
       next.remote = next.remote.intersection(next.local)
+
+      next.narrowGrants(previous: previous)
 
       let changedLocal = previous.local.symmetricDifference(next.local)
       let changedRemote = previous.remote.symmetricDifference(next.remote)
       let previewChanged = previous.photoPreviewAllowed != next.photoPreviewAllowed
 
+      try next.validate()
       var touchedSources = changedLocal.union(changedRemote)
+        .union(previous.localContentSources.symmetricDifference(next.localContentSources))
+        .union(previous.remoteContentSources.symmetricDifference(next.remoteContentSources))
       if previewChanged {
         touchedSources.insert(.photos)
         touchedSources.insert(.immich)
       }
 
       if !touchedSources.isEmpty {
-        next.policyVersion = max(1, previous.policyVersion + 1)
+        guard previous.policyVersion < Int(UInt32.max) - 1 else {
+          throw MCPErrorPayload.sourceDenied()
+        }
+        next.policyVersion = previous.policyVersion + 1
         for src in touchedSources {
           next.sourceVersions[src.rawValue, default: 0] += 1
         }
@@ -205,6 +265,7 @@ public final class MCPPolicyStore: MCPPolicyProviding, @unchecked Sendable {
         return current
       }
 
+      try next.validate()
       try Self.writeAtomically(next, to: fileURL)
       current = next
       corruptOnLastLoad = false
@@ -212,17 +273,30 @@ public final class MCPPolicyStore: MCPPolicyProviding, @unchecked Sendable {
     }
   }
 
+  private static let maxPolicyBytes = 16 * 1024 * 1024
+
   private static func loadFromDisk(fileURL: URL) -> (snapshot: MCPPolicySnapshot, wasCorrupt: Bool)
   {
     guard FileManager.default.fileExists(atPath: fileURL.path) else {
       return (.empty, false)
     }
     do {
-      let data = try Data(contentsOf: fileURL)
-      guard !data.isEmpty else {
+      let descriptor = open(fileURL.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+      guard descriptor >= 0 else { return (.empty, true) }
+      let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+      defer { try? handle.close() }
+      var info = stat()
+      guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+        info.st_uid == geteuid(), info.st_nlink == 1, info.st_size > 0,
+        info.st_size <= maxPolicyBytes,
+        let data = try handle.read(upToCount: Int(info.st_size)), data.count == info.st_size
+      else {
         return (.empty, true)
       }
       let decoded = try JSONDecoder().decode(MCPPolicySnapshot.self, from: data)
+      if info.st_mode & 0o077 != 0 && !MCPScopedPolicy(decoded).isEmpty {
+        return (.empty, true)
+      }
       return (decoded, false)
     } catch {
       // Fail closed to empty policy on unreadable or corrupt sidecar JSON.
@@ -237,6 +311,7 @@ public final class MCPPolicyStore: MCPPolicyProviding, @unchecked Sendable {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     let data = try encoder.encode(snapshot)
+    guard data.count <= maxPolicyBytes else { throw MCPErrorPayload.resultTooLarge() }
 
     let tempURL = dir.appendingPathComponent(
       ".\(fileURL.lastPathComponent).tmp.\(UUID().uuidString)")

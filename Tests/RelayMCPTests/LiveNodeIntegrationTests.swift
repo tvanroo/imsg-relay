@@ -72,7 +72,7 @@ struct LiveNodeIntegrationTests {
     let tmpDir = try MCPTestFixtures.makeTempDir()
     defer { try? FileManager.default.removeItem(at: tmpDir) }
 
-    // 1. Bind Mac via LiveCloudBridgeClient + sync remote subset (.notes + .messages + .photos)
+    // 1. Bind Mac via LiveCloudBridgeClient + sync the remote subset.
     let identityStore = DeviceIdentityStore(
       stateFileURL: tmpDir.appendingPathComponent("cloud-state.json"),
       backend: E2EKeychainBackend()
@@ -98,13 +98,31 @@ struct LiveNodeIntegrationTests {
     )
     #expect(activation.slot == 1)
 
-    // 2. Fixture environment (all 5 local sources; only messages/notes/photos approved remotely)
+    // 2. Add two synthetic mailboxes to the existing legacy fixtures.
     let env = try MCPTestFixtures.makeFixtureEnvironment(
       sources: Set(MCPSource.allCases),
       previewAllowed: true
     )
     defer { try? FileManager.default.removeItem(at: env.dir) }
-    let policySnap = try env.policyStore.setRemoteSources([.notes, .messages, .photos])
+    let fixtureDir = env.dir.appendingPathComponent("fixtures")
+    let mail = ["approved", "excluded"].map { mailbox in
+      FixtureScopedRecord(
+        source: .mail, key: "synthetic-key-\(mailbox)", resourceID: mailbox,
+        title: "Subject-\(mailbox)",
+        payload: .mail(
+          from: "Fixture", mailbox: "Inbox", bodyText: "Body-\(mailbox)", bodyAvailable: true))
+    }
+    try JSONEncoder().encode(mail).write(to: fixtureDir.appendingPathComponent("scoped.json"))
+    let service = LiveReadModelService(
+      policyStore: env.policyStore, tccChecker: env.tcc,
+      tokenCodec: MCPTokenCodec(key: SymmetricKey(size: .bits256)),
+      fixtureBackend: try FixtureDirectoryLoader.load(from: fixtureDir))
+    let server = MCPServer(service: service, policyStore: env.policyStore)
+    let policySnap = try env.policyStore.update {
+      $0.remote = [.notes, .messages, .photos, .mail]
+      $0.localContentSources = [.mail]
+      $0.remoteContentSources = [.mail]
+    }
     let syncedVersion = try await bridgeClient.syncRemotePolicy(
       deviceId: deviceId, policy: policySnap
     )
@@ -126,7 +144,7 @@ struct LiveNodeIntegrationTests {
       configuration: tunnelCfg,
       negotiator: bridgeClient,
       identityStore: identityStore,
-      mcpServer: env.server,
+      mcpServer: server,
       keepAwakeController: keepAwake
     )
     await tunnel.start()
@@ -200,19 +218,30 @@ struct LiveNodeIntegrationTests {
     )
     let csrf2 = try #require(verifyJSON["csrf"] as? String)
 
+    let approval: [(String, String)] = [
+      ("decision", "approve"),
+      ("csrf", csrf2),
+      ("deviceId", deviceId),
+      ("sources", "notes"),
+      ("sources", "messages"),
+      ("sources", "photos"),
+      ("sources", "mail"),
+      ("contentSources", "mail"),
+      ("preview", "true"),
+    ]
+    let approvalHeaders = ["Cookie": "__Host-consent=\(cookie2)", "Origin": baseURLStr]
+    // An overbroad selection must not issue a code or consume the consent ticket.
+    let rejected = try await http.postForm(
+      url: baseURL.appendingPathComponent("authorize"),
+      headers: approvalHeaders,
+      body: formBody(approval + [("sources", "contacts")])
+    )
+    #expect(rejected.status == 403)
+    #expect(rejected.header("Location") == nil)
     let decideRes = try await http.postForm(
       url: baseURL.appendingPathComponent("authorize"),
-      headers: ["Cookie": "__Host-consent=\(cookie2)", "Origin": baseURLStr],
-      body: formBody([
-        ("decision", "approve"),
-        ("csrf", csrf2),
-        ("deviceId", deviceId),
-        ("sources", "notes"),
-        ("sources", "messages"),
-        ("sources", "photos"),
-        ("sources", "contacts"),
-        ("preview", "true"),
-      ])
+      headers: approvalHeaders,
+      body: formBody(approval)
     )
     #expect(decideRes.status == 303)
     let location = try #require(decideRes.header("Location"))
@@ -288,7 +317,12 @@ struct LiveNodeIntegrationTests {
     #expect(contactsRes.status == 200)
     #expect(String(decoding: contactsRes.data, as: UTF8.self).contains("SOURCE_DENIED"))
 
-    // 6. Revoke grant -> subsequent /mcp call returns 401
+    // 6. Device approval and local mailbox selection are independently required.
+    try await verifyMailGrant(
+      bridgeClient: bridgeClient, policyStore: env.policyStore, deviceId: deviceId,
+      clientId: clientId, http: http, mcpURL: URL(string: mcpResource)!, bearer: accessToken)
+
+    // 7. Revoke grant -> subsequent /mcp call returns 401
     let revokeRes = try await http.postForm(
       url: baseURL.appendingPathComponent("revoke"),
       headers: [:],
@@ -303,6 +337,68 @@ struct LiveNodeIntegrationTests {
     #expect(afterRevoke.status == 401)
 
     await tunnel.stop()
+  }
+
+  private func verifyMailGrant(
+    bridgeClient: LiveCloudBridgeClient, policyStore: MCPPolicyStore, deviceId: String,
+    clientId: String, http: NoRedirectHTTPSession, mcpURL: URL, bearer: String
+  ) async throws {
+    let grants = try await bridgeClient.listGrants(deviceId: deviceId)
+    let pending = try #require(grants.first { $0.clientId == clientId })
+    #expect(pending.pendingApproval && !pending.sources.contains(.mail))
+    #expect(pending.requestedContentSources == [.mail])
+
+    func callMail(_ tool: String, id: String? = nil, expectedStatus: Int = 200) async throws
+      -> MCPJSONValue
+    {
+      var arguments: [String: Any] = ["source": "mail"]
+      if let id { arguments["id"] = id }
+      let response = try await callRemoteMCP(
+        http: http, mcpURL: mcpURL, bearer: bearer, method: "tools/call",
+        toolName: tool, arguments: arguments)
+      #expect(response.status == expectedStatus)
+      let text = String(decoding: response.data, as: UTF8.self)
+      #expect(!text.contains("excluded"))
+      #expect(!text.contains("synthetic-key"))
+      return try MCPJSONValue.parse(text)
+    }
+
+    // The pending grant still advertises catalog 1. Mail is an invalid argument there.
+    let pendingList = try await callMail("items_list", expectedStatus: 400)
+    #expect(pendingList["error"]?["code"] == .int(-32602))
+    #expect(pendingList["result"] == nil)
+    let full = try await bridgeClient.updateGrant(
+      deviceId: deviceId, grantId: pending.grantId, grantRevision: pending.grantRevision,
+      catalogRevision: 2, sources: pending.requestedSources, contentSources: [.mail])
+    let unbound = try await callMail("items_list")
+    #expect(unbound["result"]?["isError"] == .bool(true))
+    #expect(unbound["result"]?["structuredContent"] == nil)
+    let assistant = MCPAssistantIdentity.remote(deviceID: deviceId, grantID: full.grantId)
+    try policyStore.setSelections(
+      [.mail: MCPResourceSelection(resourceIDs: ["approved"], canReadContent: true)],
+      for: assistant, grantRevision: full.grantRevision)
+
+    let listing = try await callMail("items_list")
+    let items = try #require(listing["result"]?["structuredContent"]?["items"]?.arrayValue)
+    #expect(items.count == 1)
+    #expect(items.first?["title"] == .string("Subject-approved"))
+    let id = try #require(items.first?["id"]?.stringValue)
+    let detail = try await callMail("item_read", id: id)
+    let body = detail["result"]?["structuredContent"]?["item"]?["bodyText"]
+    #expect(body == .string("Body-approved"))
+
+    let reduced = try await bridgeClient.updateGrant(
+      deviceId: deviceId, grantId: full.grantId, grantRevision: full.grantRevision,
+      catalogRevision: 2, sources: full.sources, contentSources: [])
+    try policyStore.setSelections(
+      [.mail: MCPResourceSelection(resourceIDs: ["approved"], canReadContent: false)],
+      for: assistant, grantRevision: reduced.grantRevision)
+    let denied = try await callMail("item_read", id: id)
+    #expect(denied["result"]?["isError"] == .bool(true))
+    #expect(try !denied.serializedString().contains("Body-approved"))
+    let metadata = try await callMail("items_list")
+    #expect(try metadata.serializedString().contains("Subject-approved"))
+    #expect(try !metadata.serializedString().contains("Body-approved"))
   }
 }
 

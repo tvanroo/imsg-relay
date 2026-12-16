@@ -148,6 +148,9 @@ public final class PhotosInventoryStore: @unchecked Sendable {
           sha256 TEXT NOT NULL
         );
 
+        CREATE INDEX IF NOT EXISTS idx_original_digest ON components(sha256)
+          WHERE role IN ('original_photo', 'original_video');
+
         CREATE TABLE IF NOT EXISTS destination_deliveries (
           delivery_id TEXT PRIMARY KEY,
           asset_id TEXT NOT NULL,
@@ -391,6 +394,19 @@ public final class PhotosInventoryStore: @unchecked Sendable {
         verifiedAt?.timeIntervalSince1970,
         errorMessage
       )
+    }
+  }
+
+  /// A second server may hold the same original under a different remote ID.
+  /// Consult the Mac Relay inventory, including retained revisions, before
+  /// importing another copy into Photos. Never infer a metadata sync pairing.
+  func hasVerifiedOriginal(sha256: String) throws -> Bool {
+    try queue.sync {
+      try db.scalar(
+        """
+        SELECT 1 FROM components
+        WHERE sha256 = ? AND role IN ('original_photo', 'original_video') LIMIT 1
+        """, sha256) != nil
     }
   }
 

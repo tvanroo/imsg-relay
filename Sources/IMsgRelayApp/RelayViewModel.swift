@@ -128,6 +128,11 @@ final class RelayViewModel: ObservableObject {
   private var messagesPipeline: MessagesGmailPipeline?
   private var photosPipeline: PhotosRelayPipeline?
   private var photosObserverToken = UUID()
+  private var pipelineRefreshToken = UUID()
+  private var livePhotoTransfers = 0
+  private var inventoryUpgrade: Task<Void, Error>?
+  private var pendingInventoryBinding: MultiRelayConfig?
+  private var photoCatchUpPending = false
   private var photosObserver: PhotosLiveObserver?
   private var backfillTask: Task<Void, Never>?
   private var photosTask: Task<Void, Never>?
@@ -143,11 +148,15 @@ final class RelayViewModel: ObservableObject {
     }
     do {
       self.multiConfig = try multiConfigStore.load()
+      guard !multiConfig.hasAmbiguousStorageIDs else {
+        throw DestinationError.invalidConfiguration("Check duplicate storage identifiers.")
+      }
       multiConfig.pinAssistantLibrary()
-      // Pin the implicit destination used by legacy Photos configurations
-      // once, before a storage edit can change the order of destinations.
-      if multiConfig.photos.enabled && multiConfig.photos.primaryDestinationID == nil {
-        multiConfig.photos.primaryDestinationID = multiConfig.destinations.first { $0.enabled }?.id
+      pendingInventoryBinding = multiConfig
+      do {
+        try prepareInventoryUpgrade()
+      } catch {
+        lastError = "Check access to the Mac backup inventory before editing storage."
       }
     } catch {
       self.multiConfig = MultiRelayConfig(messagesGmailEnabled: false)
@@ -169,7 +178,7 @@ final class RelayViewModel: ObservableObject {
 
     setupLifecycleObservers()
     Task {
-      await bootstrapPermissions(interactive: false)
+      await recheckPermissions()
       await loadRecentChats()
       await setupSupervisedPipelines()
       await loadAdditionalAccounts()
@@ -179,6 +188,19 @@ final class RelayViewModel: ObservableObject {
       }
       await refreshPipelineSnapshots()
       startPersistentHealthMonitor()
+      VoicemailTranscriptionController.shared.start()
+      VoicemailGmailController.shared.start(vm: self)
+    }
+  }
+
+  // Capture the original primary IDs before saving any routing edits. If the
+  // inventory is locked, allow unrelated accounts to run and retry on save.
+  private func prepareInventoryUpgrade() throws {
+    guard let initial = pendingInventoryBinding else { return }
+    try SourcesInventoryStore.prepareLegacyMigration(config: initial)
+    pendingInventoryBinding = nil
+    inventoryUpgrade = Task.detached(priority: .utility) {
+      try SourcesInventoryStore.migrateLegacyIfNeeded(config: initial)
     }
   }
 
@@ -332,13 +354,38 @@ final class RelayViewModel: ObservableObject {
             !self.isRunningPhotosTask, !self.photosBackupPaused, self.multiConfig.photos.enabled,
             self.multiConfig.photos.liveWatchEnabled
           else { return }
-          _ = try? await pipeline.processLiveChanges(localIdentifiers: changedIDs)
+          self.livePhotoTransfers += 1
+          defer { self.livePhotoTransfers -= 1 }
+          do {
+            let report = try await pipeline.processLiveChanges(localIdentifiers: changedIDs)
+            if report.secondaryDeliveriesFailed > 0 || report.conflictAssets > 0 {
+              self.photosBackupFailure =
+                "Check the affected copies and retry the backup to catch up."
+            } else if report.pendingAssets > 0,
+              let failure = await pipeline.healthSnapshot().errorMessage
+            {
+              self.photosBackupFailure = failure
+            }
+          } catch {
+            self.photosBackupFailure = error.localizedDescription
+          }
           await self.refreshPhotosMetricsOnly()
         }
       }
       obs.startObserving()
       photosObserver = obs
     #endif
+  }
+
+  private var primaryContactDirectory: any ContactDirectoryProviding {
+    if multiConfig.routePolicy.permits(from: .contacts, to: .google("primary")) {
+      return contactsDirectory
+    }
+    return InMemoryContactsDirectory(cards: [])
+  }
+
+  private var primaryDeliveryConfig: RelayConfig {
+    config.limitedByRoutes(multiConfig, accountID: "primary")
   }
 
   func saveConfig() {
@@ -349,7 +396,7 @@ final class RelayViewModel: ObservableObject {
         let updated = config
         Task {
           guard self.config == updated else { return }
-          await relayService.updateConfig(updated)
+          await relayService.updateConfig(self.primaryDeliveryConfig)
         }
       }
       appendEvent(.info, "Messages relay settings saved")
@@ -401,23 +448,40 @@ final class RelayViewModel: ObservableObject {
   }
 
   func saveArchiveRoutes(_ draft: MultiRelayConfig) -> Bool {
-    guard multiConfigReadable, !isRunningPhotosTask, !isRunningAdditionalSources,
-      draft.destinations == multiConfig.destinations
+    var updated = multiConfig
+    guard multiConfigReadable, !isRunningPhotosTask, livePhotoTransfers == 0,
+      !isRunningAdditionalSources,
+      !changingGoogleSwitch, !googleBusy, !isAuthenticating, !isSyncingContacts,
+      !isRunningSmokeTest,
+      updated.mergeArchiveRoutes(from: draft)
     else {
-      lastError = "Storage changed or is busy. Reopen archive flows and try again."
+      lastError = "A connection changed or is busy. Reopen archive flows and try again."
       return false
     }
-    var updated = multiConfig
-    for source in ArchiveSource.allCases {
-      updated.selectPrimary(draft.primaryID(for: source), for: source)
-      updated.setArchiveEnabled(draft.isEnabled(source), for: source)
-      if updated.isEnabled(source) && updated.activePrimary(for: source) == nil { return false }
-    }
-    updated.photos.secondaryDestinationIDs = draft.photos.secondaryDestinationIDs
     do {
+      let previous = multiConfig
+      try prepareInventoryUpgrade()
       try multiConfigStore.save(updated)
       multiConfig = updated
-      refreshSavedPipelines()
+      refreshSavedPipelines(
+        catchUpPhotos: updated.needsPhotoCatchUp(
+          after: previous, manuallyPaused: photosBackupPaused))
+      if previous.routePolicy != updated.routePolicy {
+        changingGoogleSwitch = true
+        primaryGeneration = UUID()
+        Task {
+          defer { changingGoogleSwitch = false }
+          await stopAdditionalAccounts()
+          await stopRelay()
+          if multiConfig.messagesGmailEnabled {
+            await refreshAdditionalAccounts()
+            if isSignedIn {
+              await startRelayIfPossible()
+              await checkAndResumeBackfillIfNeeded()
+            }
+          }
+        }
+      }
       return true
     } catch {
       lastError = error.localizedDescription
@@ -425,30 +489,72 @@ final class RelayViewModel: ObservableObject {
     }
   }
 
-  func saveMultiConfig() {
-    guard multiConfigReadable else { return }
+  @discardableResult
+  func saveMultiConfig() -> Bool {
+    guard multiConfigReadable else { return false }
     do {
-      try multiConfigStore.save(multiConfig)
+      var previous = try multiConfigStore.load()
+      previous.pinAssistantLibrary()
+      let routingChanged =
+        previous.destinations != multiConfig.destinations
+        || previous.routePolicy != multiConfig.routePolicy
+        || ArchiveSource.allCases.contains {
+          previous.primaryID(for: $0) != multiConfig.primaryID(for: $0)
+            || previous.secondaryIDs(for: $0) != multiConfig.secondaryIDs(for: $0)
+            || previous.isEnabled($0) != multiConfig.isEnabled($0)
+        }
+      if routingChanged
+        && (isRunningPhotosTask || livePhotoTransfers > 0 || isRunningAdditionalSources)
+      {
+        multiConfig = previous
+        lastError = "Wait for the current transfer to finish before changing storage routes."
+        return false
+      }
+      do {
+        if routingChanged { try prepareInventoryUpgrade() }
+        try multiConfigStore.save(multiConfig)
+      } catch {
+        multiConfig = previous
+        throw error
+      }
       appendEvent(.info, "Mac Relay configuration saved")
-      refreshSavedPipelines()
+      refreshSavedPipelines(
+        catchUpPhotos: multiConfig.needsPhotoCatchUp(
+          after: previous, manuallyPaused: photosBackupPaused))
+      return true
     } catch {
       lastError = error.localizedDescription
+      return false
     }
   }
 
-  private func refreshSavedPipelines() {
+  private func refreshSavedPipelines(catchUpPhotos: Bool = false) {
     photosObserver?.stopObserving()
     photosObserver = nil
+    photosObserverToken = UUID()
+    let refresh = UUID()
+    pipelineRefreshToken = refresh
+    if catchUpPhotos {
+      photoCatchUpPending = true
+      UserDefaults.standard.set(true, forKey: "photosBackfillShouldResume")
+    }
     Task {
+      guard pipelineRefreshToken == refresh else { return }
       if isRunningPhotosTask, let activePipe = photosPipeline {
         await activePipe.updateConfig(multiConfig.photos)
         await activePipe.updateThrottleConfig(multiConfig.throttle)
       } else {
         _ = await rebuildPhotosPipelineIfConfigured()
       }
+      guard pipelineRefreshToken == refresh else { return }
       if let pipe = photosPipeline, multiConfig.photos.enabled, multiConfig.photos.liveWatchEnabled
       {
         startPhotosObserverIfAuthorized(pipeline: pipe)
+      }
+      if photoCatchUpPending, multiConfig.photos.liveWatchEnabled, !photosBackupPaused,
+        photosAuthorization.canReadAssets
+      {
+        runPhotosBackfill(start: .automatic)
       }
       await refreshPhotosMetricsOnly()
       await refreshPipelineSnapshots()
@@ -538,9 +644,15 @@ final class RelayViewModel: ObservableObject {
   }
 
   func startRelayIfPossible() async {
-    guard configReadable, !isRelayRunning, !startingPrimary, !googleStopping,
+    guard configReadable, multiConfigReadable, !isRelayRunning, !startingPrimary, !googleStopping,
       multiConfig.messagesGmailEnabled
     else { return }
+    let effective = primaryDeliveryConfig
+    guard effective.relayIMessages || effective.relaySMS || effective.enableContactEnrichmentSync
+    else {
+      statusMessage = "No permitted flows"
+      return
+    }
     guard !isPaused else {
       statusMessage = "Paused"
       return
@@ -553,7 +665,7 @@ final class RelayViewModel: ObservableObject {
       return
     }
     #if os(macOS)
-      let granted = await AppleContactsDirectory.requestAccessIfNeeded()
+      let granted = AppleContactsDirectory.isAuthorized
       contactsAuthorized = granted
       if granted {
         contactsDirectory.reload()
@@ -573,8 +685,8 @@ final class RelayViewModel: ObservableObject {
         relayStore: rStore,
         gmailClient: gmail,
         peopleClient: people,
-        contactsDirectory: contactsDirectory,
-        config: config,
+        contactsDirectory: primaryContactDirectory,
+        config: primaryDeliveryConfig,
         onEvent: { [weak self] event in
           Task { @MainActor in
             self?.appendEvent(event.level, event.summary)
@@ -679,18 +791,17 @@ final class RelayViewModel: ObservableObject {
         PipelineEvent(
           pipelineID: "photos_archive", level: .info,
           summary: "Apple Photos access granted — initializing Photos pipeline & observer"))
-      if let pipe = await rebuildPhotosPipelineIfConfigured() {
+      if !isRunningPhotosTask, !photosBackupPaused,
+        let pipe = await rebuildPhotosPipelineIfConfigured()
+      {
         await supervisor?.register(pipe)
         await supervisor?.startPipeline(id: pipe.id)
         if multiConfig.photos.enabled && multiConfig.photos.liveWatchEnabled {
           startPhotosObserverIfAuthorized(pipeline: pipe)
+          runPhotosBackfill(start: .automatic)
         }
       }
     }
-
-    // Check Local Network access (without forcing prompt if already determined)
-    let lnStatus = await LocalNetworkPermissionChecker.checkAndPrompt(timeoutSeconds: 1.2)
-    localNetworkStatus = lnStatus
 
     // Proactively verify/failover primary network share mount if configured
     if let primaryCfg = selectedPrimaryDestinationConfig(), !primaryCfg.shareEndpoints.isEmpty,
@@ -703,44 +814,11 @@ final class RelayViewModel: ObservableObject {
     await refreshPipelineSnapshots()
   }
 
-  func bootstrapPermissions(interactive: Bool) async {
+  // Rechecks must be passive. Only the selected permission button may request access.
+  func recheckPermissions() async {
     guard !isBootstrappingPermissions else { return }
     isBootstrappingPermissions = true
     defer { isBootstrappingPermissions = false }
-
-    await refreshStatus()
-
-    #if os(macOS)
-      let contactsNotDetermined = !contactsAuthorized
-      let photosNotDetermined = (photosAuthorization == .notDetermined)
-      if interactive || contactsNotDetermined || photosNotDetermined {
-        NSApp.activate(ignoringOtherApps: true)
-      }
-
-      if !contactsAuthorized {
-        let cGranted = await AppleContactsDirectory.requestAccessIfNeeded()
-        contactsAuthorized = cGranted
-        if cGranted {
-          contactsDirectory.reload()
-          indexedContactHandles = contactsDirectory.indexedHandleCount
-        }
-      }
-
-      if photosAuthorization == .notDetermined || interactive {
-        let enricher = LivePhotosSQLiteEnricher(
-          databasePath: multiConfig.photos.resolvedPhotosDatabasePath)
-        let lib = LivePhotosLibraryProvider(metadataEnricher: enricher)
-        let pState = await lib.requestAuthorizationIfNeeded()
-        photosAuthorization = pState
-      }
-
-      if localNetworkStatus != .granted || interactive {
-        localNetworkStatus = await LocalNetworkPermissionChecker.checkAndPrompt(
-          timeoutSeconds: interactive ? 4.0 : 1.5
-        )
-      }
-    #endif
-
     await runPersistentHealthTick()
   }
 
@@ -793,7 +871,9 @@ final class RelayViewModel: ObservableObject {
   }
 
   func runContactsSync(dryRun: Bool) {
-    guard multiConfig.messagesGmailEnabled, isSignedIn, config.enableContactEnrichmentSync else {
+    guard multiConfig.messagesGmailEnabled, isSignedIn,
+      primaryDeliveryConfig.enableContactEnrichmentSync
+    else {
       return
     }
     isSyncingContacts = true
@@ -802,7 +882,10 @@ final class RelayViewModel: ObservableObject {
       defer { isSyncingContacts = false }
       do {
         #if os(macOS)
-          _ = await AppleContactsDirectory.requestAccessIfNeeded()
+          guard AppleContactsDirectory.isAuthorized else {
+            lastError = "Allow Contacts access in Connections to sync contacts."
+            return
+          }
         #endif
         let service = try await ensureServiceForOneOff()
         let report = try await service.runContactSync(dryRun: dryRun)
@@ -817,7 +900,7 @@ final class RelayViewModel: ObservableObject {
 
   func runBackfill(sinceOverride: Date? = nil) {
     guard !isPaused, multiConfig.messagesGmailEnabled, isSignedIn, !isBackfilling,
-      config.relayIMessages || config.relaySMS
+      primaryDeliveryConfig.relayIMessages || primaryDeliveryConfig.relaySMS
     else { return }
     isBackfilling = true
     backfillProgress = nil
@@ -831,7 +914,7 @@ final class RelayViewModel: ObservableObject {
       }
       do {
         #if os(macOS)
-          let granted = await AppleContactsDirectory.requestAccessIfNeeded()
+          let granted = AppleContactsDirectory.isAuthorized
           self.contactsAuthorized = granted
           if granted {
             self.contactsDirectory.reload()
@@ -866,7 +949,21 @@ final class RelayViewModel: ObservableObject {
   // MARK: - Photos & Multi-Destination Actions
 
   func rebuildPhotosPipelineIfConfigured() async -> PhotosRelayPipeline? {
-    guard let primaryCfg = selectedPrimaryDestinationConfig() else {
+    var available: [(DestinationConfig, any ArchiveDestination)] = []
+    var unavailable: [String] = []
+    for config in multiConfig.activeDestinations(for: .photos) {
+      do {
+        available.append((config, try makeDestination(from: config)))
+      } catch {
+        unavailable.append(config.name)
+        destinationHealthResults[config.id] = "Check settings: " + error.localizedDescription
+      }
+    }
+    if !unavailable.isEmpty {
+      photosBackupFailure =
+        "Check storage settings for " + unavailable.joined(separator: ", ") + ". Retry to catch up."
+    }
+    guard let (primaryCfg, primary) = available.first else {
       if let id = photosPipeline?.id {
         photosPipeline = nil
         await supervisor?.unregister(id: id)
@@ -874,10 +971,7 @@ final class RelayViewModel: ObservableObject {
       return nil
     }
     do {
-      let primary = try makeDestination(from: primaryCfg)
-      let secondaries: [any ArchiveDestination] = multiConfig.photos.secondaryDestinationIDs
-        .compactMap { sid in multiConfig.destinations.first { $0.id == sid && $0.enabled } }
-        .compactMap { try? makeDestination(from: $0) }
+      let secondaries = available.dropFirst().map { $0.1 }
       let inv = try PhotosInventoryStore()
       let journal = try PublicationJournal()
       let staging = StagingManager(
@@ -962,6 +1056,7 @@ final class RelayViewModel: ObservableObject {
   }
 
   func pausePhotosPipeline() {
+    photoCatchUpPending = false
     isPhotosPaused = true
     UserDefaults.standard.set(true, forKey: "photosBackfillUserPaused")
     UserDefaults.standard.set(false, forKey: "photosBackfillShouldResume")
@@ -1060,10 +1155,12 @@ final class RelayViewModel: ObservableObject {
 
   func runPhotosBackfill(start: PhotosBackfillStart = .userInitiated) {
     guard !isRunningPhotosTask, multiConfig.photos.enabled,
-      multiConfig.activePrimary(for: .photos) != nil
+      start == .userInitiated || !photosBackupPaused,
+      multiConfig.activeDestinations(for: .photos).first != nil
     else { return }
     isRunningPhotosTask = true
     isRunningPhotosBackup = true
+    photoCatchUpPending = false
     photosRecoveryRequired = false
     photosBackupFailure = nil
     photosProgress = nil
@@ -1102,7 +1199,14 @@ final class RelayViewModel: ObservableObject {
           photosTaskMessage =
             "\(snap.state.displayLabel): created=\(report.revisionsCreated), remaining pending will auto-resume."
         } else {
-          if report.pendingAssets == 0 {
+          if report.secondaryDeliveriesFailed > 0 {
+            photosBackupFailure =
+              "An additional copy failed. Retry to catch up without repeating completed copies."
+          } else if report.conflictAssets > 0 {
+            photosBackupFailure = "Check the conflicting copies before retrying."
+          } else if report.pendingAssets > 0, let failure = snap.errorMessage {
+            photosBackupFailure = failure
+          } else if report.pendingAssets == 0, photosBackupFailure == nil {
             UserDefaults.standard.set(false, forKey: "photosBackfillShouldResume")
           }
           photosTaskMessage =
@@ -1265,10 +1369,16 @@ final class RelayViewModel: ObservableObject {
     saveMultiConfig()
   }
 
+  @discardableResult
   func upsertDestination(
     _ config: DestinationConfig,
     makePhotosPrimary: Bool? = nil
-  ) {
+  ) -> Bool {
+    guard multiConfigReadable, !config.id.isEmpty else {
+      lastError = "Check storage settings and try again."
+      return false
+    }
+    let previous = multiConfig
     if let idx = multiConfig.destinations.firstIndex(where: { $0.id == config.id }) {
       multiConfig.destinations[idx] = config
     } else {
@@ -1283,19 +1393,27 @@ final class RelayViewModel: ObservableObject {
       }
     }
 
-    saveMultiConfig()
+    guard saveMultiConfig() else {
+      multiConfig = previous
+      return false
+    }
     appendUnifiedEvent(
       PipelineEvent(
         pipelineID: "destinations",
         level: .info,
         summary: "Saved destination '\(config.name)' (\(config.kind.displayName))"
       ))
+    return true
   }
 
   func deleteDestination(id: String) {
+    let previous = multiConfig
     multiConfig.removeStorage(id)
+    guard saveMultiConfig() else {
+      multiConfig = previous
+      return
+    }
     destinationHealthResults.removeValue(forKey: id)
-    saveMultiConfig()
   }
 
   func hasDestinationSecret(account: String) -> Bool {
@@ -1365,8 +1483,12 @@ final class RelayViewModel: ObservableObject {
   }
 
   func setPrimaryPhotosDestination(_ destinationID: String) {
+    let previous = multiConfig
     multiConfig.selectPrimary(destinationID, for: .photos)
-    saveMultiConfig()
+    guard multiConfig.primaryID(for: .photos) == destinationID, saveMultiConfig() else {
+      multiConfig = previous
+      return
+    }
     appendUnifiedEvent(
       PipelineEvent(
         pipelineID: "photos_archive", level: .info,
@@ -1390,16 +1512,19 @@ final class RelayViewModel: ObservableObject {
     }
   }
 
-  func runImmichTwoWaySync() {
+  func runImmichTwoWaySync(from id: String? = nil) {
     guard !isRunningPhotosTask else { return }
-    guard let primaryCfg = selectedPrimaryDestinationConfig(),
+    guard let selected = id ?? multiConfig.primaryID(for: .photos),
+      let primaryCfg = multiConfig.activeImport(from: selected),
       primaryCfg.kind == .immich,
       let immichDest = try? makeDestination(from: primaryCfg) as? ImmichDestination
     else {
-      lastError = "Select an Immich destination as the Apple Photos primary destination first."
+      lastError = "Choose an enabled Immich import and allow it to write to Apple Photos."
       return
     }
-    let options = ImmichTwoWaySyncOptions(from: primaryCfg)
+    let options = ImmichTwoWaySyncOptions(
+      from: primaryCfg,
+      preferredLibrary: multiConfig.routePolicy.preferredLibrary(for: primaryCfg.id))
     guard options.anyEnabled else {
       lastError =
         "Enable at least one opt-in Two-Way Sync toggle under the Immich destination settings."
@@ -1407,7 +1532,6 @@ final class RelayViewModel: ObservableObject {
     }
 
     isRunningPhotosTask = true
-    isPhotosPaused = false
     photosPipelineState = .syncing
     photosErrorMessage = nil
     photosTaskMessage = "Running Immich <-> Apple Photos two-way sync…"
@@ -1444,7 +1568,8 @@ final class RelayViewModel: ObservableObject {
           )
           let rep = try await engine.runSync()
           lastTwoWaySyncReport = rep
-          photosPipelineState = multiConfig.photos.enabled ? .running : .idle
+          photosPipelineState =
+            photosBackupPaused ? .paused : (multiConfig.photos.enabled ? .running : .idle)
           photosTaskMessage =
             "2-way sync complete: imported=\(rep.importedAssets), favorites=\(rep.favoritesSyncedToApple), dates/GPS=\(rep.datesOrLocationsSyncedToApple), albums=\(rep.albumsSyncedToApple)"
           await refreshPhotosMetricsOnly()
@@ -1562,73 +1687,93 @@ final class RelayViewModel: ObservableObject {
 
     Task {
       defer { isRunningAdditionalSources = false }
+      let staging = StagingManager()
+      var parts: [String] = []
+      var failures = 0
+      let upgradeFailed: Bool
       do {
-        let inv = try SourcesInventoryStore()
-        let staging = StagingManager()
-        var parts: [String] = []
-
-        if multiConfig.additionalSources.voiceMemosEnabled,
-          let destCfg = multiConfig.activePrimary(for: .voiceMemos)
-        {
-          let dest = try makeDestination(from: destCfg)
-          let vm = VoiceMemosSource(
-            recordingsDirectory: URL(
-              fileURLWithPath: multiConfig.additionalSources.voiceMemosSourcePath, isDirectory: true
-            ),
-            inventoryStore: inv,
-            stagingManager: staging,
-            destination: dest
-          )
-          let r = try await vm.syncOnce()
-          parts.append("VoiceMemos: +\(r.revisionsCreated)/\(r.scanned)")
-        }
-
-        if multiConfig.additionalSources.notesEnabled,
-          let destCfg = multiConfig.activePrimary(for: .notes)
-        {
-          let dest = try makeDestination(from: destCfg)
-          let notes = AppleNotesSource(
-            noteStoreDatabasePath: multiConfig.additionalSources.notesDatabasePath,
-            inventoryStore: inv,
-            stagingManager: staging,
-            destination: dest
-          )
-          let r = try await notes.syncOnce()
-          parts.append("Notes: +\(r.revisionsCreated)/\(r.scanned)")
-        }
-
-        if multiConfig.additionalSources.contactsSnapshotEnabled,
-          let destCfg = multiConfig.activePrimary(for: .contacts)
-        {
-          let dest = try makeDestination(from: destCfg)
-          #if os(macOS)
-            let provider = LiveAppleContactsSnapshotProvider(defaultRegion: config.defaultRegion)
-          #else
-            let provider = InMemoryContactsSnapshotProvider(records: [])
-          #endif
-          let cs = ContactsSnapshotSource(
-            provider: provider,
-            inventoryStore: inv,
-            stagingManager: staging,
-            destination: dest
-          )
-          let r = try await cs.snapshotNow()
-          parts.append(
-            "Contacts: \(r.contactCount) (\(r.createdNewRevision ? "new rev" : "unchanged"))")
-        }
-
-        additionalSourcesResult =
-          parts.isEmpty
-          ? "No additional sources enabled/configured." : parts.joined(separator: " • ")
+        try prepareInventoryUpgrade()
+        try await inventoryUpgrade?.value
+        upgradeFailed = false
+        inventoryUpgrade = nil
       } catch {
-        lastError = error.localizedDescription
-        additionalSourcesResult = "Error: \(error.localizedDescription)"
+        upgradeFailed = true
       }
+      for source in [ArchiveSource.voiceMemos, .notes, .contacts] {
+        for destination in multiConfig.activeDestinations(for: source) {
+          let name = source.rawValue + " → " + destination.name
+          do {
+            if upgradeFailed {
+              let snapshot = pendingInventoryBinding ?? multiConfig
+              try await Task.detached(priority: .utility) {
+                try SourcesInventoryStore.migrateLegacyIfNeeded(
+                  config: snapshot, destinationID: destination.id)
+              }.value
+            }
+            let detail = try await backUp(source, to: destination, staging: staging)
+            parts.append(name + " · " + detail)
+          } catch {
+            failures += 1
+            parts.append(name + " · " + error.localizedDescription)
+          }
+        }
+      }
+      additionalSourcesResult =
+        parts.isEmpty ? "No active backup routes." : parts.joined(separator: "\n")
+      if failures > 0 {
+        lastError = "Some backups failed. Check the affected copies in Mac backups and retry."
+      }
+      await refreshPhotosMetricsOnly()
+    }
+  }
+
+  private func backUp(
+    _ source: ArchiveSource, to destCfg: DestinationConfig,
+    staging: StagingManager
+  ) async throws -> String {
+    let inv = try SourcesInventoryStore(destinationID: destCfg.id)
+    let dest = try makeDestination(from: destCfg)
+    switch source {
+    case .voiceMemos:
+      let vm = VoiceMemosSource(
+        recordingsDirectory: URL(
+          fileURLWithPath: multiConfig.additionalSources.voiceMemosSourcePath, isDirectory: true
+        ),
+        inventoryStore: inv,
+        stagingManager: staging,
+        destination: dest
+      )
+      let r = try await vm.syncOnce()
+      return "+\(r.revisionsCreated)/\(r.scanned)"
+    case .notes:
+      let notes = AppleNotesSource(
+        noteStoreDatabasePath: multiConfig.additionalSources.notesDatabasePath,
+        inventoryStore: inv,
+        stagingManager: staging,
+        destination: dest
+      )
+      let r = try await notes.syncOnce()
+      return "+\(r.revisionsCreated)/\(r.scanned)"
+    case .contacts:
+      #if os(macOS)
+        let provider = LiveAppleContactsSnapshotProvider(defaultRegion: config.defaultRegion)
+      #else
+        let provider = InMemoryContactsSnapshotProvider(records: [])
+      #endif
+      let cs = ContactsSnapshotSource(
+        provider: provider,
+        inventoryStore: inv,
+        stagingManager: staging,
+        destination: dest
+      )
+      let r = try await cs.snapshotNow()
+      return "\(r.contactCount) (\(r.createdNewRevision ? "new rev" : "unchanged"))"
+    case .photos: throw DestinationError.invalidConfiguration("Use the Photos backup controls.")
     }
   }
 
   private func selectedPrimaryDestinationConfig() -> DestinationConfig? {
-    multiConfig.activePrimary(for: .photos)
+    multiConfig.activeDestinations(for: .photos).first
   }
 
   private func makeDestination(
@@ -1664,7 +1809,12 @@ final class RelayViewModel: ObservableObject {
         ),
         keychainAccount: cfg.keychainAccount,
         credentialProvider: creds,
-        transport: URLSessionHTTPTransport(allowSelfSignedTLS: cfg.immichAllowSelfSignedTLS)
+        transport: URLSessionHTTPTransport(allowSelfSignedTLS: cfg.immichAllowSelfSignedTLS),
+        preferredLibrary: multiConfig.routePolicy.preferredLibrary(for: cfg.id),
+        syncFavorites: cfg.immichTwoWayFavorites
+          && multiConfig.routePolicy.permits(from: .storage(cfg.id), to: .photos),
+        syncDatesAndLocations: cfg.immichTwoWayDatesAndLocations
+          && multiConfig.routePolicy.permits(from: .storage(cfg.id), to: .photos)
       )
     case .smbNAS:
       let hasEndpoints = !cfg.shareEndpoints.isEmpty
@@ -1926,8 +2076,9 @@ final class RelayViewModel: ObservableObject {
   }
 
   func runLiveSmokeTest() {
-    guard multiConfig.messagesGmailEnabled, config.enableContactEnrichmentSync,
-      config.relayIMessages || config.relaySMS, isSignedIn, !isRunningSmokeTest
+    guard multiConfig.messagesGmailEnabled, primaryDeliveryConfig.enableContactEnrichmentSync,
+      primaryDeliveryConfig.relayIMessages || primaryDeliveryConfig.relaySMS, isSignedIn,
+      !isRunningSmokeTest
     else { return }
     isRunningSmokeTest = true
     smokeTestResult = nil
@@ -2021,15 +2172,17 @@ final class RelayViewModel: ObservableObject {
     if let inv = try? PhotosInventoryStore(), let counts = try? inv.countsSummary() {
       photosCounts = counts
     }
-    if let srcInv = try? SourcesInventoryStore() {
-      var map: [PipelineKind: Int] = [:]
-      for kind in [PipelineKind.voiceMemos, .appleNotes, .contactsSnapshot] {
-        let verified =
-          (try? srcInv.items(sourceKind: kind).filter { $0.status == .verified }.count) ?? 0
-        map[kind] = verified
-      }
-      additionalSourcesVerifiedCounts = map
+    let sources: [(PipelineKind, ArchiveSource)] = [
+      (.voiceMemos, .voiceMemos), (.appleNotes, .notes), (.contactsSnapshot, .contacts),
+    ]
+    var map: [PipelineKind: Int] = [:]
+    for (kind, source) in sources {
+      guard let id = multiConfig.primaryID(for: source),
+        let inventory = try? SourcesInventoryStore(destinationID: id)
+      else { continue }
+      map[kind] = try? inventory.items(sourceKind: kind).filter { $0.status == .verified }.count
     }
+    additionalSourcesVerifiedCounts = map
     if let primary = selectedPrimaryDestinationConfig() {
       let resolvedRoot: URL?
       if let fsDest = try? makeDestination(from: primary) as? AtomicFilesystemDestination {
@@ -2300,7 +2453,7 @@ final class RelayViewModel: ObservableObject {
 
   private func ensureServiceForOneOff() async throws -> RelayService {
     if let relayService {
-      await relayService.updateConfig(config)
+      await relayService.updateConfig(primaryDeliveryConfig)
       return relayService
     }
     let dbPath = config.messagesDBPath ?? MessageStore.defaultPath
@@ -2311,8 +2464,8 @@ final class RelayViewModel: ObservableObject {
       relayStore: rStore,
       gmailClient: LiveGmailClient(oauth: oauth),
       peopleClient: LivePeopleClient(oauth: oauth),
-      contactsDirectory: contactsDirectory,
-      config: config,
+      contactsDirectory: primaryContactDirectory,
+      config: primaryDeliveryConfig,
       onEvent: { [weak self] event in
         Task { @MainActor in
           self?.appendEvent(event.level, event.summary)

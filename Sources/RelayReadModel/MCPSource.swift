@@ -7,11 +7,51 @@ public enum MCPSource: String, Codable, CaseIterable, Hashable, Sendable {
   case voiceMemos = "voice_memos"
   case contacts
   case immich
+  case safari
+  case callHistory = "call_history"
+  case whatsapp
+  case mail
+  case podcasts
+  case books
+  case folders
+
+  public var isExpanded: Bool {
+    switch self {
+    case .messages, .photos, .notes, .voiceMemos, .contacts, .immich: return false
+    case .safari, .callHistory, .whatsapp, .mail, .podcasts, .books, .folders: return true
+    }
+  }
+}
+
+public enum MCPCatalogRevision: Int, Codable, Sendable {
+  case legacy = 1
+  case expanded = 2
+
+  public var sources: [MCPSource] {
+    MCPSource.allCases.filter { self == .expanded || !$0.isExpanded }
+  }
 }
 
 public enum MCPCallerKind: Hashable, Sendable {
   case local
-  case remote(grantID: String, approvedSources: Set<MCPSource>, previewAllowed: Bool)
+  case localAssistant(id: String, catalogRevision: MCPCatalogRevision)
+  case remote(
+    grantID: String, approvedSources: Set<MCPSource>, previewAllowed: Bool,
+    deviceID: String = "", contentSources: Set<MCPSource> = [],
+    catalogRevision: MCPCatalogRevision = .legacy, grantRevision: Int = 0
+  )
+
+  public var catalogRevision: MCPCatalogRevision {
+    switch self {
+    case .local: return .legacy
+    case .localAssistant(_, let revision), .remote(_, _, _, _, _, let revision, _): return revision
+    }
+  }
+
+  public var grantRevision: Int {
+    if case .remote(_, _, _, _, _, _, let revision) = self { return revision }
+    return 0
+  }
 
   public var isRemote: Bool {
     if case .remote = self { return true }
@@ -20,29 +60,52 @@ public enum MCPCallerKind: Hashable, Sendable {
 
   public var fingerprint: String {
     switch self {
-    case .local:
-      return "local"
-    case .remote(let grantID, _, _):
-      return "remote:\(grantID)"
+    case .local: return "local"
+    case .remote(let grant, _, _, _, _, .legacy, _): return "remote:\(grant)"
+    case .localAssistant:
+      return "\(identity?.digest ?? "invalid"):\(catalogRevision.rawValue)"
+    case .remote(_, let sources, _, _, let content, .expanded, _):
+      let allowed = sources.map(\.rawValue).sorted().joined(separator: ",")
+      let readable = content.map(\.rawValue).sorted().joined(separator: ",")
+      return "\(identity?.digest ?? "invalid"):2:\(grantRevision):\(allowed):\(readable)"
+    }
+  }
+
+  var identity: MCPAssistantIdentity? {
+    switch self {
+    case .local: return nil
+    case .localAssistant(let token, _):
+      guard UUID(uuidString: token) != nil else { return nil }
+      return .local(token: token)
+    case .remote(let grant, _, _, let device, _, _, _):
+      guard !device.isEmpty, !grant.isEmpty else { return nil }
+      return .remote(deviceID: device, grantID: grant)
     }
   }
 
   public func allows(source: MCPSource) -> Bool {
-    switch self {
-    case .local:
-      return true
-    case .remote(_, let approvedSources, _):
-      return approvedSources.contains(source)
+    if source.isExpanded && (catalogRevision != .expanded || identity == nil) { return false }
+    if case .remote(_, let approved, _, _, let content, _, let revision) = self {
+      if source.isExpanded {
+        guard revision > 0, content.isSubset(of: approved), content.allSatisfy(\.isExpanded)
+        else { return false }
+      }
+      return approved.contains(source)
     }
+    return true
+  }
+
+  public func allowsContent(source: MCPSource) -> Bool {
+    guard allows(source: source) else { return false }
+    if case .remote(_, _, _, _, let content, _, _) = self {
+      return !source.isExpanded || content.contains(source)
+    }
+    return true
   }
 
   public var allowsPreview: Bool {
-    switch self {
-    case .local:
-      return true
-    case .remote(_, _, let previewAllowed):
-      return previewAllowed
-    }
+    if case .remote(_, _, let preview, _, _, _, _) = self { return preview }
+    return true
   }
 }
 
@@ -215,9 +278,12 @@ public struct MCPApprovedSourceEntry: Codable, Equatable, Sendable {
   public let source: MCPSource
   public let canPreview: Bool
 
-  public init(source: MCPSource, canPreview: Bool) {
+  public let canReadContent: Bool?
+
+  public init(source: MCPSource, canPreview: Bool, canReadContent: Bool? = nil) {
     self.source = source
-    self.canPreview = canPreview
+    self.canPreview = !source.isExpanded && canPreview
+    self.canReadContent = source.isExpanded ? canReadContent ?? false : nil
   }
 }
 
@@ -292,4 +358,9 @@ public struct MCPItemsPage: Codable, Equatable, Sendable {
     try container.encode(items, forKey: .items)
     try container.encode(nextCursor, forKey: .nextCursor)
   }
+}
+
+extension MCPCallerKind: CustomStringConvertible, CustomDebugStringConvertible {
+  public var description: String { isRemote ? "remote" : "local" }
+  public var debugDescription: String { description }
 }

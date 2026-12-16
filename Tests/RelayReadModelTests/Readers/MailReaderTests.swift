@@ -1,0 +1,239 @@
+import Foundation
+import Testing
+
+@testable import RelayReadModel
+
+@Suite("Scoped Mail reader")
+struct MailReaderTests {
+  private struct Fixture {
+    let root: URL
+    let index: URL
+    let store: URL
+    let file: URL
+    let reader: MailReader
+    let inbox: String
+    let other: String
+
+    init() async throws {
+      let directory = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+      root = directory
+      index = directory.appendingPathComponent("MailData/Envelope Index")
+      let account = "AAAAAAAA-0000-4000-8000-000000000001"
+      let second = "BBBBBBBB-0000-4000-8000-000000000002"
+      store = directory.appendingPathComponent("\(account)/INBOX.mbox")
+      file = store.appendingPathComponent("\(second)/Data/2/1/Messages/12345.emlx")
+      for url in [index, file] {
+        try FileManager.default.createDirectory(
+          at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      }
+      try ReaderFixture.database(
+        index,
+        """
+        CREATE TABLE mailboxes (ROWID INTEGER PRIMARY KEY, url TEXT);
+        INSERT INTO mailboxes VALUES (1, 'imap://\(account)/INBOX'),(2, 'imap://\(second)/INBOX'),
+          (3,'imap://\(account)/%2E%2E/Secret'), (4,'imap://\(account)/Trash'), (5,'imap://\(account)/One%2FTwo');
+        CREATE TABLE subjects (ROWID INTEGER PRIMARY KEY, subject TEXT);
+        INSERT INTO subjects VALUES (1,'Rain check'), (2,'Hidden field'), (3, 'Your verification code is 333333');
+        CREATE TABLE addresses (ROWID INTEGER PRIMARY KEY, address TEXT);
+        INSERT INTO addresses VALUES (1,'pat@example.invalid');
+        CREATE TABLE message_global_data (ROWID INTEGER PRIMARY KEY, message_id_header TEXT);
+        INSERT INTO message_global_data VALUES (1,'<one@example.invalid>'), (2,'<two@example.invalid>');
+        CREATE TABLE messages (ROWID INTEGER PRIMARY KEY, mailbox INTEGER, date_received INTEGER,
+          subject INTEGER, sender INTEGER, global_message_id INTEGER, flags INTEGER, deleted INTEGER,
+          encrypted INTEGER, original_mailbox INTEGER);
+        CREATE INDEX byBox ON messages(mailbox, deleted, date_received DESC, ROWID DESC);
+        INSERT INTO messages VALUES
+          (12345,1,1700000000,1,1,1,0,0,0,0),(12344,1,1700000000,1,1,2,1,0,0,0),
+          (12346,2,1700000000,1,1,1,0,0,0,0),(12347,2,1700000001,2,1,1,0,0,0,0),
+          (12348,1,1700000000,2,1,1,0,1,0,0),(12349,1,1700000000,2,1,1,0,0,1,0),
+          (12350,1,1700000000,2,1,1,8,0,0,0),(12351,1,1700000000,2,1,1,0,0,0,2),
+          (12352,1,1700000000,3,1,1,0,0,0,0);
+        """)
+      reader = MailReader(root: directory)
+      let choices = try await reader.resources()
+      guard choices.count == 2 else { throw ReaderError.invalid }
+      inbox = choices[0].id
+      other = choices[1].id
+    }
+
+    var full: MCPScopedReadRequest { ReaderFixture.request(.mail, ids: [inbox], full: true) }
+
+    func write(_ part: String, id: String = "one") throws {
+      let source =
+        "From: Pat <pat@example.invalid>\r\nMessage-ID: <\(id)@example.invalid>\r\n" + part
+      try Data("\(source.utf8.count)\n\(source)<plist>unrelated</plist>".utf8).write(to: file)
+    }
+
+    func lookup(_ key: String) async throws -> String? {
+      let record = try await reader.read(rawRecordKey: key, request: full)
+      guard case .mail(_, _, let body, let available) = record?.payload else {
+        throw ReaderError.invalid
+      }
+      guard available == (body != nil) else { throw ReaderError.invalid }
+      return body
+    }
+  }
+
+  @Test func scopedSearchAndDetail() async throws {
+    let f = try await Fixture()
+    defer { try? FileManager.default.removeItem(at: f.root) }
+    let before = try Data(contentsOf: f.index)
+    try f.write("Content-Type: text/plain\r\n\r\nApproved details")
+    let page = try await f.reader.page(f.full)
+    #expect(page.records.count == 2)
+    #expect(page.records.first?.timestamp?.timeIntervalSince1970 == 1_700_000_000)
+    let key = try #require(page.records.first?.rawRecordKey)
+    #expect(try await f.lookup(key) == "Approved details")
+    let combined = ReaderFixture.request(.mail, ids: [f.inbox, f.other])
+    let ordered = try await f.reader.page(combined)
+    #expect(ordered.records.map(\.resourceID) == [f.other, f.other, f.inbox, f.inbox])
+    let other = ReaderFixture.request(.mail, ids: [f.other], full: true)
+    #expect(try await f.reader.read(rawRecordKey: key, request: other) == nil)
+    let search = ReaderFixture.request(.mail, ids: [f.inbox], query: "Rain check")
+    #expect(try await f.reader.read(rawRecordKey: key, request: search) == nil)
+    #expect(try await f.reader.page(search).records.count == 2)
+    for word in ["Approved", "Hidden", "333333"] {
+      let query = ReaderFixture.request(.mail, ids: [f.inbox], query: word)
+      #expect(try await f.reader.page(query).records.isEmpty)
+    }
+    #expect(try Data(contentsOf: f.index) == before)
+  }
+
+  @Test func seekAndInvalidate() async throws {
+    let f = try await Fixture()
+    defer { try? FileManager.default.removeItem(at: f.root) }
+    let first = try await f.reader.page(ReaderFixture.request(.mail, ids: [f.inbox], limit: 1))
+    let key = try #require(first.records.first?.rawRecordKey)
+    let cursor = try #require(first.nextCursor)
+    let continuation = ReaderFixture.request(
+      .mail, ids: [f.inbox], cursor: cursor, snapshot: first.snapshot)
+    let second = try await f.reader.page(continuation)
+    #expect(second.records.count == 1)
+    #expect(second.records.first?.rawRecordKey != key)
+    #expect(second.nextCursor == nil)
+    try ReaderFixture.database(f.index, "UPDATE messages SET mailbox=2 WHERE ROWID=12345")
+    #expect(try await f.reader.read(rawRecordKey: key, request: f.full) == nil)
+    await #expect(throws: MCPErrorPayload.cursorInvalid()) {
+      try await f.reader.page(continuation)
+    }
+    try ReaderFixture.database(f.index, "DROP INDEX byBox")
+    #expect(await f.reader.status() == .restricted)
+  }
+
+  @Test func partialMissingProtectedOrAmbiguous() async throws {
+    let f = try await Fixture()
+    defer { try? FileManager.default.removeItem(at: f.root) }
+    let page = try await f.reader.page(f.full)
+    let key = try #require(page.records.first?.rawRecordKey)
+    #expect(try await f.lookup(key) == nil)
+    let partial = f.file.deletingLastPathComponent().appendingPathComponent("12345.partial.emlx")
+    try f.write("Content-Type: text/plain\n\npartial")
+    try FileManager.default.moveItem(at: f.file, to: partial)
+    #expect(try await f.lookup(key) == nil)
+    try f.write("Content-Type: application/pkcs7-mime\n\nprotected")
+    #expect(try await f.reader.read(rawRecordKey: key, request: f.full) == nil)
+    try f.write("Content-Type: text/plain\n\nprivate", id: "two")
+    #expect(try await f.lookup(key) == nil)
+    try f.write("Content-Type: text/plain\n\ncode is 343434")
+    #expect(try await f.lookup(key) == nil)
+    try Data("100\ntruncated".utf8).write(to: f.file)
+    #expect(try await f.lookup(key) == nil)
+    try f.write("Content-Type: text/plain\n\nconflict")
+    let copy = f.store.appendingPathComponent("\(UUID().uuidString)/Data/2/1/Messages/12345.emlx")
+    try FileManager.default.createDirectory(
+      at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try FileManager.default.copyItem(at: f.file, to: copy)
+    #expect(try await f.lookup(key) == nil)
+  }
+
+  @Test func mimeAlternatives() async throws {
+    let f = try await Fixture()
+    defer { try? FileManager.default.removeItem(at: f.root) }
+    let page = try await f.reader.page(f.full)
+    let key = try #require(page.records.first?.rawRecordKey)
+    try f.write(
+      """
+      Content-Type: multipart/mixed; boundary="outer"
+
+      --outer
+      Content-Type: text/plain
+      Content-Disposition: attachment; filename="other.txt"
+
+      unapproved
+      --outer
+      Content-Type: multipart/alternative;
+        boundary=inner
+
+      --inner
+      Content-Type: text/html
+
+      <p>alternate</p>
+      --inner
+      Content-Type: text/plain
+      Content-Transfer-Encoding: quoted-printable
+
+      chosen=20words
+      --inner--
+      --outer--
+      """)
+    #expect(try await f.lookup(key) == "chosen words")
+    let html =
+      "<script>hidden</script><img src='https://example.invalid'><p>useful</p><style>.hidden</style>"
+    try f.write(
+      "Content-Type: text/html\nContent-Transfer-Encoding: base64\n\n"
+        + Data(html.utf8).base64EncodedString())
+    #expect(try await f.lookup(key) == "useful")
+    try f.write(
+      "Content-Type: multipart/mixed; boundary=split\n\n"
+        + String(repeating: "--split\nContent-Type: text/plain\n\ntext\n", count: 33) + "--split--")
+    #expect(try await f.lookup(key) == nil)
+  }
+
+  @Test func restrictedMailboxesAndUnknownFlagsFailClosed() async throws {
+    let f = try await Fixture()
+    defer { try? FileManager.default.removeItem(at: f.root) }
+    let first = try await f.reader.page(f.full)
+    let key = try #require(first.records.first?.rawRecordKey)
+    try ReaderFixture.database(
+      f.index,
+      """
+      ALTER TABLE mailboxes ADD COLUMN is_locked INTEGER DEFAULT 0;
+      UPDATE mailboxes SET is_locked = 1 WHERE ROWID = 1;
+      """)
+    #expect(await f.reader.status(for: f.full.selection) == .restricted)
+    let boxes = try await f.reader.resources()
+    #expect(boxes.map(\.id) == [f.other])
+    #expect(try await f.reader.read(rawRecordKey: key, request: f.full) == nil)
+    await #expect(throws: MCPErrorPayload.sourceDenied()) {
+      try await f.reader.page(f.full)
+    }
+    try ReaderFixture.database(f.index, "ALTER TABLE messages ADD COLUMN encryption_state INTEGER")
+    await #expect(throws: ReaderError.unsupported) {
+      try await f.reader.resources()
+    }
+    #expect(await f.reader.status() == .restricted)
+  }
+
+  @Test func boundedWindowContinuation() async throws {
+    let f = try await Fixture()
+    defer { try? FileManager.default.removeItem(at: f.root) }
+    try ReaderFixture.database(
+      f.index,
+      """
+      WITH RECURSIVE records(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM records WHERE n<250)
+      INSERT INTO messages SELECT n,1,1800000000,2,1,1,1,0,0,0 FROM records;
+      """)
+    let selected: Set<String> = [f.inbox, f.other]
+    let first = try await f.reader.page(
+      ReaderFixture.request(.mail, ids: selected, query: "Rain check"))
+    #expect(first.records.isEmpty)
+    let cursor = try #require(first.nextCursor)
+    let next = try await f.reader.page(
+      ReaderFixture.request(
+        .mail, ids: selected, query: "Rain check",
+        cursor: cursor, snapshot: first.snapshot))
+    #expect(next.records.count == 3)
+    #expect(next.nextCursor == nil)
+  }
+}

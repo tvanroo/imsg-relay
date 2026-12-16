@@ -64,15 +64,15 @@ For Gmail API delivery, follow [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md) to cre
 - **Google Workspace:** Choose **Internal** only for accounts in your organization.
 - **Personal `@gmail.com`:** Audience = **External**, Publishing Status = **Production** (avoids 7-day Testing expiry).
 
-Open **Connections** to manage sources, storage, Google accounts, local assistants and cloud authorizations. **Flows** shows copies and on-demand access. For your original inbox, select **Messages → Google accounts → Primary**. For additional inboxes choose **Add connection → Google account → Add account**. Messages follows selected conversations across iMessage, SMS and RCS. Older inboxes keep any service restrictions until you choose **Include all texts**. Contact enrichment remains separate. For a small first test, send only your own chat to a personal inbox, with contacts and attachments off. Sign in, review the address and selections, then choose **Enable**. See [how to add and test an inbox](docs/OAUTH_SETUP.md#add-another-inbox).
+Open **Connections** to manage sources, storage, Google accounts, local assistants and cloud authorizations. **Flows** shows copies and on-demand access. For your original inbox, select **Messages → Google accounts → Primary**. For additional inboxes choose **Add connection → Google account → Add account**. Messages follows selected conversations across iMessage, SMS and RCS. Older inboxes keep any service restrictions until you choose **Include all texts**. Contact enrichment remains separate. New inboxes start with **All Messages**. Use **Advanced conversation filters** to exclude chats or choose **Only selected chats**. For a small first test, select only your own chat, with contacts and attachments off. Sign in, review the address and selections, then choose **Enable**. See [how to add and test an inbox](docs/OAUTH_SETUP.md#add-another-inbox).
 
-### 3. Complete the Proactive Permissions Checklist (`com.mac-relay.app`)
-Click **Mac Relay** in your menu bar → **Open Mac Relay… → Overview → Request & Verify All Permissions**:
-1. **Apple Photos, Apple Contacts & Local Network (LAN):** Whenever macOS status is `.notDetermined`, Mac Relay automatically activates and raises the native macOS permission dialogs so `Mac Relay.app` registers in **System Settings → Privacy & Security → Photos / Contacts / Local Network** (allowing Bonjour & LAN Immich/NAS connections).
-2. **Full Disk Access:** Add `/Applications/Mac Relay.app` (required for read-only `chat.db`, `Photos.sqlite`, and `NoteStore.sqlite`). Use **Reveal App** and **Relaunch App** right from Overview if needed.
-3. **Unified Relay Progress, Rate Limits & Health Monitor:** Overview displays one unified live progress card per configured relay (Pause/Resume, Backfill/Stop, throughput & ETA, Edit) alongside configurable Rate Limits, Power/Battery guards, and Quiet Hours scheduling. A persistent health check runs on app activation and every 30 seconds — resuming paused pipelines once permissions or share endpoints recover.
+### 3. Check each source and connection
 
-*(Upgrading from `iMsg Relay.app`? Your existing Messages state DB, config, and OAuth Keychain tokens are preserved automatically — just enable the macOS permissions above for `Mac Relay.app`.)*
+Choose **Overview → Recheck access** for a passive check. Request Photos, Contacts or local network access only when you need it. If Messages is unavailable, review Full Disk Access for Mac Relay in System Settings and reopen the app. A readable Messages database does not establish access to other sources.
+
+Open **Connections** to choose a source and check setup. An item must be available on the Mac. A local assistant uses free Local MCP. A remote assistant needs Cloud Bridge and its own grant. A Gmail copy remains separate. Review the selected account and its filters before enabling any copy.
+
+**Flows** shows saved copies and assistant reads separately. A block at either end stops that direction. Review both connections if a block remains. Manually paused photo backups stay paused until you choose **Resume backup**. See the [source and access guide](docs/CONNECTIONS.md) for the expanded catalog and compatibility limits.
 
 ### 4. Direct Immich API & Silent NFS/SMB Multi-Endpoint Failover
 

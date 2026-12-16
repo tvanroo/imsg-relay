@@ -1,0 +1,264 @@
+import Foundation
+import Testing
+
+@testable import RelayReadModel
+
+@Suite("WhatsApp Desktop • read-only adapter")
+struct WhatsAppReaderTests {
+  // Both layout approvals below are local to the synthetic store. The extra flag
+  // bits model independently prohibited states, not reverse-engineered live values.
+  private func fixture(quoted: Bool = true) throws -> (URL, WhatsAppReader) {
+    let file = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent(
+      UUID().uuidString)
+    let info = file.appendingPathExtension("plist")
+    let app = ["CFBundleIdentifier": "net.whatsapp.WhatsApp", "CFBundleVersion": "fixture"]
+    try PropertyListSerialization.data(fromPropertyList: app, format: .binary, options: 0).write(
+      to: info)
+    let models = ["NSStoreModelVersionHashes": ["Message": Data([0, 1, 2, 3])]]
+    let plist = try PropertyListSerialization.data(
+      fromPropertyList: models, format: .binary, options: 0)
+    let hex = plist.map { String(format: "%02x", $0) }.joined()
+    let quoteColumn = quoted ? ", ZQUOTEDMESSAGE INTEGER, ZGROUPMEMBER INTEGER" : ""
+    try ReaderFixture.database(
+      file,
+      """
+      CREATE TABLE Z_METADATA (Z_VERSION INTEGER PRIMARY KEY, Z_UUID TEXT, Z_PLIST BLOB);
+      INSERT INTO Z_METADATA VALUES (1, '7AC37EB0-F875-4E38-9C72-D7198B6C9195', X'\(hex)');
+      CREATE TABLE ZWACHATSESSION (
+        Z_PK INTEGER PRIMARY KEY, ZSESSIONTYPE INTEGER, ZCONTACTJID TEXT, ZPARTNERNAME TEXT,
+        ZREMOVED INTEGER DEFAULT 0, ZHIDDEN INTEGER DEFAULT 0, ZFLAGS INTEGER DEFAULT 272
+      );
+      CREATE TABLE ZWAMESSAGE (
+        Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZMESSAGEDATE REAL DEFAULT 700000000,
+        ZSTANZAID TEXT, ZISFROMME INTEGER DEFAULT 0, ZTEXT TEXT, ZMESSAGETYPE INTEGER DEFAULT 0,
+        ZMEDIAITEM INTEGER, ZMESSAGESTATUS INTEGER DEFAULT 2, ZFLAGS INTEGER DEFAULT 16777216,
+        ZPARENTMESSAGE INTEGER \(quoteColumn)
+      );
+      CREATE INDEX byChatDate ON ZWAMESSAGE (ZCHATSESSION, ZMESSAGEDATE);
+      INSERT INTO ZWACHATSESSION (Z_PK, ZSESSIONTYPE, ZCONTACTJID, ZPARTNERNAME, ZFLAGS) VALUES
+        (1, 0, 'a@s.whatsapp.net', 'After school', 272),
+        (2, 0, 'b@lid', 'After school', 272),
+        (3, 1, 'c@g.us', 'The group', 256),
+        (4, 0, 'd@lid', 'Locked', 273),
+        (5, 0, 'e@lid', 'Hidden', 272),
+        (6, 0, 'f@lid', 'Removed', 272),
+        (7, 0, 'g@lid', 'Protected messages only', 272),
+        (8, 0, 'h@lid', 'a@s.whatsapp.net', 272);
+      UPDATE ZWACHATSESSION SET ZHIDDEN = 1 WHERE Z_PK = 5;
+      UPDATE ZWACHATSESSION SET ZREMOVED = 1 WHERE Z_PK = 6;
+      INSERT INTO ZWAMESSAGE (Z_PK, ZCHATSESSION, ZSTANZAID, ZTEXT) VALUES
+        (1, 1, 'first', 'Blue apples'),
+        (2, 2, 'second', 'Green bananas'),
+        (3, 3, 'third', 'Group message'),
+        (4, 4, 'fourth', 'Restricted'),
+        (5, 5, 'fifth', 'Restricted'),
+        (6, 6, 'sixth', 'Restricted'),
+        (7, 7, 'seventh', 'Restricted'),
+        (8, 8, 'eighth', 'Restricted');
+      UPDATE ZWAMESSAGE SET ZFLAGS = 16777217 WHERE Z_PK = 7;
+      """)
+    if quoted {
+      try ReaderFixture.database(
+        file,
+        """
+        CREATE TABLE ZWAGROUPMEMBER (
+          Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZISACTIVE INTEGER, ZCONTACTNAME TEXT
+        );
+        INSERT INTO ZWAGROUPMEMBER VALUES (1,3,1,'Casey');
+        UPDATE ZWAMESSAGE SET ZGROUPMEMBER=1 WHERE Z_PK=3;
+        """)
+    }
+    let fingerprint = try WhatsAppReader.fingerprint(ReadOnlyStore(file), appInfo: info)
+    return (file, WhatsAppReader(url: file, appInfo: info, verifiedLayouts: [fingerprint]))
+  }
+
+  @Test(arguments: [false, true])
+  func permissionsAndStableIdentifiers(quoted: Bool) async throws {
+    let (file, reader) = try fixture(quoted: quoted)
+    defer {
+      try? FileManager.default.removeItem(at: file)
+      try? FileManager.default.removeItem(at: file.appendingPathExtension("plist"))
+    }
+    let original = try Data(contentsOf: file)
+    let resources = try await reader.resources()
+    try #require(resources.map(\.title) == ["After school", "After school", "The group"])
+    #expect(resources[0].id != resources[1].id)
+    #expect(resources.allSatisfy { !$0.id.contains("@") })
+    let first: Set<String> = [resources[0].id]
+    let second: Set<String> = [resources[1].id]
+    let search = ReaderFixture.request(.whatsapp, ids: first, query: "school")
+    let page = try await reader.page(search)
+    let summary = try #require(page.records.first)
+    #expect(summary.timestamp == Date(timeIntervalSinceReferenceDate: 700_000_000))
+    #expect(!summary.matchesLiteralQuery("apples"))
+    #expect(!summary.hasPreview)
+    let key = summary.rawRecordKey
+    let denied = try await reader.read(rawRecordKey: key, request: search)
+    #expect(denied == nil)
+    for request in [
+      ReaderFixture.request(.whatsapp, ids: first, query: "apples"),
+      ReaderFixture.request(.whatsapp, ids: second, full: true, query: "apples"),
+      ReaderFixture.request(.whatsapp, ids: first, full: true, query: "bananas"),
+    ] {
+      let hidden = try await reader.page(request)
+      #expect(hidden.records.isEmpty && hidden.nextCursor == nil)
+    }
+    let other = ReaderFixture.request(.whatsapp, ids: second, full: true)
+    let outOfScope = try await reader.read(rawRecordKey: key, request: other)
+    #expect(outOfScope == nil)
+    let full = ReaderFixture.request(.whatsapp, ids: first, full: true, query: "APPLES")
+    let results = try await reader.page(full)
+    #expect(results.records.map(\.rawRecordKey) == [key])
+    let read = try await reader.read(rawRecordKey: key, request: full)
+    #expect(
+      read?.payload
+        == .whatsapp(
+          chatKind: "direct", sender: "After school", direction: "incoming", text: "Blue apples"))
+    #expect(try Data(contentsOf: file) == original)
+    try ReaderFixture.database(file, "UPDATE ZWACHATSESSION SET ZFLAGS=273 WHERE Z_PK=1;")
+    let locked = try await reader.read(rawRecordKey: key, request: full)
+    #expect(locked == nil)
+    try ReaderFixture.database(
+      file, "UPDATE ZWACHATSESSION SET ZFLAGS=272, ZCONTACTJID='new@lid' WHERE Z_PK=1;")
+    let replaced = try await reader.page(full)
+    #expect(replaced.records.isEmpty)
+  }
+
+  @Test func rejectsProtectedRowsAndSensitiveSearch() async throws {
+    let (file, reader) = try fixture()
+    defer {
+      try? FileManager.default.removeItem(at: file)
+      try? FileManager.default.removeItem(at: file.appendingPathExtension("plist"))
+    }
+    try ReaderFixture.database(
+      file,
+      """
+      INSERT INTO ZWAMESSAGE (ZCHATSESSION, ZSTANZAID, ZTEXT, ZFLAGS) VALUES
+        (3, 'deleted', 'Restricted', 16777217),
+        (3, 'disappearing', 'Restricted', 16777218),
+        (3, 'view-once', 'Restricted', 16777220),
+        (3, 'revoked', 'Restricted', 16777224),
+        (3, 'edited', 'Restricted', 16777232),
+        (3, 'unknown', 'Restricted', NULL);
+      INSERT INTO ZWAMESSAGE (ZCHATSESSION, ZSTANZAID, ZTEXT, ZMEDIAITEM) VALUES (3, 'media', 'Restricted', 1);
+      INSERT INTO ZWAMESSAGE (ZCHATSESSION, ZSTANZAID, ZTEXT, ZQUOTEDMESSAGE) VALUES (3, 'quote', 'Restricted', 1);
+      INSERT INTO ZWAMESSAGE (ZCHATSESSION, ZSTANZAID, ZTEXT, ZMESSAGETYPE) VALUES (3, 'link', 'Restricted', 7);
+      INSERT INTO ZWAMESSAGE (ZCHATSESSION, ZSTANZAID, ZTEXT) VALUES
+        (3, 'otp', 'Your verification code is 492817.'),
+        (3, 'handle', 'example@s.whatsapp.net'),
+        (3, 'oversized', 'oversized' || printf('%065536d', 0));
+      INSERT INTO ZWAMESSAGE (ZCHATSESSION, ZSTANZAID, ZTEXT, ZISFROMME, ZFLAGS)
+      VALUES (3, 'outgoing', 'From me', 1, 16777280);
+      """)
+    let resources = try await reader.resources()
+    let group = try #require(resources.first { $0.title == "The group" })
+    for query in ["Restricted", "492817", "whatsapp.net", "oversized"] {
+      let request = ReaderFixture.request(.whatsapp, ids: [group.id], full: true, query: query)
+      let result = try await reader.page(request)
+      #expect(result.records.isEmpty)
+    }
+    let named = ReaderFixture.request(.whatsapp, ids: [group.id], query: "Casey", contacts: true)
+    let anonymous = ReaderFixture.request(.whatsapp, ids: [group.id], query: "Casey")
+    let resolved = try await reader.page(named)
+    #expect(resolved.records.map(\.snippet) == ["Casey"])
+    let withheld = try await reader.page(anonymous)
+    #expect(withheld.records.isEmpty)
+    try ReaderFixture.database(file, "UPDATE ZWAGROUPMEMBER SET ZCHATSESSION=2;")
+    let wrongChat = try await reader.page(named)
+    #expect(wrongChat.records.isEmpty)
+    let full = ReaderFixture.request(.whatsapp, ids: [group.id], full: true)
+    let result = try await reader.page(full)
+    #expect(result.records.count == 5)
+    let record = try #require(result.records.first)
+    let detail = try await reader.read(rawRecordKey: record.rawRecordKey, request: full)
+    #expect(
+      detail?.payload
+        == .whatsapp(chatKind: "group", sender: "Me", direction: "outgoing", text: "From me"))
+    try ReaderFixture.database(
+      file, "UPDATE ZWAMESSAGE SET ZSTANZAID = 'replacement' WHERE ZSTANZAID = 'outgoing';")
+    let stale = try await reader.read(rawRecordKey: record.rawRecordKey, request: full)
+    #expect(stale == nil)
+  }
+
+  @Test func seekPastFirstWindowAndRejectStaleCursor() async throws {
+    let (file, reader) = try fixture()
+    defer {
+      try? FileManager.default.removeItem(at: file)
+      try? FileManager.default.removeItem(at: file.appendingPathExtension("plist"))
+    }
+    try ReaderFixture.database(
+      file,
+      """
+      WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<250)
+      INSERT INTO ZWAMESSAGE (ZCHATSESSION, ZSTANZAID, ZTEXT) SELECT 1, 'added' || n, 'Other text' FROM numbers;
+      """)
+    let chats = try await reader.resources()
+    let id = try #require(chats.first?.id)
+    let request = ReaderFixture.request(.whatsapp, ids: [id], full: true, query: "apples")
+    let page = try await reader.page(request)
+    #expect(page.records.isEmpty)
+    let cursor = try #require(page.nextCursor)
+    let next = ReaderFixture.request(
+      .whatsapp, ids: [id], full: true, query: "apples", cursor: cursor, snapshot: page.snapshot)
+    let result = try await reader.page(next)
+    #expect(result.records.count == 1 && result.nextCursor == nil)
+    try ReaderFixture.database(file, "UPDATE ZWACHATSESSION SET ZREMOVED=1 WHERE Z_PK=1;")
+    await #expect(throws: MCPErrorPayload.cursorInvalid()) { try await reader.page(next) }
+  }
+
+  @Test func bodyAndDetailLimitsAreIndependent() async throws {
+    let (file, reader) = try fixture()
+    defer {
+      try? FileManager.default.removeItem(at: file)
+      try? FileManager.default.removeItem(at: file.appendingPathExtension("plist"))
+    }
+    let resources = try await reader.resources()
+    let id = try #require(resources.first?.id)
+    let full = ReaderFixture.request(.whatsapp, ids: [id], full: true)
+    let page = try await reader.page(full)
+    let key = try #require(page.records.first?.rawRecordKey)
+    let body = String(repeating: "🫐", count: 16_384)
+    try ReaderFixture.database(file, "UPDATE ZWAMESSAGE SET ZTEXT = '\(body)' WHERE Z_PK = 1;")
+    let exact = try await reader.read(rawRecordKey: key, request: full)
+    let record = try #require(exact)
+    if case .whatsapp(let detail) = record.toItemDetail(id: "opaque", previewPermitted: false) {
+      #expect(detail.truncated)
+      let clipped = try #require(detail.text)
+      #expect(!clipped.isEmpty && clipped.utf8.count <= 24 * 1024)
+      #expect(body.hasPrefix(clipped))
+    } else {
+      Issue.record("Unexpected item type")
+    }
+    try ReaderFixture.database(file, "UPDATE ZWAMESSAGE SET ZTEXT = ZTEXT || '!' WHERE Z_PK = 1;")
+    let oversized = try await reader.read(rawRecordKey: key, request: full)
+    #expect(
+      oversized?.payload
+        == .whatsapp(chatKind: "direct", sender: "After school", direction: "incoming", text: nil))
+  }
+
+  @Test func rejectsUnsupportedLayout() async throws {
+    let (file, reader) = try fixture()
+    defer {
+      try? FileManager.default.removeItem(at: file)
+      try? FileManager.default.removeItem(at: file.appendingPathExtension("plist"))
+    }
+    let unapproved = WhatsAppReader(url: file, appInfo: file.appendingPathExtension("plist"))
+    await #expect(throws: ReaderError.unsupported) { try await unapproved.resources() }
+    let info = file.appendingPathExtension("plist")
+    let original = try Data(contentsOf: info)
+    let update = ["CFBundleIdentifier": "net.whatsapp.WhatsApp", "CFBundleVersion": "updated"]
+    try PropertyListSerialization.data(fromPropertyList: update, format: .binary, options: 0).write(
+      to: info)
+    await #expect(throws: ReaderError.unsupported) { try await reader.resources() }
+    try original.write(to: info)
+    try ReaderFixture.database(file, "DROP INDEX byChatDate;")
+    await #expect(throws: ReaderError.unsupported) { try await reader.resources() }
+    try ReaderFixture.database(
+      file,
+      """
+      CREATE INDEX byChatDate ON ZWAMESSAGE (ZCHATSESSION, ZMESSAGEDATE);
+      ALTER TABLE ZWAMESSAGE ADD COLUMN ZREDACTED INTEGER;
+      """)
+    await #expect(throws: ReaderError.unsupported) { try await reader.resources() }
+  }
+}

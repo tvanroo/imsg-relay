@@ -355,6 +355,13 @@ public enum MCPItemDetail: Codable, Equatable, Sendable {
   case notes(MCPNoteDetail)
   case voiceMemos(MCPVoiceMemoDetail)
   case contacts(MCPContactDetail)
+  case safari(MCPSafariDetail)
+  case callHistory(MCPCallHistoryDetail)
+  case whatsapp(MCPWhatsappDetail)
+  case mail(MCPMailDetail)
+  case podcasts(MCPPodcastsDetail)
+  case books(MCPBooksDetail)
+  case folders(MCPFoldersDetail)
   case immich(MCPPhotoDetail)
 
   private enum SourceDiscriminatorKey: String, CodingKey {
@@ -375,6 +382,13 @@ public enum MCPItemDetail: Codable, Equatable, Sendable {
       self = .voiceMemos(try MCPVoiceMemoDetail(from: decoder))
     case .contacts:
       self = .contacts(try MCPContactDetail(from: decoder))
+    case .safari: self = .safari(try MCPSafariDetail(from: decoder))
+    case .callHistory: self = .callHistory(try MCPCallHistoryDetail(from: decoder))
+    case .whatsapp: self = .whatsapp(try MCPWhatsappDetail(from: decoder))
+    case .mail: self = .mail(try MCPMailDetail(from: decoder))
+    case .podcasts: self = .podcasts(try MCPPodcastsDetail(from: decoder))
+    case .books: self = .books(try MCPBooksDetail(from: decoder))
+    case .folders: self = .folders(try MCPFoldersDetail(from: decoder))
     case .immich:
       self = .immich(try MCPPhotoDetail(from: decoder))
     }
@@ -392,6 +406,13 @@ public enum MCPItemDetail: Codable, Equatable, Sendable {
       try detail.encode(to: encoder)
     case .contacts(let detail):
       try detail.encode(to: encoder)
+    case .safari(let detail): try detail.encode(to: encoder)
+    case .callHistory(let detail): try detail.encode(to: encoder)
+    case .whatsapp(let detail): try detail.encode(to: encoder)
+    case .mail(let detail): try detail.encode(to: encoder)
+    case .podcasts(let detail): try detail.encode(to: encoder)
+    case .books(let detail): try detail.encode(to: encoder)
+    case .folders(let detail): try detail.encode(to: encoder)
     case .immich(let detail):
       try detail.encode(to: encoder)
     }
@@ -404,6 +425,13 @@ public enum MCPItemDetail: Codable, Equatable, Sendable {
     case .notes: return .notes
     case .voiceMemos: return .voiceMemos
     case .contacts: return .contacts
+    case .safari: return .safari
+    case .callHistory: return .callHistory
+    case .whatsapp: return .whatsapp
+    case .mail: return .mail
+    case .podcasts: return .podcasts
+    case .books: return .books
+    case .folders: return .folders
     case .immich: return .immich
     }
   }
@@ -415,6 +443,13 @@ public enum MCPItemDetail: Codable, Equatable, Sendable {
     case .notes(let d): return d.id
     case .voiceMemos(let d): return d.id
     case .contacts(let d): return d.id
+    case .safari(let d): return d.id
+    case .callHistory(let d): return d.id
+    case .whatsapp(let d): return d.id
+    case .mail(let d): return d.id
+    case .podcasts(let d): return d.id
+    case .books(let d): return d.id
+    case .folders(let d): return d.id
     case .immich(let d): return d.id
     }
   }
@@ -425,140 +460,5 @@ public struct MCPItemReadResponse: Codable, Equatable, Sendable {
 
   public init(item: MCPItemDetail) {
     self.item = item
-  }
-}
-
-public struct MCPPhotoPreviewMetadata: Codable, Equatable, Sendable {
-  public let id: String
-  public let mimeType: String
-  public let width: Int
-  public let height: Int
-  public let bytes: Int
-
-  public init(id: String, mimeType: String = "image/jpeg", width: Int, height: Int, bytes: Int) {
-    self.id = id
-    self.mimeType = mimeType
-    self.width = width
-    self.height = height
-    self.bytes = bytes
-  }
-}
-
-public struct MCPPhotoPreview: Codable, Equatable, Sendable {
-  public let id: String
-  public let mimeType: String
-  public let width: Int
-  public let height: Int
-  public let bytes: Int
-  public let base64Data: String
-
-  public init(
-    id: String,
-    mimeType: String = "image/jpeg",
-    width: Int,
-    height: Int,
-    bytes: Int,
-    base64Data: String
-  ) {
-    self.id = id
-    self.mimeType = mimeType
-    self.width = width
-    self.height = height
-    self.bytes = bytes
-    self.base64Data = base64Data
-  }
-
-  public var metadata: MCPPhotoPreviewMetadata {
-    MCPPhotoPreviewMetadata(id: id, mimeType: mimeType, width: width, height: height, bytes: bytes)
-  }
-}
-
-public struct MCPContactSheetTile: Codable, Equatable, Sendable {
-  public let index: Int
-  public let id: String
-  public let when: String?
-  public let title: String
-  public let snippet: String
-
-  public init(index: Int, id: String, when: String?, title: String, snippet: String) {
-    self.index = index
-    self.id = id
-    self.when = when
-    self.title = truncateUTF8OrChars(title, maxCharacters: 160).text
-    self.snippet = truncateUTF8OrChars(snippet, maxCharacters: 320).text
-  }
-
-  private enum CodingKeys: String, CodingKey {
-    case index, id, when, title, snippet
-  }
-
-  public func encode(to encoder: Encoder) throws {
-    var c = encoder.container(keyedBy: CodingKeys.self)
-    try c.encode(index, forKey: .index)
-    try c.encode(id, forKey: .id)
-    if let when {
-      try c.encode(when, forKey: .when)
-    } else {
-      try c.encodeNil(forKey: .when)
-    }
-    try c.encode(title, forKey: .title)
-    try c.encode(snippet, forKey: .snippet)
-  }
-}
-
-public struct MCPPhotoContactSheetMetadata: Codable, Equatable, Sendable {
-  public let mimeType: String
-  public let width: Int
-  public let height: Int
-  public let bytes: Int
-  public let tiles: [MCPContactSheetTile]
-
-  public init(
-    mimeType: String = "image/jpeg",
-    width: Int,
-    height: Int,
-    bytes: Int,
-    tiles: [MCPContactSheetTile]
-  ) {
-    self.mimeType = mimeType
-    self.width = width
-    self.height = height
-    self.bytes = bytes
-    self.tiles = tiles
-  }
-}
-
-public struct MCPPhotoContactSheet: Codable, Equatable, Sendable {
-  public let mimeType: String
-  public let width: Int
-  public let height: Int
-  public let bytes: Int
-  public let tiles: [MCPContactSheetTile]
-  public let base64Data: String
-
-  public init(
-    mimeType: String = "image/jpeg",
-    width: Int,
-    height: Int,
-    bytes: Int,
-    tiles: [MCPContactSheetTile],
-    base64Data: String
-  ) {
-    self.mimeType = mimeType
-    self.width = width
-    self.height = height
-    self.bytes = bytes
-    self.tiles = tiles
-    self.base64Data = base64Data
-  }
-
-  public var metadata: MCPPhotoContactSheetMetadata {
-    MCPPhotoContactSheetMetadata(
-      mimeType: mimeType,
-      width: width,
-      height: height,
-      bytes: bytes,
-      tiles: tiles
-    )
   }
 }

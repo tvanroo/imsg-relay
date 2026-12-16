@@ -13,9 +13,9 @@ struct ReadmeGuideView: View {
         guideSection(
           title: "Use a second Gmail inbox with your assistant",
           body: """
-            In Connections, choose Add connection → Google account, then Add account. Leave Messages on and select a chat to try. Messages follows conversations across iMessage, SMS and RCS on this Mac. Leave Contacts and attachments off if you only need text.
+            In Connections, choose Add connection → Google account, then Add account. New accounts start with All Messages. Use Advanced conversation filters to exclude conversations or choose just one. Messages follows conversations across iMessage, SMS and RCS on this Mac. Leave Contacts and attachments off if you only need text.
 
-            For a personal inbox, use an app password with IMAP or sign in with Google. Review the summary and choose Enable. Look for a new message in that inbox under the iMessage label, then connect that same inbox to your assistant. Calendar access is separate.
+            Personal Gmail already has IMAP on. Check 2-Step Verification, create an app password in that same account, then choose Check IMAP. Workspace may require administrator approval. You can also use the Gmail API. Contacts needs its own Google sign-in. Review the summary and choose Enable. Look for a new message in that inbox under the iMessage label, then connect that same inbox to your assistant. Calendar access is separate.
 
             Your primary inbox keeps its settings. Added inboxes start with new messages. When you turn a route back on it catches up under the current filters.
             """

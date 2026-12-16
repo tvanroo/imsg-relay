@@ -67,11 +67,14 @@ struct CloudBridgeView: View {
 
       CloudActivationCard(mcpVM: mcpVM)
       CloudStatusAndSlotsCard(mcpVM: mcpVM)
-      CloudRemoteConsentCard(mcpVM: mcpVM)
+      ConnectedAssistants(mcpVM: mcpVM)
+      CloudRemoteConsentCard(vm: vm, mcpVM: mcpVM)
       CloudPairingAndGrantsCard(mcpVM: mcpVM)
       CloudKeepAwakeCard(mcpVM: mcpVM)
 
-      DisclosureGroup("Advanced: Cloud Bridge Environment & Endpoint", isExpanded: $showEnvironmentCard) {
+      DisclosureGroup(
+        "Advanced: Cloud Bridge Environment & Endpoint", isExpanded: $showEnvironmentCard
+      ) {
         CloudEnvironmentCard(mcpVM: mcpVM)
           .padding(.top, 8)
       }
@@ -405,11 +408,8 @@ private struct SlotCard: View {
 }
 
 private struct CloudRemoteConsentCard: View {
+  @ObservedObject var vm: RelayViewModel
   @ObservedObject var mcpVM: RelayMCPViewModel
-
-  private var locallyApprovedSources: [MCPSource] {
-    MCPSource.allCases.filter { mcpVM.policy.local.contains($0) }
-  }
 
   private var canTogglePhotoPreview: Bool {
     (mcpVM.policy.local.contains(.photos) && mcpVM.policy.remote.contains(.photos))
@@ -418,39 +418,22 @@ private struct CloudRemoteConsentCard: View {
 
   var body: some View {
     RelayCard(
-      title: "Remote Source Consent (Cloud Approved)",
+      title: "Remote Source Consent",
       subtitle:
-        "Only locally approved sources can be exposed remotely. Revoking locally immediately disables remote access.",
+        "Set the most a remote assistant may request. You can limit each connection further in Connected assistants.",
       systemImage: "lock.shield",
       tint: .teal
     ) {
       VStack(alignment: .leading, spacing: 10) {
-        if locallyApprovedSources.isEmpty {
-          Text("No sources are approved locally yet. Approve sources in Local MCP first.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        } else {
-          ForEach(locallyApprovedSources, id: \.self) { source in
-            HStack {
-              Label(source.displayName, systemImage: source.systemImage)
-                .font(.subheadline)
-              Spacer()
-              Toggle(
-                "Cloud Approved",
-                isOn: Binding(
-                  get: { mcpVM.policy.remote.contains(source) },
-                  set: { mcpVM.setRemoteSource(source, enabled: $0) }
-                )
-              )
-              .labelsHidden()
-              .toggleStyle(.switch)
-              .accessibilityLabel("Approve \(source.displayName) for Cloud Bridge")
-            }
-          }
-        }
-
+        Text(
+          "Cloud Bridge processes results in memory. Your assistant receives approved results and may retain them. Saved copies are separate."
+        )
+        .font(.callout).foregroundStyle(.secondary)
+        SourceAccessGroups(vm: vm, mcpVM: mcpVM, remote: true)
+        if let error = mcpVM.mcpErrorMessage { Text(error).foregroundStyle(.orange) }
+        Button("Retry syncing limits") { Task { await mcpVM.syncRemotePolicyIfBound() } }
+          .disabled(!mcpVM.isCloudDeviceBound || mcpVM.isCloudBusy)
         Divider()
-
         VStack(alignment: .leading, spacing: 4) {
           Toggle(
             "Allow Remote Photo Previews (downscaled JPEG, preserves EXIF & GPS)",
@@ -463,393 +446,10 @@ private struct CloudRemoteConsentCard: View {
 
           Text(
             "Disclosure: Sends only explicitly requested still images as downscaled JPEGs (<= 500 KB) "
-              + "with EXIF & GPS metadata preserved. Requires Photos approved locally & remotely."
+              + "with EXIF & GPS metadata preserved. Requires Photos or Immich on this Mac and in Cloud Bridge."
           )
           .font(.caption2)
           .foregroundStyle(.secondary)
-        }
-      }
-    }
-  }
-}
-
-private struct CloudPairingAndGrantsCard: View {
-  @ObservedObject var mcpVM: RelayMCPViewModel
-  @State private var copiedLabel: String? = nil
-
-  private var mcpEndpointURLString: String {
-    let host = mcpVM.activeEndpointResolution.apiOrigin.host ?? "api.mac-relay.com"
-    if host.hasPrefix("staging-") {
-      return "https://staging-mcp.mac-relay.com/mcp"
-    }
-    if host == "127.0.0.1" || host == "localhost" {
-      return mcpVM.activeEndpointResolution.apiOrigin.absoluteString + "/mcp"
-    }
-    return "https://mcp.mac-relay.com/mcp"
-  }
-
-  private var appMarketingVersion: String {
-    Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.5"
-  }
-
-  private var docsURLString: String {
-    let base = mcpEndpointURLString.hasSuffix("/mcp")
-      ? String(mcpEndpointURLString.dropLast(4))
-      : mcpEndpointURLString
-    return "\(base)/docs?v=\(appMarketingVersion)"
-  }
-
-  private func buildAssistantPrompt(pairCode: String?) -> String {
-    let activationStatus: String
-    if !mcpVM.isCloudDeviceBound {
-      activationStatus =
-        "Not activated yet (guide me to click 'Try Free for 90 Minutes' or 'Buy License' in Mac Relay -> Cloud Bridge)"
-    } else if mcpVM.isCloudTrialActive, let trialEnd = mcpVM.activeTrialExpiresAt {
-      let minsLeft = max(1, Int(ceil(trialEnd.timeIntervalSinceNow / 60)))
-      activationStatus = "Active (90-Minute Free Test Drive, ~\(minsLeft)m remaining)"
-    } else {
-      activationStatus = "Active (Licensed Mac Relay Cloud)"
-    }
-
-    let tunnelStatus: String
-    switch mcpVM.tunnelState {
-    case .connected:
-      tunnelStatus = "Online (Tunnel Connected)"
-    case .connecting:
-      tunnelStatus = "Connecting (if MAC_OFFLINE, wait a few seconds and retry)"
-    case .sleeping:
-      tunnelStatus = "Sleeping (Mac is asleep)"
-    case .disconnected, .stopped:
-      tunnelStatus =
-        mcpVM.cloudState.cloudBridgeEnabled
-        ? "Disconnected (tunnel enabled; check Mac internet connectivity in Cloud Bridge)"
-        : "Disabled (guide me to check 'Enable Cloud Bridge Tunnel' in Mac Relay -> Cloud Bridge)"
-    }
-
-    let remoteSourcesList = mcpVM.policy.remote.map(\.displayName).sorted()
-    let sourcesLine: String
-    if remoteSourcesList.isEmpty {
-      let localList = mcpVM.policy.local.map(\.displayName).sorted()
-      if localList.isEmpty {
-        sourcesLine =
-          "None enabled yet (guide me to enable sources in Mac Relay -> Local MCP, then toggle them ON in Cloud Bridge -> Remote Source Consent)"
-      } else {
-        sourcesLine =
-          "None enabled for remote yet (locally enabled: \(localList.joined(separator: ", ")); guide me to toggle them ON in Cloud Bridge -> Remote Source Consent)"
-      }
-    } else {
-      sourcesLine = remoteSourcesList.joined(separator: ", ")
-    }
-
-    let photoPreviewLine =
-      ((mcpVM.policy.remote.contains(.photos) || mcpVM.policy.remote.contains(.immich))
-        && mcpVM.policy.photoPreviewAllowed)
-      ? "Enabled (EXIF & GPS preserved)"
-      : "Disabled"
-
-    let codeLine: String
-    if let code = pairCode, mcpVM.pairingSecondsRemaining > 0 {
-      let rem = formattedRemaining(mcpVM.pairingSecondsRemaining).lowercased()
-      codeLine = """
-        One-Time Pairing Token (single-use, \(rem)): \(code)
-        - Direct connect (fastest): Send `Authorization: Bearer \(code)` on your first MCP request to \(mcpEndpointURLString) to pair and call tools immediately.
-        - Or via OAuth 2.1 + PKCE: Auto-discover via /.well-known/oauth-protected-resource/mcp and have me enter `\(code)` on the authorization page, then click Approve Client in Mac Relay.
-        """
-    } else {
-      codeLine =
-        "Authentication: OAuth 2.1 + PKCE + Dynamic Client Registration (auto-discovered via /.well-known/oauth-protected-resource/mcp). Ask me for a fresh one-time pairing code when prompted."
-    }
-
-    let nextStepLine =
-      (mcpVM.isCloudDeviceBound && mcpVM.tunnelState == .connected && !remoteSourcesList.isEmpty)
-      ? "Once connected, call `sources_list` first to confirm access, then summarize my 5 most recent items from my approved source."
-      : "First help me resolve any setup item marked disabled/not activated above using the exact Mac Relay UI labels from the Agent Docs, then connect and call `sources_list` to confirm access."
-
-    return """
-      Connect to my personal Mac Relay Cloud MCP server so you can read my approved Mac data on demand (read-only, zero cloud storage).
-
-      App Version: Mac Relay v\(appMarketingVersion)
-      Agent UI & API Docs (JSON, for you to read — do not link this raw JSON to me): \(docsURLString)
-      Human Setup Guides (always link this if sharing setup instructions with me): https://mac-relay.com/guides/
-      Remote MCP Server URL: \(mcpEndpointURLString)
-      Transport: Streamable HTTP MCP (protocol 2026-07-28 or 2025-11-25)
-
-      Live Mac Relay Status:
-      - Cloud Bridge: \(activationStatus)
-      - Tunnel: \(tunnelStatus)
-      - Approved Remote Sources: \(sourcesLine)
-      - Remote Photo Previews: \(photoPreviewLine)
-
-      \(codeLine)
-
-      \(nextStepLine)
-      """
-  }
-
-  private func generateAndCopyPrompt() {
-    Task {
-      if mcpVM.isCloudDeviceBound,
-        mcpVM.activePairingRequest == nil || mcpVM.pairingSecondsRemaining < 480
-      {
-        await mcpVM.issuePairingCode()
-      }
-      let freshCode =
-        mcpVM.pairingSecondsRemaining > 0 ? mcpVM.activePairingRequest?.pairCode : nil
-      copyToClipboard(
-        buildAssistantPrompt(pairCode: freshCode),
-        label: "prompt"
-      )
-    }
-  }
-
-  private func formattedRemaining(_ seconds: Int) -> String {
-    guard seconds > 0 else { return "Expired" }
-    let m = seconds / 60
-    let s = seconds % 60
-    return m > 0 ? String(format: "Expires in %dm %02ds", m, s) : "Expires in \(s)s"
-  }
-
-  private func copyToClipboard(_ text: String, label: String) {
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(text, forType: .string)
-    copiedLabel = label
-    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-      if copiedLabel == label {
-        copiedLabel = nil
-      }
-    }
-  }
-
-  var body: some View {
-    RelayCard(
-      title: "Connect Your Cloud AI Client & Pairing",
-      subtitle:
-        "Add the Remote MCP URL to Claude.ai, ChatGPT, Dot, or any OAuth 2.1 MCP client, then pair with a one-time code.",
-      systemImage: "person.badge.key",
-      tint: .orange
-    ) {
-      VStack(alignment: .leading, spacing: 12) {
-        // Step 1: Remote MCP Endpoint URL
-        VStack(alignment: .leading, spacing: 6) {
-          Text("1. Remote MCP Server URL")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-          HStack(spacing: 8) {
-            Text(mcpEndpointURLString)
-              .font(.callout.monospaced())
-              .textSelection(.enabled)
-              .padding(.horizontal, 10)
-              .padding(.vertical, 6)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .background(
-                Color(nsColor: .windowBackgroundColor).opacity(0.7),
-                in: RoundedRectangle(cornerRadius: 6)
-              )
-
-            Button {
-              copyToClipboard(mcpEndpointURLString, label: "url")
-            } label: {
-              Label(
-                copiedLabel == "url" ? "Copied URL" : "Copy URL",
-                systemImage: copiedLabel == "url" ? "checkmark" : "doc.on.doc"
-              )
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-
-            Button {
-              generateAndCopyPrompt()
-            } label: {
-              Label(
-                copiedLabel == "prompt" ? "Copied Prompt!" : "Copy AI Prompt",
-                systemImage: copiedLabel == "prompt" ? "checkmark" : "sparkles"
-              )
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .disabled(mcpVM.isCloudBusy)
-          }
-        }
-
-        // Step 2: Quick guidance + Generate Pairing Code
-        VStack(alignment: .leading, spacing: 6) {
-          Text("2. Pair & Authorize")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-          Text(
-            "Make sure at least one source is enabled in Local MCP and toggled ON in Remote Source Consent above. Then generate a one-time pairing code and either enter it in the OAuth sign-in screen or paste the copied AI Prompt into your assistant."
-          )
-          .font(.caption)
-          .foregroundStyle(.secondary)
-
-          HStack(spacing: 8) {
-            Button("Generate One-Time Pairing Code") {
-              Task { await mcpVM.issuePairingCode() }
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(mcpVM.isCloudBusy || !mcpVM.isCloudDeviceBound)
-
-            Spacer()
-          }
-        }
-
-        if let request = mcpVM.activePairingRequest, mcpVM.pairingSecondsRemaining > 0 {
-          VStack(alignment: .leading, spacing: 8) {
-            HStack {
-              Text(request.pairCode)
-                .font(.title.monospacedDigit().weight(.bold))
-                .textSelection(.enabled)
-              Spacer()
-              Button {
-                copyToClipboard(request.pairCode, label: "code")
-              } label: {
-                Label(
-                  copiedLabel == "code" ? "Copied!" : "Copy Code",
-                  systemImage: copiedLabel == "code" ? "checkmark" : "doc.on.doc"
-                )
-              }
-              .buttonStyle(.bordered)
-              .controlSize(.small)
-
-              Button {
-                generateAndCopyPrompt()
-              } label: {
-                Label(
-                  copiedLabel == "prompt" ? "Copied Prompt!" : "Copy Fresh Prompt",
-                  systemImage: copiedLabel == "prompt" ? "checkmark" : "sparkles"
-                )
-              }
-              .buttonStyle(.borderedProminent)
-              .controlSize(.small)
-              .disabled(mcpVM.isCloudBusy)
-
-              RelayPill(
-                text: formattedRemaining(mcpVM.pairingSecondsRemaining),
-                tint: .blue
-              )
-            }
-            if !request.requestId.isEmpty {
-              Text(
-                "Origin: \(request.origin) • Sources: \(request.requestedSources.map(\.displayName).joined(separator: ", "))"
-              )
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              HStack {
-                Button("Deny") {
-                  Task { await mcpVM.confirmActivePairing(approved: false) }
-                }
-                Button("Approve Client") {
-                  Task { await mcpVM.confirmActivePairing(approved: true) }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(mcpVM.pairingSecondsRemaining == 0 || mcpVM.isCloudBusy)
-              }
-            } else {
-              Text(
-                "Enter this code in your remote AI client's OAuth screen (or paste the prompt into your assistant). An approval prompt will appear above when it connects."
-              )
-              .font(.caption)
-              .foregroundStyle(.secondary)
-            }
-          }
-          .padding(10)
-          .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-        }
-
-        Divider()
-
-        VStack(alignment: .leading, spacing: 8) {
-          Text("Active Authorized Connections")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-
-          if mcpVM.grants.isEmpty {
-            Text("No authorized remote OAuth clients.")
-              .font(.caption)
-              .foregroundStyle(.secondary)
-          } else {
-            ForEach(mcpVM.grants, id: \.grantId) { grant in
-              HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                  HStack(spacing: 6) {
-                    Text(grant.clientName)
-                      .font(.subheadline.weight(.medium))
-                    if let audit = mcpVM.cloudState.pairingAuditLog.first(where: {
-                      $0.clientId == grant.clientId && $0.revokedAtEpoch == nil
-                    }) {
-                      RelayPill(text: "Code: \(audit.pairCode)", tint: .green)
-                    }
-                  }
-                  let sourcesText = grant.sources.map(\.displayName).joined(separator: ", ")
-                  let expiryText = grant.expiresAt.formatted(date: .abbreviated, time: .omitted)
-                  Text("Sources: \(sourcesText) • Expires \(expiryText)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Revoke") {
-                  Task { await mcpVM.revokeGrant(grant) }
-                }
-                .controlSize(.small)
-                .disabled(mcpVM.isCloudBusy)
-              }
-            }
-          }
-        }
-
-        if !mcpVM.cloudState.pairingAuditLog.isEmpty {
-          Divider()
-
-          VStack(alignment: .leading, spacing: 8) {
-            Text("Used Pairing Codes Audit Log")
-              .font(.caption.weight(.semibold))
-              .foregroundStyle(.secondary)
-
-            ForEach(mcpVM.cloudState.pairingAuditLog) { entry in
-              let liveGrant = mcpVM.grants.first(where: { $0.clientId == entry.clientId })
-              let isStillActive = liveGrant != nil && entry.revokedAtEpoch == nil
-              HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                  HStack(spacing: 6) {
-                    Text(entry.pairCode)
-                      .font(.caption.monospaced().weight(.semibold))
-                      .textSelection(.enabled)
-                    RelayPill(
-                      text: isStillActive ? "Active" : "Revoked / Ended",
-                      tint: isStillActive ? .green : .secondary
-                    )
-                    Text(entry.origin)
-                      .font(.caption)
-                      .foregroundStyle(.secondary)
-                      .lineLimit(1)
-                  }
-                  let pairedDate = Date(timeIntervalSince1970: TimeInterval(entry.pairedAtEpoch))
-                  let sourcesText =
-                    entry.sources.isEmpty
-                    ? "No sources"
-                    : entry.sources.map(\.displayName).joined(separator: ", ")
-                  Text(
-                    "Paired \(pairedDate.formatted(date: .abbreviated, time: .shortened)) • \(sourcesText)"
-                  )
-                  .font(.caption2)
-                  .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if let liveGrant {
-                  Button("Revoke") {
-                    Task { await mcpVM.revokeGrant(liveGrant) }
-                  }
-                  .controlSize(.small)
-                  .disabled(mcpVM.isCloudBusy)
-                }
-              }
-              .padding(8)
-              .background(
-                Color(nsColor: .windowBackgroundColor).opacity(0.45),
-                in: RoundedRectangle(cornerRadius: 6)
-              )
-            }
-          }
         }
       }
     }

@@ -7,6 +7,7 @@ import RelayCore
 #endif
 
 public struct ImmichTwoWaySyncOptions: Codable, Sendable, Equatable {
+  public var preferredLibrary: PreferredLibrary?
   public var importNewAssets: Bool
   public var syncFavorites: Bool
   public var syncAlbums: Bool
@@ -24,7 +25,8 @@ public struct ImmichTwoWaySyncOptions: Codable, Sendable, Equatable {
     self.syncDatesAndLocations = syncDatesAndLocations
   }
 
-  public init(from config: DestinationConfig) {
+  public init(from config: DestinationConfig, preferredLibrary: PreferredLibrary = .immich) {
+    self.preferredLibrary = preferredLibrary
     self.importNewAssets = config.immichTwoWayImportNewAssets
     self.syncFavorites = config.immichTwoWayFavorites
     self.syncAlbums = config.immichTwoWayAlbums
@@ -217,10 +219,10 @@ public actor ImmichTwoWaySyncEngine {
     let localByID = Dictionary(uniqueKeysWithValues: localAssets.map { ($0.localIdentifier, $0) })
 
     let existingEntries = await destination.allIndexedAssets()
-    let knownSHA1s = Set(existingEntries.compactMap(\.primarySHA1Base64))
+    var knownSHA1s = Set(existingEntries.compactMap(\.primarySHA1Base64))
 
     var albumMapByImmichAssetID: [String: [String]] = [:]
-    if options.syncAlbums || options.importNewAssets {
+    if options.syncAlbums {
       if let remoteAlbums = try? await destination.listRemoteAlbums() {
         for album in remoteAlbums {
           let detailed = (try? await destination.getRemoteAlbum(id: album.id)) ?? album
@@ -234,9 +236,9 @@ public actor ImmichTwoWaySyncEngine {
     for remote in remoteAssets where remote.isTrashed != true {
       if let indexed = await destination.indexedAsset(forImmichID: remote.id) {
         report.skippedAlreadyIndexed += 1
-        if let localAsset = localByID[indexed.assetID] {
+        if indexed.immichAssetID == remote.id, let localAsset = localByID[indexed.assetID] {
           await applyMetadataDiffs(
-            remote: remote, local: localAsset, report: &report)
+            remote: remote, local: localAsset, indexed: indexed, report: &report)
           if options.syncAlbums, let targetAlbums = albumMapByImmichAssetID[remote.id] {
             let localSet = Set(localAsset.albumNames)
             for albumName in targetAlbums where !localSet.contains(albumName) {
@@ -270,11 +272,30 @@ public actor ImmichTwoWaySyncEngine {
         let origName =
           remote.originalFileName?.isEmpty == false
           ? remote.originalFileName! : "\(remote.id).jpg"
+        guard origName != ".", origName != "..", !origName.contains("/"),
+          !origName.contains("\0")
+        else {
+          report.errors.append("Skipped an import with an invalid file name.")
+          continue
+        }
         let tmpFile = tempDir.appendingPathComponent(origName)
         try await destination.downloadOriginal(assetID: remote.id, to: tmpFile)
 
-        let sha1 = (try? DigestUtils.sha1Base64(fileURL: tmpFile)) ?? remote.checksum
-        let sha256 = (try? DigestUtils.sha256Hex(fileURL: tmpFile)) ?? UUID().uuidString
+        let sha1 = try DigestUtils.sha1Base64(fileURL: tmpFile)
+        guard remote.checksum == nil || remote.checksum == sha1 else {
+          report.errors.append("An Immich original changed during import. Retry the sync.")
+          continue
+        }
+        guard !knownSHA1s.contains(sha1) else {
+          report.skippedAlreadyIndexed += 1
+          continue
+        }
+        let sha256 = try DigestUtils.sha256Hex(fileURL: tmpFile)
+        if try inventoryStore.hasVerifiedOriginal(sha256: sha256) {
+          knownSHA1s.insert(sha1)
+          report.skippedAlreadyIndexed += 1
+          continue
+        }
         let byteSize =
           (try? FileManager.default.attributesOfItem(atPath: tmpFile.path)[.size] as? Int64) ?? 0
         let isVideo = (remote.type ?? "").uppercased() == "VIDEO"
@@ -293,6 +314,7 @@ public actor ImmichTwoWaySyncEngine {
           albumNames: options.syncAlbums ? albums : []
         )
 
+        knownSHA1s.insert(sha1)
         let comp = ManifestComponent(
           role: isVideo ? "original_video" : "original_photo",
           filename: origName,
@@ -370,6 +392,7 @@ public actor ImmichTwoWaySyncEngine {
   private func applyMetadataDiffs(
     remote: ImmichRemoteAsset,
     local: PhotosAssetDescriptor,
+    indexed: ImmichIndexedAsset,
     report: inout TwoWaySyncReport
   ) async {
     var favUpdate: Bool?
@@ -377,24 +400,18 @@ public actor ImmichTwoWaySyncEngine {
     var latUpdate: Double?
     var lonUpdate: Double?
 
-    if options.syncFavorites, let remoteFav = remote.isFavorite, remoteFav != local.isFavorite {
-      favUpdate = remoteFav
+    let edits = LibraryEdits(
+      baseline: indexed.manifest, localFavorite: local.isFavorite,
+      localDate: local.creationDate, latitude: local.latitude, longitude: local.longitude,
+      remote: remote, preferred: options.preferredLibrary ?? .immich)
+    if options.syncFavorites && edits.favorite == .immich {
+      favUpdate = remote.isFavorite
     }
-
     if options.syncDatesAndLocations {
-      if let remoteDate = Self.parseISO(remote.exifInfo?.dateTimeOriginal)
-        ?? Self.parseISO(remote.fileCreatedAt),
-        abs(remoteDate.timeIntervalSince(local.creationDate)) > 2.0
-      {
-        dateUpdate = remoteDate
-      }
-      if let rLat = remote.exifInfo?.latitude, let rLon = remote.exifInfo?.longitude {
-        let diffLat = abs(rLat - (local.latitude ?? 999))
-        let diffLon = abs(rLon - (local.longitude ?? 999))
-        if local.latitude == nil || diffLat > 0.0001 || diffLon > 0.0001 {
-          latUpdate = rLat
-          lonUpdate = rLon
-        }
+      if edits.date == .immich { dateUpdate = edits.remoteDate }
+      if edits.location == .immich {
+        latUpdate = remote.exifInfo?.latitude
+        lonUpdate = remote.exifInfo?.longitude
       }
     }
 
@@ -408,6 +425,14 @@ public actor ImmichTwoWaySyncEngine {
         latitude: latUpdate,
         longitude: lonUpdate
       )
+      var accepted = indexed
+      if let favUpdate { accepted.manifest?.isFavorite = favUpdate }
+      if let dateUpdate { accepted.manifest?.effectiveCreationDate = dateUpdate }
+      if let latUpdate, let lonUpdate {
+        accepted.manifest?.latitude = latUpdate
+        accepted.manifest?.longitude = lonUpdate
+      }
+      try await destination.recordExternalIndexUpdate(accepted)
       if favUpdate != nil { report.favoritesSyncedToApple += 1 }
       if dateUpdate != nil || latUpdate != nil { report.datesOrLocationsSyncedToApple += 1 }
     } catch {

@@ -1,4 +1,5 @@
 import Foundation
+import RelayReadModel
 
 public enum JSONHarnessLayout: Sendable {
   case mcpServers
@@ -23,19 +24,22 @@ public struct JSONInspectResult: Equatable, Sendable {
   public let conflictReason: String?
   public let remoteGatewayReason: String?
   public let existingEntryJSON: String?
+  public let assistantIdentity: MCPAssistantIdentity?
 
   public init(
     isConfigured: Bool,
     hasConflict: Bool,
     conflictReason: String?,
     remoteGatewayReason: String?,
-    existingEntryJSON: String?
+    existingEntryJSON: String?,
+    assistantIdentity: MCPAssistantIdentity? = nil
   ) {
     self.isConfigured = isConfigured
     self.hasConflict = hasConflict
     self.conflictReason = conflictReason
     self.remoteGatewayReason = remoteGatewayReason
     self.existingEntryJSON = existingEntryJSON
+    self.assistantIdentity = assistantIdentity
   }
 }
 
@@ -111,16 +115,20 @@ public struct JSONConfigEditor: Sendable {
     }
 
     guard let existingDict = rawExisting as? [String: Any] else {
-      let rawStr = String(describing: rawExisting)
       return JSONInspectResult(
         isConfigured: false,
         hasConflict: true,
         conflictReason: "Existing mac-relay entry is not a JSON object.",
         remoteGatewayReason: nil,
-        existingEntryJSON: rawStr
+        existingEntryJSON: nil
       )
     }
 
+    if let token = try expandedToken(existingDict, layout: layout, command: expectedCommand) {
+      return JSONInspectResult(
+        isConfigured: true, hasConflict: false, conflictReason: nil,
+        remoteGatewayReason: nil, existingEntryJSON: nil, assistantIdentity: .local(token: token))
+    }
     let existingJSON = try serializeCompactSortedJSON(existingDict)
     let canonical = canonicalEntry(layout: layout, command: expectedCommand, args: expectedArgs)
     if try entriesEqual(existingDict, canonical) {
@@ -141,7 +149,7 @@ public struct JSONConfigEditor: Sendable {
       hasConflict: true,
       conflictReason: reason,
       remoteGatewayReason: nil,
-      existingEntryJSON: existingJSON
+      existingEntryJSON: nil
     )
   }
 
@@ -150,7 +158,8 @@ public struct JSONConfigEditor: Sendable {
     layout: JSONHarnessLayout,
     command: String,
     args: [String],
-    replaceExisting: Bool
+    replaceExisting: Bool,
+    assistantToken: String? = nil
   ) throws -> JSONInstallEditResult {
     var root = try data.map(parseRootObject) ?? [:]
 
@@ -161,7 +170,12 @@ public struct JSONConfigEditor: Sendable {
     }
 
     var servers = try extractServersDictionary(from: root, layout: layout) ?? [:]
-    let canonical = canonicalEntry(layout: layout, command: command, args: args)
+    let launcher = try HarnessLauncher(token: assistantToken)
+    guard launcher.args == args else {
+      throw HarnessInstallerError.malformedConfiguration("Unexpected Mac Relay arguments.")
+    }
+    let canonical = canonicalEntry(
+      layout: layout, command: command, args: args, token: launcher.token)
 
     if let rawExisting = servers[Self.managedServerKey] {
       guard let existingDict = rawExisting as? [String: Any] else {
@@ -178,11 +192,13 @@ public struct JSONConfigEditor: Sendable {
       }
       let conflict = describeConflict(
         existing: existingDict, layout: layout, expectedCommand: command, expectedArgs: args)
-      guard replaceExisting else {
+      let managed = try isManaged(existingDict, layout: layout, command: command)
+      guard managed || replaceExisting else {
         throw HarnessInstallerError.conflictingEntry(conflict)
       }
 
-      let prevJSON = try serializeCompactSortedJSON(existingDict)
+      let prevJSON = managed ? nil : try serializeCompactSortedJSON(existingDict)
+      if let prevJSON { try HarnessLauncher.checkRestorable(prevJSON) }
       servers[Self.managedServerKey] = canonical
       root = try settingServersDictionary(servers, into: root, layout: layout)
       let outData = try serializePrettyJSON(root)
@@ -221,7 +237,6 @@ public struct JSONConfigEditor: Sendable {
     }
     var root = try parseRootObject(data)
     var servers = try extractServersDictionary(from: root, layout: layout) ?? [:]
-    let canonical = canonicalEntry(layout: layout, command: command, args: args)
 
     if let previousEntryJSON {
       let prevDict = try parseRootObject(Data(previousEntryJSON.utf8))
@@ -233,7 +248,7 @@ public struct JSONConfigEditor: Sendable {
         if try entriesEqual(currentDict, prevDict) {
           return JSONUndoEditResult(updatedData: data, changed: false, restoredPreviousEntry: false)
         }
-        guard try entriesEqual(currentDict, canonical) else {
+        guard try isManaged(currentDict, layout: layout, command: command) else {
           throw HarnessInstallerError.conflictingEntry(
             "Current mac-relay entry was modified externally; refusing to overwrite on undo."
           )
@@ -248,7 +263,8 @@ public struct JSONConfigEditor: Sendable {
     guard let currentRaw = servers[Self.managedServerKey] else {
       return JSONUndoEditResult(updatedData: data, changed: false, restoredPreviousEntry: false)
     }
-    guard let currentDict = currentRaw as? [String: Any], try entriesEqual(currentDict, canonical)
+    guard let currentDict = currentRaw as? [String: Any],
+      try isManaged(currentDict, layout: layout, command: command)
     else {
       throw HarnessInstallerError.conflictingEntry(
         "Current mac-relay entry was modified externally; refusing to remove on undo."
@@ -261,15 +277,48 @@ public struct JSONConfigEditor: Sendable {
     return JSONUndoEditResult(updatedData: outData, changed: true, restoredPreviousEntry: false)
   }
 
-  private func canonicalEntry(layout: JSONHarnessLayout, command: String, args: [String])
+  func expandedToken(data: Data, layout: JSONHarnessLayout, command: String) throws -> String? {
+    let root = try parseRootObject(data)
+    if layout == .openClaw && JSONDiffAndGatewayHelper.detectRemoteGateway(in: root) != nil {
+      return nil
+    }
+    guard
+      let entry = try extractServersDictionary(from: root, layout: layout)?[Self.managedServerKey]
+        as? [String: Any]
+    else { return nil }
+    return try expandedToken(entry, layout: layout, command: command)
+  }
+
+  private func expandedToken(
+    _ entry: [String: Any], layout: JSONHarnessLayout, command: String
+  ) throws -> String? {
+    guard let token = (entry["env"] as? [String: String])?[HarnessLauncher.environmentKey],
+      MCPLocalAssistantCredential(token: token) != nil
+    else { return nil }
+    let canonical = canonicalEntry(
+      layout: layout, command: command, args: HarnessLauncher.expandedArguments, token: token)
+    guard try entriesEqual(entry, canonical) else { return nil }
+    return token
+  }
+
+  private func isManaged(
+    _ entry: [String: Any], layout: JSONHarnessLayout, command: String
+  ) throws -> Bool {
+    let legacy = canonicalEntry(
+      layout: layout, command: command, args: HarnessLauncher.legacyArguments)
+    return try entriesEqual(entry, legacy)
+      || expandedToken(entry, layout: layout, command: command) != nil
+  }
+
+  private func canonicalEntry(
+    layout: JSONHarnessLayout, command: String, args: [String], token: String? = nil
+  )
     -> [String: Any]
   {
-    switch layout {
-    case .mcpServers, .openClaw:
-      return ["command": command, "args": args]
-    case .vsCodeUser:
-      return ["type": "stdio", "command": command, "args": args]
-    }
+    var entry: [String: Any] = ["command": command, "args": args]
+    if layout == .vsCodeUser { entry["type"] = "stdio" }
+    if let token { entry["env"] = [HarnessLauncher.environmentKey: token] }
+    return entry
   }
 
   private func parseRootObject(_ data: Data) throws -> [String: Any] {
@@ -283,7 +332,7 @@ public struct JSONConfigEditor: Sendable {
     do {
       parsed = try JSONSerialization.jsonObject(with: data, options: [])
     } catch {
-      throw HarnessInstallerError.malformedConfiguration(error.localizedDescription)
+      throw HarnessInstallerError.malformedConfiguration("Invalid JSON.")
     }
     guard let dict = parsed as? [String: Any] else {
       throw HarnessInstallerError.malformedConfiguration("Top-level JSON value must be an object.")
@@ -393,7 +442,7 @@ private enum JSONDiffAndGatewayHelper {
       let host = URL(string: topURL)?.host?.lowercased(),
       !localHosts.contains(host)
     {
-      return "gatewayUrl points to remote host '\(host)'."
+      return "gatewayUrl points to a remote host."
     }
     guard let gateway = root["gateway"] as? [String: Any] else { return nil }
     if let mode = gateway["mode"] as? String, mode.lowercased() == "remote" {
@@ -408,11 +457,11 @@ private enum JSONDiffAndGatewayHelper {
       let host = URL(string: urlString)?.host?.lowercased(),
       !localHosts.contains(host)
     {
-      return "gateway URL points to remote host '\(host)'."
+      return "gateway URL points to a remote host."
     }
     if let host = gateway["host"] as? String, !host.isEmpty, !localHosts.contains(host.lowercased())
     {
-      return "gateway.host points to remote host '\(host)'."
+      return "gateway.host points to a remote host."
     }
     return nil
   }
@@ -429,18 +478,9 @@ private enum JSONDiffAndGatewayHelper {
     case .vsCodeUser: prefixKey = "servers.mac-relay"
     }
     var lines = ["# Target key: \(prefixKey)"]
-    if let removed {
-      let redacted = redactEntry(removed)
-      let data = try JSONSerialization.data(
-        withJSONObject: redacted,
-        options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-      )
-      for line in String(decoding: data, as: UTF8.self).components(separatedBy: "\n") {
-        lines.append("- \(line)")
-      }
-    }
+    if removed != nil { lines.append("- \(prefixKey) <redacted>") }
     let addedData = try JSONSerialization.data(
-      withJSONObject: added,
+      withJSONObject: redactEntry(added),
       options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
     )
     for line in String(decoding: addedData, as: UTF8.self).components(separatedBy: "\n") {
@@ -450,22 +490,9 @@ private enum JSONDiffAndGatewayHelper {
   }
 
   private static func redactEntry(_ dict: [String: Any]) -> [String: Any] {
-    let sensitiveKeys: Set<String> = [
-      "env", "headers", "token", "secret", "apikey", "api_key", "password", "authorization",
-    ]
-    var copy: [String: Any] = [:]
-    for (key, value) in dict {
-      if sensitiveKeys.contains(key.lowercased()) {
-        if let nested = value as? [String: Any] {
-          var redactedNested: [String: String] = [:]
-          for nestedKey in nested.keys { redactedNested[nestedKey] = "<redacted>" }
-          copy[key] = redactedNested
-        } else {
-          copy[key] = "<redacted>"
-        }
-      } else {
-        copy[key] = value
-      }
+    var copy = dict
+    if copy["env"] != nil {
+      copy["env"] = [HarnessLauncher.environmentKey: "<redacted>"]
     }
     return copy
   }

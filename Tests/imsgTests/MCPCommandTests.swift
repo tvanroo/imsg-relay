@@ -34,6 +34,87 @@ struct MCPCommandTests {
     let help = HelpPrinter.renderCommand(rootName: "imsg", spec: spec).joined(separator: "\n")
     #expect(help.contains("--policy-path"))
     #expect(help.contains("--fixture-dir"))
+    #expect(help.contains("--catalog-revision"))
+    #expect(help.contains("MAC_RELAY_MCP_ASSISTANT_TOKEN"))
+  }
+
+  @Test("Catalog 2 requires an explicit opt-in and valid launcher credential")
+  func catalogOptIn() throws {
+    let spec = try #require(CommandRouter().specs.first { $0.name == "mcp" })
+    let parser = CommandParser(signature: spec.signature)
+    let token = UUID().uuidString
+    let environment = ["MAC_RELAY_MCP_ASSISTANT_TOKEN": token]
+    for arguments in [[], ["--catalog-revision", "1"]] {
+      let values = try parser.parse(arguments: arguments)
+      #expect(try MCPCommand.credential(values: values, environment: environment) == nil)
+    }
+    let expanded = try parser.parse(arguments: ["--catalog-revision", "2"])
+    let credential = try #require(
+      try MCPCommand.credential(values: expanded, environment: environment))
+    #expect(credential.caller.catalogRevision == .expanded)
+    for invalid in [[:], ["MAC_RELAY_MCP_ASSISTANT_TOKEN": token + "-invalid"]] {
+      do {
+        _ = try MCPCommand.credential(values: expanded, environment: invalid)
+        Issue.record("Expected a missing or malformed token to be rejected")
+      } catch let error as MCPCommandError {
+        #expect(!error.description.contains(token))
+      }
+    }
+    #expect(throws: (any Error).self) {
+      let duplicate = try parser.parse(arguments: [
+        "--catalog-revision", "1", "--catalog-revision", "2",
+      ])
+      _ = try MCPCommand.credential(values: duplicate, environment: environment)
+    }
+    for revision in ["0", "3", "02", "-1", "expanded"] {
+      #expect(throws: (any Error).self) {
+        let values = try parser.parse(arguments: ["--catalog-revision", revision])
+        _ = try MCPCommand.credential(values: values, environment: environment)
+      }
+    }
+  }
+
+  @Test("Standalone fixture launcher advertises the chosen schema without granting new access")
+  func standaloneCatalog() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let policy = dir.appendingPathComponent("policy.json")
+    let spec = try #require(CommandRouter().specs.first { $0.name == "mcp" })
+    for revision in ["1", "2"] {
+      let values = try CommandParser(signature: spec.signature).parse(arguments: [
+        "--catalog-revision", revision, "--policy-path", policy.path, "--fixture-dir", dir.path,
+      ])
+      let token = UUID().uuidString
+      let input = Pipe()
+      let output = dir.appendingPathComponent("output-" + revision)
+      try Data().write(to: output)
+      let handle = try FileHandle(forWritingTo: output)
+      let requests = [
+        #"{"jsonrpc":"2.0","id":1,"method":"server/discover"}"#,
+        #"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"sources_list"}}"#,
+      ]
+      try input.fileHandleForWriting.write(
+        contentsOf: Data((requests.joined(separator: "\n") + "\n").utf8))
+      try input.fileHandleForWriting.close()
+      try await MCPCommand.run(
+        values: values, runtime: RuntimeOptions(parsedValues: values),
+        inputHandle: input.fileHandleForReading, outputHandle: handle,
+        environment: ["MAC_RELAY_MCP_ASSISTANT_TOKEN": token]
+      )
+      try handle.close()
+      let text = try String(contentsOf: output, encoding: .utf8)
+      #expect(!text.lowercased().contains(token.lowercased()))
+      let responses = try text.split(separator: "\n").map { try MCPJSONValue.parse(String($0)) }
+      let catalog = try #require(responses.first { $0["id"] == .int(2) })
+      let tools = try #require(catalog["result"]?["tools"]?.arrayValue)
+      #expect(tools.count == 6)
+      let list = try #require(tools.first { $0["name"] == .string("items_list") })
+      let options = list["inputSchema"]?["properties"]?["source"]?["enum"]?.arrayValue
+      #expect(options?.count == (revision == "2" ? 13 : 6))
+      let sources = try #require(responses.first { $0["id"] == .int(3) })
+      #expect(sources["result"]?["structuredContent"]?["sources"] == .array([]))
+    }
   }
 
   @Test("MCPCommand serves stdio JSON-RPC against --policy-path and --fixture-dir and exits on EOF")

@@ -116,6 +116,8 @@ public struct CloudSlotSummary: Equatable, Sendable {
   public let slot: Int
   public let lastSeen: Date?
   public let remoteSources: Set<MCPSource>
+  public let remoteContentSources: Set<MCPSource>
+  public let catalogRevision: Int
   public let isCurrentDevice: Bool
 
   public init(
@@ -123,13 +125,17 @@ public struct CloudSlotSummary: Equatable, Sendable {
     slot: Int,
     lastSeen: Date?,
     remoteSources: Set<MCPSource>,
-    isCurrentDevice: Bool
+    isCurrentDevice: Bool,
+    remoteContentSources: Set<MCPSource> = [],
+    catalogRevision: Int = 1
   ) {
     self.deviceId = deviceId
     self.slot = slot
     self.lastSeen = lastSeen
     self.remoteSources = remoteSources
     self.isCurrentDevice = isCurrentDevice
+    self.remoteContentSources = remoteContentSources
+    self.catalogRevision = catalogRevision
   }
 }
 
@@ -145,6 +151,16 @@ public struct CloudAuthorizedGrant: Equatable, Sendable {
   public let expiresAt: Date
   public let revokedAt: Date?
   public let isRevoked: Bool
+  public let grantRevision: Int
+  public let catalogRevision: Int
+  public let contentSources: Set<MCPSource>
+  public let requestedSources: Set<MCPSource>
+  public let requestedContentSources: Set<MCPSource>
+  public let pendingApproval: Bool
+
+  public func isActive(on deviceId: String, at date: Date) -> Bool {
+    self.deviceId == deviceId && !isRevoked && revokedAt == nil && expiresAt > date
+  }
 
   public init(
     grantId: String,
@@ -157,7 +173,13 @@ public struct CloudAuthorizedGrant: Equatable, Sendable {
     createdAt: Date? = nil,
     expiresAt: Date,
     revokedAt: Date? = nil,
-    isRevoked: Bool = false
+    isRevoked: Bool = false,
+    grantRevision: Int = 1,
+    catalogRevision: Int = 1,
+    contentSources: Set<MCPSource> = [],
+    requestedSources: Set<MCPSource>? = nil,
+    requestedContentSources: Set<MCPSource> = [],
+    pendingApproval: Bool = false
   ) {
     self.grantId = grantId
     self.clientId = clientId
@@ -170,6 +192,12 @@ public struct CloudAuthorizedGrant: Equatable, Sendable {
     self.expiresAt = expiresAt
     self.revokedAt = revokedAt
     self.isRevoked = isRevoked
+    self.grantRevision = grantRevision
+    self.catalogRevision = catalogRevision
+    self.contentSources = contentSources
+    self.requestedSources = requestedSources ?? sources
+    self.requestedContentSources = requestedContentSources
+    self.pendingApproval = pendingApproval
   }
 }
 
@@ -273,6 +301,7 @@ public enum CloudBridgeError: Error, Equatable, Sendable, LocalizedError {
   case pairingNotFound
   case pairingExpired
   case grantNotFound
+  case staleGrantRevision
   case invalidPolicy(String)
   case stalePolicyVersion(expectedGreaterThan: Int, got: Int)
   case licenseNotActive(CloudEntitlementState)
@@ -302,7 +331,9 @@ public enum CloudBridgeError: Error, Equatable, Sendable, LocalizedError {
     case .pairingExpired:
       return "Pairing request has expired."
     case .grantNotFound:
-      return "Authorized OAuth grant not found."
+      return "This assistant connection is no longer available."
+    case .staleGrantRevision:
+      return "This assistant’s access changed. Refresh the connection before saving again."
     case .invalidPolicy(let reason):
       return "Remote policy validation failed: \(reason)"
     case .stalePolicyVersion(let expected, let got):
@@ -310,6 +341,58 @@ public enum CloudBridgeError: Error, Equatable, Sendable, LocalizedError {
     case .licenseNotActive(let state):
       return "Cloud entitlement state '\(state.rawValue)' does not permit this operation."
     }
+  }
+}
+
+// MARK: - HTTP
+
+public struct CloudHTTPResponse: Equatable, Sendable {
+  public let statusCode: Int
+  public let headers: [String: String]
+  public let body: Data
+  public init(statusCode: Int, headers: [String: String] = [:], body: Data = Data()) {
+    self.statusCode = statusCode
+    self.headers = headers
+    self.body = body
+  }
+  public func headerValue(for name: String) -> String? {
+    headers.first { $0.key.lowercased() == name.lowercased() }?.value
+  }
+}
+
+public protocol CloudHTTPTransport: Sendable {
+  func send(_ request: URLRequest) async throws -> CloudHTTPResponse
+}
+
+public final class URLSessionCloudHTTPTransport: CloudHTTPTransport, @unchecked Sendable {
+  private let session: URLSession
+  public init(requestTimeout: TimeInterval = 15, resourceTimeout: TimeInterval = 30) {
+    let cfg = URLSessionConfiguration.ephemeral
+    cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+    cfg.urlCache = nil
+    cfg.httpCookieStorage = nil
+    cfg.httpShouldSetCookies = false
+    cfg.timeoutIntervalForRequest = requestTimeout
+    cfg.timeoutIntervalForResource = resourceTimeout
+    self.session = URLSession(configuration: cfg)
+  }
+  public func send(_ request: URLRequest) async throws -> CloudHTTPResponse {
+    let (data, res) = try await session.data(for: request)
+    guard let http = res as? HTTPURLResponse else {
+      throw LiveCloudClientError.invalidResponse("No HTTPURLResponse.")
+    }
+    var hdrs: [String: String] = [:]
+    for (k, v) in http.allHeaderFields { if let ks = k as? String { hdrs[ks] = "\(v)" } }
+    return CloudHTTPResponse(statusCode: http.statusCode, headers: hdrs, body: data)
+  }
+}
+
+public struct CloudManagementSession: Equatable, Sendable {
+  public let cookieValue, csrfToken, siteOrigin: String
+  public init(cookieValue: String, csrfToken: String, siteOrigin: String) {
+    self.cookieValue = cookieValue
+    self.csrfToken = csrfToken
+    self.siteOrigin = siteOrigin
   }
 }
 
@@ -353,6 +436,10 @@ public protocol CloudBridgeClientProtocol: Sendable {
   func issuePairingCode(deviceId: String) async throws -> CloudPairingRequest
   func confirmPairing(deviceId: String, requestId: String, approved: Bool) async throws
   func listGrants(deviceId: String) async throws -> [CloudAuthorizedGrant]
+  func updateGrant(
+    deviceId: String, grantId: String, grantRevision: Int, catalogRevision: Int,
+    sources: Set<MCPSource>, contentSources: Set<MCPSource>
+  ) async throws -> CloudAuthorizedGrant
   func revokeGrant(deviceId: String, grantId: String) async throws
   func syncRemotePolicy(deviceId: String, policy: MCPPolicySnapshot) async throws -> Int
   func requestManageLink(deviceId: String) async throws -> URL

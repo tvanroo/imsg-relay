@@ -1,4 +1,5 @@
 import Foundation
+import RelayReadModel
 
 public struct TOMLManagedEntry: Equatable, Sendable {
   public let command: String?
@@ -27,17 +28,20 @@ public struct TOMLInspectResult: Equatable, Sendable {
   public let isConfigured: Bool
   public let hasConflict: Bool
   public let conflictReason: String?
+  public let assistantIdentity: MCPAssistantIdentity?
 
   public init(
     entry: TOMLManagedEntry?,
     isConfigured: Bool,
     hasConflict: Bool,
-    conflictReason: String?
+    conflictReason: String?,
+    assistantIdentity: MCPAssistantIdentity? = nil
   ) {
     self.entry = entry
     self.isConfigured = isConfigured
     self.hasConflict = hasConflict
     self.conflictReason = conflictReason
+    self.assistantIdentity = assistantIdentity
   }
 }
 
@@ -85,6 +89,38 @@ public struct TOMLConfigEditor: Sendable {
     return "[mcp_servers.mac-relay]\ncommand = \(encodedCommand)\nargs = [\(encodedArgs)]"
   }
 
+  private func expandedBlock(command: String, token: String) -> String {
+    canonicalBlock(command: command, args: HarnessLauncher.expandedArguments)
+      + "\nenv = { \(HarnessLauncher.environmentKey) = \(TOMLValueDecoder.encodeBasicString(token)) }"
+  }
+
+  func expandedToken(content: String, command: String) throws -> String? {
+    guard let entry = extractManagedEntry(from: try TOMLScanner.parseDocument(content)).entry else {
+      return nil
+    }
+    return expandedToken(entry, command: command)
+  }
+
+  /// A noncanonical environment may contain additional client settings. Leave it untouched.
+  private func expandedToken(_ entry: TOMLManagedEntry, command: String) -> String? {
+    guard entry.command == command, entry.args == HarnessLauncher.expandedArguments,
+      let line = entry.rawBlock.split(separator: "\n").last,
+      let start = line.firstIndex(of: "{"),
+      let table = TOMLValueDecoder.decodeInlineTable(String(line[start...])),
+      let rawValue = table[HarnessLauncher.environmentKey],
+      let token = TOMLValueDecoder.decodeStringValue(rawValue),
+      MCPLocalAssistantCredential(token: token) != nil,
+      entry.rawBlock == expandedBlock(command: command, token: token)
+    else { return nil }
+    return token
+  }
+
+  private func isManaged(_ entry: TOMLManagedEntry, command: String) -> Bool {
+    (entry.command == command && entry.args == HarnessLauncher.legacyArguments
+      && !entry.hasExtraKeys)
+      || expandedToken(entry, command: command) != nil
+  }
+
   public func inspect(
     _ content: String,
     expectedCommand: String,
@@ -97,6 +133,11 @@ public struct TOMLConfigEditor: Sendable {
         entry: nil, isConfigured: false, hasConflict: false, conflictReason: nil)
     }
 
+    if let token = expandedToken(entry, command: expectedCommand) {
+      return TOMLInspectResult(
+        entry: nil, isConfigured: true, hasConflict: false, conflictReason: nil,
+        assistantIdentity: .local(token: token))
+    }
     if entry.command == expectedCommand && entry.args == expectedArgs && !entry.hasExtraKeys {
       return TOMLInspectResult(
         entry: entry, isConfigured: true, hasConflict: false, conflictReason: nil)
@@ -118,15 +159,23 @@ public struct TOMLConfigEditor: Sendable {
     to content: String,
     command: String,
     args: [String],
-    replaceExisting: Bool
+    replaceExisting: Bool,
+    assistantToken: String? = nil
   ) throws -> TOMLInstallEditResult {
     let doc = try TOMLScanner.parseDocument(content)
-    let block = canonicalBlock(command: command, args: args)
+    let launcher = try HarnessLauncher(token: assistantToken)
+    guard launcher.args == args else {
+      throw HarnessInstallerError.malformedConfiguration("Unexpected Mac Relay arguments.")
+    }
+    let block =
+      assistantToken.map { expandedBlock(command: command, token: $0) }
+      ?? canonicalBlock(command: command, args: args)
     let found = extractManagedEntry(from: doc)
 
     if let entry = found.entry {
       let inspection = try inspect(content, expectedCommand: command, expectedArgs: args)
-      if inspection.isConfigured {
+      let managed = isManaged(entry, command: command)
+      if managed && inspection.isConfigured && inspection.assistantIdentity == launcher.identity {
         return TOMLInstallEditResult(
           updatedContent: content,
           previousEntryTOML: nil,
@@ -134,12 +183,13 @@ public struct TOMLConfigEditor: Sendable {
           redactedDiff: "# No changes required; [mcp_servers.mac-relay] is already configured."
         )
       }
-      guard replaceExisting else {
+      guard managed || replaceExisting else {
         throw HarnessInstallerError.conflictingEntry(
           inspection.conflictReason ?? "Existing [mcp_servers.mac-relay] entry differs."
         )
       }
 
+      if !managed { try HarnessLauncher.checkRestorable(entry.rawBlock) }
       var updatedLines: [String]
       if entry.isInlineUnderParent {
         updatedLines = removeRanges(in: doc.lines, ranges: found.ranges)
@@ -154,7 +204,7 @@ public struct TOMLConfigEditor: Sendable {
       let diff = formatRedactedDiff(removed: entry.rawBlock, added: block)
       return TOMLInstallEditResult(
         updatedContent: updated,
-        previousEntryTOML: entry.rawBlock,
+        previousEntryTOML: managed ? nil : entry.rawBlock,
         changed: true,
         redactedDiff: diff
       )
@@ -193,7 +243,7 @@ public struct TOMLConfigEditor: Sendable {
           updatedContent: content, changed: false, restoredPreviousEntry: false)
       }
       if let entry = found.entry {
-        guard entry.command == command && entry.args == args && !entry.hasExtraKeys else {
+        guard isManaged(entry, command: command) else {
           throw HarnessInstallerError.conflictingEntry(
             "Current [mcp_servers.mac-relay] was modified externally; refusing to overwrite on undo."
           )
@@ -240,7 +290,7 @@ public struct TOMLConfigEditor: Sendable {
       return TOMLUndoEditResult(
         updatedContent: content, changed: false, restoredPreviousEntry: false)
     }
-    guard entry.command == command && entry.args == args && !entry.hasExtraKeys else {
+    guard isManaged(entry, command: command) else {
       throw HarnessInstallerError.conflictingEntry(
         "Current [mcp_servers.mac-relay] was modified externally; refusing to remove on undo."
       )
@@ -390,35 +440,16 @@ public struct TOMLConfigEditor: Sendable {
 
   private func formatRedactedDiff(removed: String?, added: String?) -> String {
     var out: [String] = []
-    if let removed {
-      for line in redactTOMLBlock(removed).components(separatedBy: "\n") {
-        out.append("- \(line)")
-      }
-    }
+    if removed != nil { out.append("- [mcp_servers.mac-relay] <redacted>") }
     if let added {
       for line in added.components(separatedBy: "\n") {
-        out.append("+ \(line)")
+        if line.hasPrefix("env = ") {
+          out.append("+ env = { \(HarnessLauncher.environmentKey) = \"<redacted>\" }")
+        } else {
+          out.append("+ \(line)")
+        }
       }
     }
     return out.joined(separator: "\n")
-  }
-
-  private func redactTOMLBlock(_ raw: String) -> String {
-    var inEnv = false
-    return raw.components(separatedBy: "\n").map { line in
-      let trimmed = line.trimmingCharacters(in: .whitespaces)
-      if trimmed.hasPrefix("[") {
-        inEnv = trimmed.contains(".env]")
-        return line
-      }
-      if inEnv || trimmed.hasPrefix("token") || trimmed.hasPrefix("secret")
-        || trimmed.hasPrefix("api_key")
-      {
-        if let eq = line.firstIndex(of: "=") {
-          return String(line[...eq]) + " \"<redacted>\""
-        }
-      }
-      return line
-    }.joined(separator: "\n")
   }
 }

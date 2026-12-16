@@ -36,6 +36,14 @@ public final class SourcesInventoryStore: @unchecked Sendable {
     try migrate()
   }
 
+  /// A verified revision at one destination says nothing about the other copies.
+  public convenience init(
+    destinationID: String, directory: URL = RelayCorePaths.appSupportDirectory
+  ) throws {
+    let key = DigestUtils.sha256Hex(string: destinationID)
+    try self.init(path: directory.appendingPathComponent("sources-" + key + ".sqlite").path)
+  }
+
   private func migrate() throws {
     try queue.sync {
       try db.execute(
@@ -200,5 +208,116 @@ public final class SourcesInventoryStore: @unchecked Sendable {
       status: status,
       updatedAt: Date(timeIntervalSince1970: updated)
     )
+  }
+}
+
+extension SourcesInventoryStore {
+  private static func legacyFileExists(at url: URL) throws -> Bool {
+    do {
+      let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+      guard attributes[.type] as? FileAttributeType == .typeRegular else {
+        throw CocoaError(.fileReadUnsupportedScheme)
+      }
+      return true
+    } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+      return false
+    }
+  }
+
+  /// Pin the original primary for each source before the first storage edit.
+  /// No matching primary is a durable decision too. Never infer an owner from a
+  /// later backup, an added destination, or the order of the storage list.
+  public static func prepareLegacyMigration(
+    config: MultiRelayConfig, directory: URL = RelayCorePaths.appSupportDirectory
+  ) throws {
+    let legacy = directory.appendingPathComponent("sources-state.sqlite")
+    guard try legacyFileExists(at: legacy) else { return }
+    let registry = try Connection(directory.appendingPathComponent("sources-migration.sqlite").path)
+    registry.busyTimeout = 2
+    try registry.transaction(.immediate) {
+      try registry.execute(
+        """
+        CREATE TABLE IF NOT EXISTS original_primary (
+          kind TEXT PRIMARY KEY, destination_id TEXT
+        )
+        """)
+      let sources: [(ArchiveSource, PipelineKind)] = [
+        (.voiceMemos, .voiceMemos), (.notes, .appleNotes), (.contacts, .contactsSnapshot),
+      ]
+      for (source, kind) in sources {
+        let owner = config.primaryID(for: source).flatMap { id -> String? in
+          let matches = config.destinations.filter { $0.id == id }
+          guard !id.isEmpty, matches.count == 1, source.accepts(matches[0].kind) else { return nil }
+          return id
+        }
+        try registry.run(
+          "INSERT OR IGNORE INTO original_primary(kind,destination_id) VALUES(?,?)",
+          kind.rawValue, owner)
+      }
+    }
+  }
+
+  /// Each target commits its import and receipt together. A crash may leave
+  /// other targets outstanding, but never overwrites a newer scoped row or
+  /// copies more records from the shared store after a successful migration.
+  public static func migrateLegacyIfNeeded(
+    config: MultiRelayConfig, directory: URL = RelayCorePaths.appSupportDirectory,
+    destinationID: String? = nil
+  ) throws {
+    let legacy = directory.appendingPathComponent("sources-state.sqlite")
+    guard try legacyFileExists(at: legacy) else { return }
+    try prepareLegacyMigration(config: config, directory: directory)
+    let registry = try Connection(
+      directory.appendingPathComponent("sources-migration.sqlite").path, readonly: true)
+    registry.busyTimeout = 2
+    let query = try registry.prepare(
+      "SELECT kind,destination_id FROM original_primary WHERE destination_id IS NOT NULL")
+    var owners: [String: [String]] = [:]
+    while let row = try query.failableNext() {
+      guard let kind = row[0] as? String, let id = row[1] as? String,
+        destinationID == nil || id == destinationID
+      else { continue }
+      owners[id, default: []].append(kind)
+    }
+    var firstError: Error?
+    for (id, kinds) in owners {
+      do {
+        let target = try SourcesInventoryStore(destinationID: id, directory: directory)
+        try target.importLegacy(legacy, kinds: kinds)
+      } catch {
+        if firstError == nil { firstError = error }
+      }
+    }
+    if let firstError { throw firstError }
+  }
+
+  private func importLegacy(_ legacy: URL, kinds: [String]) throws {
+    try queue.sync {
+      try db.execute("CREATE TABLE IF NOT EXISTS migration_receipts (name TEXT PRIMARY KEY)")
+      if try db.scalar("SELECT 1 FROM migration_receipts WHERE name = 'legacy-v1'") != nil {
+        return
+      }
+      try db.run("ATTACH DATABASE ? AS previous", legacy.absoluteString + "?mode=ro")
+      defer { try? db.execute("DETACH DATABASE previous") }
+      try db.transaction(.immediate) {
+        if try db.scalar("SELECT 1 FROM migration_receipts WHERE name = 'legacy-v1'") != nil {
+          return
+        }
+        for kind in kinds {
+          try db.run(
+            """
+            INSERT INTO main.source_items (
+              item_key,source_kind,relative_dir,current_revision_name,current_revision_number,
+              current_fingerprint,status,updated_at
+            )
+            SELECT item_key,source_kind,relative_dir,current_revision_name,current_revision_number,
+                   current_fingerprint,status,updated_at
+            FROM previous.source_items WHERE source_kind = ?
+            ON CONFLICT(item_key) DO NOTHING
+            """, kind)
+        }
+        try db.run("INSERT INTO migration_receipts(name) VALUES ('legacy-v1')")
+      }
+    }
   }
 }

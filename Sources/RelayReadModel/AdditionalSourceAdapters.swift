@@ -2,20 +2,19 @@ import AdditionalSourcesCore
 import Foundation
 import IMsgRelayCore
 import RelayCore
-import SQLite
 
 // MARK: - Live Notes Adapter
 
 public enum NotesProjectionHelper {
   public static func normalize(note: AppleNoteRecord) -> NormalizedSourceRecord {
     let timestamp = note.modifiedAt.timeIntervalSince1970 > 0 ? note.modifiedAt : note.createdAt
-    let title =
-      note.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      ? "Untitled Note" : note.title
+    let title = ReaderPrivacy.clean(note.title).nilIfEmpty ?? "Untitled Note"
+    let folder = ReaderPrivacy.clean(note.folderName ?? "")
+    let body = ReaderPrivacy.clean(note.bodyText)
+    // A snippet can be a shortened copy of a suppressed body.
     let snippetSource =
-      note.snippet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      ? note.bodyText : note.snippet
-    let folder = note.folderName ?? ""
+      body.isEmpty && !note.bodyText.isEmpty
+      ? "" : (ReaderPrivacy.clean(note.snippet).nilIfEmpty ?? body)
 
     return NormalizedSourceRecord(
       source: .notes,
@@ -24,8 +23,8 @@ public enum NotesProjectionHelper {
       title: title,
       snippet: snippetSource,
       hasPreview: false,
-      searchableFields: [title, folder, note.bodyText],
-      payload: .note(text: note.bodyText, folder: folder)
+      searchableFields: [title, folder, body],
+      payload: .note(text: body, folder: folder)
     )
   }
 }
@@ -38,18 +37,43 @@ public final class NotesSourceAdapter: NotesSourceReading, @unchecked Sendable {
   }
 
   public func listNotes() async throws -> [NormalizedSourceRecord] {
-    let notes = try AppleNotesSource.readNotesReadOnly(databasePath: databasePath)
-    return notes.map(NotesProjectionHelper.normalize(note:))
-      .sorted(by: NormalizedSourceRecord.newestFirstOrder)
+    try records(matching: nil).sorted(by: NormalizedSourceRecord.newestFirstOrder)
   }
 
   public func readNote(matching keyMatch: MCPRecordKeyMatch) async throws -> NormalizedSourceRecord?
   {
-    let notes = try AppleNotesSource.readNotesReadOnly(databasePath: databasePath)
-    guard let match = notes.first(where: { keyMatch.matches($0.noteID) }) else {
-      return nil
+    try records(matching: keyMatch).first
+  }
+
+  private func records(matching match: MCPRecordKeyMatch?) throws -> [NormalizedSourceRecord] {
+    let deadline = ContinuousClock.now.advanced(by: .milliseconds(900))
+    let db = try ReadOnlyStore(URL(fileURLWithPath: databasePath))
+    guard
+      var sql = try AppleNotesSource.eligibleNotesQuery(
+        objectColumns: db.columns("ZICCLOUDSYNCINGOBJECT"), dataColumns: db.columns("ZICNOTEDATA"))
+    else { throw ReaderError.unsupported }
+    var bindings: [ReaderValue] = []
+    if case .exact(let key) = match {
+      sql += " AND o.ZIDENTIFIER = ?"
+      bindings.append(.text(key))
     }
-    return NotesProjectionHelper.normalize(note: match)
+    sql += " ORDER BY o.ZMODIFICATIONDATE1 DESC, o.Z_PK DESC LIMIT 250"
+    let rows = try db.rows(sql, bindings)
+    var records: [NormalizedSourceRecord] = []
+    for row in rows {
+      try Task.checkCancellation()
+      guard ContinuousClock.now < deadline else { throw ReaderError.busy }
+      guard let id = row.string("noteID"), match?.matches(id) != false,
+        let note = AppleNotesSource.decodeNote(
+          id: id, title: row.string("title"), snippet: row.string("snippet"),
+          created: row.double("created"), modified: row.double("modified"),
+          folder: row.string("folder"), data: row.data("body"))
+      else { continue }
+      records.append(NotesProjectionHelper.normalize(note: note))
+    }
+    try Task.checkCancellation()
+    guard ContinuousClock.now < deadline else { throw ReaderError.busy }
+    return uniqueRecords(records)
   }
 }
 
@@ -79,17 +103,11 @@ public struct VoiceMemoRecord: Equatable, Sendable, Codable {
 
 public enum VoiceMemosProjectionHelper {
   public static func normalize(memo: VoiceMemoRecord) -> NormalizedSourceRecord {
-    let title =
-      memo.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      ? "Voice Memo" : memo.title
-    let snippet =
-      memo.transcript?.trimmingCharacters(in: .whitespacesAndNewlines)
-      .nilIfEmpty ?? "Duration: \(memo.durationMs / 1000)s"
-
+    let title = ReaderPrivacy.clean(memo.title).nilIfEmpty ?? "Voice Memo"
+    let transcript = ReaderPrivacy.clean(memo.transcript ?? "").nilIfEmpty
+    let snippet = transcript ?? "Duration: \(memo.durationMs / 1000)s"
     var searchFields = [title]
-    if let transcript = memo.transcript {
-      searchFields.append(transcript)
-    }
+    if let transcript { searchFields.append(transcript) }
 
     return NormalizedSourceRecord(
       source: .voiceMemos,
@@ -99,7 +117,7 @@ public enum VoiceMemosProjectionHelper {
       snippet: snippet,
       hasPreview: false,
       searchableFields: searchFields,
-      payload: .voiceMemo(durationMs: memo.durationMs, transcript: memo.transcript)
+      payload: .voiceMemo(durationMs: memo.durationMs, transcript: transcript)
     )
   }
 }
@@ -115,147 +133,114 @@ public final class VoiceMemosSourceAdapter: VoiceMemosSourceReading, @unchecked 
   }
 
   public func listVoiceMemos() async throws -> [NormalizedSourceRecord] {
-    let records = try readMetadataOnly()
-    return records.map(VoiceMemosProjectionHelper.normalize(memo:))
-      .sorted(by: NormalizedSourceRecord.newestFirstOrder)
+    try records(matching: nil).sorted(by: NormalizedSourceRecord.newestFirstOrder)
   }
 
   public func readVoiceMemo(matching keyMatch: MCPRecordKeyMatch) async throws
     -> NormalizedSourceRecord?
   {
-    let records = try readMetadataOnly()
-    guard let match = records.first(where: { keyMatch.matches($0.recordingID) }) else {
-      return nil
-    }
-    return VoiceMemosProjectionHelper.normalize(memo: match)
+    try records(matching: keyMatch).first
   }
 
-  /// Reads ONLY directory metadata and CloudRecordings.db SQLite metadata.
-  /// Never reads audio bytes or runs transcription.
-  private func readMetadataOnly() throws -> [VoiceMemoRecord] {
-    let fm = FileManager.default
-    guard fm.fileExists(atPath: recordingsDirectory.path) else {
-      throw MCPErrorPayload.tccRequired()
+  // A file alone is not proof that a recording is active. Never scan the recordings
+  // directory or open an audio path, even if the index is missing, busy or unsupported.
+  private func records(matching match: MCPRecordKeyMatch?) throws -> [NormalizedSourceRecord] {
+    let deadline = ContinuousClock.now.advanced(by: .milliseconds(900))
+    guard recordingsDirectory.isFileURL,
+      try recordingsDirectory.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false
+    else { throw ReaderError.denied }
+    let db = try ReadOnlyStore(recordingsDirectory.appendingPathComponent("CloudRecordings.db"))
+    let columns = try db.columns("ZCLOUDRECORDING")
+    var conditions = try Self.eligibility(columns)
+    var bindings: [ReaderValue] = []
+    if case .exact(let key) = match {
+      guard filename(key) == key else { return [] }
+      conditions.append("ZPATH IN (?, ?)")
+      bindings = [.text(key), .text(recordingsDirectory.appendingPathComponent(key).path)]
     }
-
-    let dbMeta = loadSQLiteMetadata()
-    let dirEntries =
-      (try? fm.contentsOfDirectory(
-        at: recordingsDirectory,
-        includingPropertiesForKeys: [
-          .isRegularFileKey, .creationDateKey, .contentModificationDateKey,
-        ],
-        options: [.skipsHiddenFiles]
-      )) ?? []
-
-    var byID: [String: VoiceMemoRecord] = [:]
-
-    for url in dirEntries where Self.allowedExtensions.contains(url.pathExtension.lowercased()) {
-      let filename = url.lastPathComponent
-      let attrs = try? fm.attributesOfItem(atPath: url.path)
-      let fileDate = (attrs?[.modificationDate] as? Date) ?? (attrs?[.creationDate] as? Date)
-      let meta = dbMeta[filename]
-      let title = meta?.title ?? url.deletingPathExtension().lastPathComponent
-      let recordedAt = meta?.recordedAt ?? fileDate
-      let durationMs = max(0, Int(((meta?.durationSeconds ?? 0) * 1000.0).rounded()))
-      byID[filename] = VoiceMemoRecord(
-        recordingID: filename,
-        title: title,
-        recordedAt: recordedAt,
-        durationMs: durationMs,
-        transcript: meta?.transcript
-      )
-    }
-
-    for (filename, meta) in dbMeta where byID[filename] == nil {
-      let title =
-        meta.title ?? URL(fileURLWithPath: filename).deletingPathExtension().lastPathComponent
-      let durationMs = max(0, Int(((meta.durationSeconds ?? 0) * 1000.0).rounded()))
-      byID[filename] = VoiceMemoRecord(
-        recordingID: filename,
-        title: title,
-        recordedAt: meta.recordedAt,
-        durationMs: durationMs,
-        transcript: meta.transcript
-      )
-    }
-
-    return Array(byID.values)
-  }
-
-  private struct SQLiteMemoMeta {
-    let title: String?
-    let recordedAt: Date?
-    let durationSeconds: Double?
-    let transcript: String?
-  }
-
-  private func loadSQLiteMetadata() -> [String: SQLiteMemoMeta] {
-    let dbURL = recordingsDirectory.appendingPathComponent("CloudRecordings.db")
-    guard FileManager.default.fileExists(atPath: dbURL.path),
-      let db = try? Connection(dbURL.path, readonly: true)
-    else {
-      return [:]
-    }
-    try? db.execute("PRAGMA query_only = ON;")
-
-    var columns: Set<String> = []
-    if let tableInfo = try? db.prepare("PRAGMA table_info(ZCLOUDRECORDING)") {
-      for row in tableInfo {
-        if let col = row[1] as? String {
-          columns.insert(col.uppercased())
-        }
-      }
-    }
-    guard columns.contains("ZPATH") else { return [:] }
-
-    let labelCol = columns.contains("ZCUSTOMLABEL") ? "ZCUSTOMLABEL" : "NULL"
-    let dateCol = columns.contains("ZDATE") ? "ZDATE" : "NULL"
-    let durCol = columns.contains("ZDURATION") ? "ZDURATION" : "NULL"
-    let transcriptCol: String
-    if columns.contains("ZTRANSCRIPT") {
-      transcriptCol = "ZTRANSCRIPT"
-    } else if columns.contains("ZTRANSCRIPTION") {
-      transcriptCol = "ZTRANSCRIPTION"
-    } else if columns.contains("ZLOCALIZEDTRANSCRIPT") {
-      transcriptCol = "ZLOCALIZEDTRANSCRIPT"
-    } else {
-      transcriptCol = "NULL"
-    }
-
-    let sql = """
-      SELECT ZPATH, \(labelCol), \(dateCol), \(durCol), \(transcriptCol)
-      FROM ZCLOUDRECORDING
-      WHERE ZPATH IS NOT NULL
+    let label = columns.contains("ZCUSTOMLABEL") ? "ZCUSTOMLABEL" : "NULL"
+    let transcript =
+      ["ZTRANSCRIPT", "ZTRANSCRIPTION", "ZLOCALIZEDTRANSCRIPT"]
+      .first(where: columns.contains) ?? "NULL"
+    let rows = try db.rows(
       """
-    guard let stmt = try? db.prepare(sql) else { return [:] }
-
-    var result: [String: SQLiteMemoMeta] = [:]
-    for row in stmt {
-      guard let zpath = row[0] as? String, !zpath.isEmpty else { continue }
-      let filename = URL(fileURLWithPath: zpath).lastPathComponent
-      let label = (row[1] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-      let recordedAt = (row[2] as? Double).map { Date(timeIntervalSinceReferenceDate: $0) }
-      let duration = row[3] as? Double
-      let transcript: String?
-      if let text = row[4] as? String {
-        transcript = text.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-      } else if let blob = row[4] as? SQLite.Blob,
-        let utf8 = String(data: Data(blob.bytes), encoding: .utf8)
-      {
-        transcript = utf8.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-      } else {
-        transcript = nil
-      }
-
-      result[filename] = SQLiteMemoMeta(
-        title: label,
-        recordedAt: recordedAt,
-        durationSeconds: duration,
-        transcript: transcript
-      )
+      SELECT ZPATH, ZDATE, ZDURATION, \(label) AS label, \(transcript) AS transcript
+      FROM ZCLOUDRECORDING WHERE \(conditions.joined(separator: " AND "))
+      ORDER BY ZDATE DESC, Z_PK DESC LIMIT 250
+      """, bindings)
+    var records: [NormalizedSourceRecord] = []
+    for row in rows {
+      try Task.checkCancellation()
+      guard ContinuousClock.now < deadline else { throw ReaderError.busy }
+      guard let path = row.string("ZPATH"), let name = filename(path),
+        match?.matches(name) != false, let seconds = row.double("ZDATE"),
+        (-63_000_000_000.0...252_000_000_000.0).contains(seconds),
+        let duration = row.double("ZDURATION"), duration >= 0,
+        let durationMs = Int(exactly: (duration * 1000).rounded())
+      else { continue }
+      let text =
+        row.string("transcript")
+        ?? row.data("transcript").flatMap { String(data: $0, encoding: .utf8) }
+      let memo = VoiceMemoRecord(
+        recordingID: name, title: row.string("label") ?? "Voice Memo",
+        recordedAt: Date(timeIntervalSinceReferenceDate: seconds),
+        durationMs: durationMs, transcript: text)
+      records.append(VoiceMemosProjectionHelper.normalize(memo: memo))
     }
-    return result
+    try Task.checkCancellation()
+    guard ContinuousClock.now < deadline else { throw ReaderError.busy }
+    return uniqueRecords(records)
+  }
+
+  private func filename(_ path: String) -> String? {
+    guard path.utf8.count <= 4096,
+      !path.unicodeScalars.contains(where: {
+        CharacterSet.controlCharacters.contains($0)
+      })
+    else { return nil }
+    let name = (path as NSString).lastPathComponent
+    guard !name.isEmpty, !name.hasPrefix("."), !name.contains("\\"),
+      Self.allowedExtensions.contains((name as NSString).pathExtension.lowercased()),
+      path == name || path == recordingsDirectory.appendingPathComponent(name).path
+    else { return nil }
+    return name
+  }
+
+  private static func eligibility(_ columns: Set<String>) throws -> [String] {
+    let dates: Set<String> = [
+      "ZDELETIONDATE", "ZDELETEDDATE", "ZDELETEDAT", "ZDELETEDATE", "ZDATEDELETED",
+      "ZTRASHDATE", "ZTRASHEDDATE",
+    ]
+    let deleted: Set<String> = [
+      "ZDELETED", "ZISDELETED", "ZMARKEDFORDELETION", "ZTRASHED", "ZISTRASHED", "ZISINTRASH",
+    ]
+    let flags = deleted.union([
+      "ZLOCKED", "ZISLOCKED", "ZISPASSWORDPROTECTED", "ZISENCRYPTED", "ZISEXPIRED",
+      "ZISSENSITIVE", "ZISHIDDEN", "ZISPRIVATE",
+    ])
+    guard columns.isSuperset(of: ["Z_PK", "ZPATH", "ZDATE", "ZDURATION"]),
+      !columns.isDisjoint(with: dates.union(deleted))
+    else { throw ReaderError.unsupported }
+    var filters = ["typeof(ZPATH) = 'text'", "length(CAST(ZPATH AS BLOB)) BETWEEN 1 AND 4096"]
+    for column in columns.sorted() {
+      if dates.contains(column) || column == "ZEXPIRATIONDATE" {
+        filters.append("\(column) IS NULL")
+      } else if flags.contains(column) {
+        filters.append("\(column) = 0")
+      } else if ["DELET", "TRASH", "LOCK", "ENCRYPT", "EXPIR", "SENSITIVE", "HIDDEN", "PRIVAT"]
+        .contains(where: { column.contains($0) })
+      {
+        throw ReaderError.unsupported
+      }
+    }
+    return filters
+  }
+}
+
+// Two eligible rows with the same public identity cannot safely resolve to one detail.
+private func uniqueRecords(_ records: [NormalizedSourceRecord]) -> [NormalizedSourceRecord] {
+  Dictionary(grouping: records, by: \.rawRecordKey).values.compactMap {
+    $0.count == 1 ? $0.first : nil
   }
 }
 

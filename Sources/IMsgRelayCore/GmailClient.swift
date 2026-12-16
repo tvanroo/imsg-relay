@@ -40,11 +40,31 @@ public enum GmailClientError: Error, LocalizedError, Sendable {
 public actor LiveGmailClient: GmailAPIClient {
   private let oauth: GoogleOAuthClient
   private let session: URLSession
+  private let expectedMailbox: String?
+  private let beforeInsert: (@Sendable () async throws -> Void)?
   private var labelCache: [String: String] = [:]
 
-  public init(oauth: GoogleOAuthClient, session: URLSession = .shared) {
+  public init(
+    oauth: GoogleOAuthClient, session: URLSession = .shared,
+    expectedMailbox: String? = nil,
+    beforeInsert: (@Sendable () async throws -> Void)? = nil
+  ) {
+    self.expectedMailbox = expectedMailbox
+    self.beforeInsert = beforeInsert
     self.oauth = oauth
     self.session = session
+  }
+
+  private func verifiedToken(clientID: String) async throws -> String {
+    let token = try await oauth.validAccessToken(clientID: clientID)
+    if let expectedMailbox {
+      let actual = try await oauth.fetchUserEmail(accessToken: token)
+      guard
+        GoogleDestinationsStore.mailboxKey(actual)
+          == GoogleDestinationsStore.mailboxKey(expectedMailbox)
+      else { throw GoogleOAuthError.destinationMismatch }
+    }
+    return token
   }
 
   public func ensureLabels(names: [String], clientID: String) async throws -> [String: String] {
@@ -53,7 +73,7 @@ public actor LiveGmailClient: GmailAPIClient {
     ).sorted { $0.count < $1.count }
     let missingFromCache = unique.filter { labelCache[$0] == nil }
     if !missingFromCache.isEmpty {
-      let token = try await oauth.validAccessToken(clientID: clientID)
+      let token = try await verifiedToken(clientID: clientID)
       try await refreshLabelCache(accessToken: token)
 
       for name in unique where labelCache[name] == nil {
@@ -76,7 +96,7 @@ public actor LiveGmailClient: GmailAPIClient {
     threadID: String?,
     clientID: String
   ) async throws -> GmailImportResult {
-    let token = try await oauth.validAccessToken(clientID: clientID)
+    let token = try await verifiedToken(clientID: clientID)
     // Use `messages/insert` (not `messages/import`) because `messages/insert` explicitly supports
     // `threadId` for strict per-chat threading, respects `internalDateSource=dateHeader`,
     // and bypasses Gmail spam/filter rules.
@@ -107,7 +127,10 @@ public actor LiveGmailClient: GmailAPIClient {
     request.setValue("multipart/related; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
     request.httpBody = body
 
-    let data = try await sendWithRetry(request: request)
+    // A protected insert has a durable receipt before sending and cannot be replayed
+    // on a 5xx or other ambiguous response.
+    try await beforeInsert?()
+    let data = try await sendWithRetry(request: request, maxAttempts: beforeInsert == nil ? 4 : 1)
     struct ImportResponse: Decodable {
       let id: String
       let threadId: String?
@@ -130,7 +153,8 @@ public actor LiveGmailClient: GmailAPIClient {
   // MARK: - Private Helpers
 
   private func refreshLabelCache(accessToken: String) async throws {
-    var request = URLRequest(url: URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/labels")!)
+    var request = URLRequest(
+      url: URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/labels")!)
     request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
     let data = try await sendWithRetry(request: request)
     struct LabelsList: Decodable {
@@ -157,7 +181,8 @@ public actor LiveGmailClient: GmailAPIClient {
   }
 
   private func createLabel(name: String, accessToken: String) async throws -> String {
-    var request = URLRequest(url: URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/labels")!)
+    var request = URLRequest(
+      url: URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/labels")!)
     request.httpMethod = "POST"
     request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")

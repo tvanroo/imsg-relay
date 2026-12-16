@@ -77,6 +77,7 @@ struct GoogleAccountsView: View {
           if vm.isSignedIn {
             Text(vm.config.sourceSummary)
           }
+          VoicemailGmailSettings(vm: vm, account: nil)
           Text(
             "The Primary, Gmail, Filters, Attachments, Contacts and Backfill tabs apply to this account only."
           )
@@ -87,7 +88,7 @@ struct GoogleAccountsView: View {
         if vm.googleDestinations.isEmpty {
           RelayCard(title: "Add another inbox", systemImage: "envelope.badge") {
             Text(
-              "Keep work and personal copies separate. For a test, choose Messages and select just your own chat."
+              "New inboxes start with All Messages. Use Advanced conversation filters to exclude chats or select just your own."
             )
             Text("Each account has its own sign-in, Gmail label and delivery history.")
               .foregroundStyle(.secondary)
@@ -143,7 +144,10 @@ struct GoogleAccountsView: View {
           text: !connected ? "Sign in required" : account.isEnabled ? "Enabled" : "Off",
           tint: !connected ? .orange : account.isEnabled ? .green : .secondary)
       }
-      Text(account.config.sourceSummary)
+      Text(account.googleSourceSummary)
+      if account.hasVoicemail {
+        VoicemailGmailSettings(vm: vm, account: account)
+      }
       if let status = vm.googleStatuses[account.id], status != "Off" {
         Text(status).font(.callout).foregroundStyle(.secondary)
       }
@@ -184,7 +188,7 @@ struct GoogleAccountsView: View {
       let contacts = account.hasContacts ? "\n\n\(contactNotice)" : ""
       return Alert(
         title: Text("Enable delivery to \(account.config.userEmail)?"),
-        message: Text(account.config.sourceSummary + messages + contacts),
+        message: Text(account.googleSourceSummary + messages + contacts),
         primaryButton: .default(Text("Enable")) {
           Task { await vm.setGoogleEnabled(account, enabled: true) }
         },
@@ -204,6 +208,14 @@ struct GoogleAccountsView: View {
   }
 }
 
+extension GoogleDestination {
+  fileprivate var googleSourceSummary: String {
+    guard hasVoicemail else { return config.sourceSummary }
+    let prefix = hasMessages || hasContacts ? config.sourceSummary + " · " : ""
+    return prefix + "Voicemail (separate copy settings)"
+  }
+}
+
 private let messageNotice =
   "The first time you enable this relay, only new messages are copied. "
   + "When you resume, Mac Relay uses your current filters to copy messages you missed while it was off."
@@ -213,6 +225,23 @@ private let contactNotice =
   + "Message filters don’t limit which contacts it can update in Google."
 
 extension RelayConfig {
+  mutating func beginMessageSetup() {
+    if accountType == .personal { gmailTransport = .imapAppPassword }
+    setMessagesEnabled(true)
+    filterMode = .denylist
+  }
+
+  var hasChatFilters: Bool {
+    filterMode == .allowlist || !excludedChatIdentifiers.isEmpty || !excludedHandles.isEmpty
+  }
+
+  var needsChatSelection: Bool {
+    filterMode == .allowlist
+      && !(includedHandles + includedChatIdentifiers).contains {
+        !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      }
+  }
+
   fileprivate var chatReview: String {
     let chats = filterMode == .allowlist ? includedChatIdentifiers : excludedChatIdentifiers
     guard !chats.isEmpty else { return "" }
@@ -261,6 +290,8 @@ private struct GoogleAccountEditor: View {
   @State private var draft: GoogleDestination
   @State private var secret = ""
   @State private var imapPassword = ""
+  @State private var checkingIMAP = false
+  @State private var showChatFilters = false
   @State private var showAdvancedIMAP = false
   @State private var reconnect = false
   @State private var signInTask: Task<Void, Never>?
@@ -269,11 +300,11 @@ private struct GoogleAccountEditor: View {
     self.vm = vm
     let existing = vm.googleDestinations.first { $0.id == account.id }
     original = existing
-    var initial = account
-    if existing == nil && initial.config.accountType == .personal {
-      initial.config.gmailTransport = .imapAppPassword
-      initial.config.setMessagesEnabled(true)
+    var initial = existing ?? account
+    if existing == nil {
+      initial.config.beginMessageSetup()
     }
+    _showChatFilters = State(initialValue: initial.config.hasChatFilters)
     _draft = State(initialValue: initial)
   }
 
@@ -290,7 +321,7 @@ private struct GoogleAccountEditor: View {
       || draft.config.imapHost != original.config.imapHost
       || draft.config.imapPort != original.config.imapPort
       || clientID != original.config.oauthClientID || draft.hasMessages != original.hasMessages
-      || draft.hasContacts != original.hasContacts
+      || draft.hasContacts != original.hasContacts || draft.hasVoicemail != original.hasVoicemail
   }
 
   private var prepared: GoogleDestination {
@@ -305,6 +336,11 @@ private struct GoogleAccountEditor: View {
     return account
   }
 
+  private var canUseSavedPassword: Bool {
+    guard let original, prepared.matchesIMAPServer(of: original) else { return false }
+    return vm.hasSavedIMAPPassword(for: prepared)
+  }
+
   private var validationMessage: String? {
     // Check the policy as it would run, before opening the browser. Saving does not activate it.
     var candidate = prepared
@@ -312,13 +348,12 @@ private struct GoogleAccountEditor: View {
     let others = vm.googleDestinations.filter { $0.id != candidate.id }
     do {
       try GoogleDestinationsStore.validate(others + [candidate], primaryEmail: vm.config.userEmail)
-      if candidate.usesIMAPForMessages
-        && IMAPGmailClient.normalizeAppPassword(imapPassword).isEmpty
-        && !vm.hasSavedIMAPPassword(for: candidate)
-      {
-        return "Enter your 16-character Google App Password (or IMAP password)."
-      }
-      return nil
+      return candidate.usesIMAPForMessages
+        ? IMAPSetup.issue(account: candidate, password: imapPassword, saved: canUseSavedPassword)
+        : nil
+    } catch GoogleDestinationError.missingClient where candidate.usesIMAPForMessages {
+      return
+        "Contacts needs a Google sign-in. Set it up below or turn off contact enrichment for mail only."
     } catch {
       return error.localizedDescription
     }
@@ -338,38 +373,53 @@ private struct GoogleAccountEditor: View {
       }
       .padding(18)
       Divider()
-      Form {
-        accountFields
-        Section("Sources") {
-          MessagesSourceControl(config: $draft.config)
-          if draft.hasMessages {
-            TextField("Gmail label", text: $draft.config.rootLabel)
-            Text(messageNotice)
+      ScrollViewReader { scroll in
+        Form {
+          accountFields
+          Section("Sources") {
+            Toggle("Allow voicemail copies", isOn: $draft.hasVoicemail)
+            if draft.hasVoicemail {
+              Text(
+                "After saving, enable the account and choose when to start copying in Voicemail."
+              )
               .font(.callout).foregroundStyle(.secondary)
+            }
+            MessagesSourceControl(config: $draft.config)
+            if draft.hasMessages {
+              TextField("Gmail label", text: $draft.config.rootLabel)
+              Text(messageNotice)
+                .font(.callout).foregroundStyle(.secondary)
+            }
           }
-        }
-        if draft.hasMessages {
-          GoogleChatSelection(vm: vm, config: $draft.config)
-        }
-        Section("Contact enrichment") {
-          Toggle(
-            "Apple Contacts → Google Contacts", isOn: $draft.config.enableContactEnrichmentSync)
-          if draft.hasContacts {
+          if draft.hasMessages {
+            GoogleChatSelection(vm: vm, config: $draft.config, expanded: $showChatFilters)
+          }
+          Section("Contact enrichment") {
             Toggle(
-              "Update existing Google contacts only", isOn: $draft.config.updateExistingContactsOnly
-            )
-            Label(contactNotice, systemImage: "exclamationmark.triangle")
-              .foregroundStyle(.orange)
-              .fixedSize(horizontal: false, vertical: true)
+              "Apple Contacts → Google Contacts", isOn: $draft.config.enableContactEnrichmentSync)
+            if draft.hasContacts {
+              Toggle(
+                "Update existing Google contacts only",
+                isOn: $draft.config.updateExistingContactsOnly
+              )
+              if draft.usesIMAPForMessages {
+                Text("Contact updates require Google sign-in even when mail uses IMAP.")
+                  .font(.callout).foregroundStyle(.secondary)
+              }
+              Label(contactNotice, systemImage: "exclamationmark.triangle")
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+            }
           }
+          authenticationFields
         }
-        authenticationFields
+        .formStyle(.grouped)
+        .disabled(vm.googleBusy || checkingIMAP)
+        .onChange(of: draft.usesIMAPForMessages) { _, _ in imapPassword = "" }
+        .onChange(of: draft) { _, _ in vm.googleError = nil }
+        Divider()
+        footer(scroll)
       }
-      .formStyle(.grouped)
-      .disabled(vm.googleBusy)
-      .onChange(of: draft) { _, _ in vm.googleError = nil }
-      Divider()
-      footer
     }
     .frame(width: 570, height: 585)
     .background(Color(nsColor: .windowBackgroundColor))
@@ -402,33 +452,27 @@ private struct GoogleAccountEditor: View {
 
   private var authenticationFields: some View {
     Group {
-      if draft.hasMessages {
+      if draft.hasMessages || draft.hasVoicemail {
         Section("Mail delivery method") {
           Picker("Delivery", selection: $draft.config.gmailTransport) {
-            Text("IMAP + App Password (No Google Cloud)").tag(GmailTransportMode.imapAppPassword)
+            Text("IMAP with app password").tag(GmailTransportMode.imapAppPassword)
             Text("Google OAuth (Gmail API)").tag(GmailTransportMode.gmailAPI)
           }
 
           if draft.usesIMAPForMessages {
-            SecureField(
-              "App password",
-              text: $imapPassword,
-              prompt: Text(
-                vm.hasSavedIMAPPassword(for: prepared)
-                  ? "Saved in Keychain (enter to replace)"
-                  : "16-character Google App Password"
-              )
+            IMAPSetupView(
+              account: prepared,
+              saved: canUseSavedPassword,
+              password: $imapPassword,
+              checking: $checkingIMAP,
+              check: { account, password in
+                try await vm.checkIMAP(account, password: password)
+              },
+              useOAuth: { draft.config.gmailTransport = .gmailAPI }
             )
-            Link(
-              "Create a Google App Password →",
-              destination: URL(string: "https://myaccount.google.com/apppasswords")!
-            )
-            Text(
-              "Archives messages directly into your Gmail labels over TLS IMAP (imap.gmail.com:993). No Google Cloud project, no OAuth verification, and no 7-day token expiry. Requires 2-Step Verification on your Google account."
-            )
-            .font(.callout)
-            .foregroundStyle(.secondary)
-
+            .onChange(of: imapPassword) { _, value in if !value.isEmpty { vm.googleError = nil } }
+            .onChange(of: draft.config.imapHost) { _, _ in imapPassword = "" }
+            .onChange(of: draft.config.imapPort) { _, _ in imapPassword = "" }
             DisclosureGroup("Custom IMAP server (optional)", isExpanded: $showAdvancedIMAP) {
               TextField(
                 "IMAP host", text: $draft.config.imapHost, prompt: Text("imap.gmail.com")
@@ -442,11 +486,11 @@ private struct GoogleAccountEditor: View {
 
       if draft.requiresGoogleOAuth {
         Section(
-          draft.usesIMAPForMessages ? "Google Contacts sign-in (non-restricted)" : "Google sign-in"
+          draft.usesIMAPForMessages ? "Google Contacts sign-in" : "Google sign-in"
         ) {
           if draft.usesIMAPForMessages {
             Text(
-              "Because messages are delivered via IMAP, Google sign-in here only requests non-restricted Google Contacts access (no Gmail API scopes)."
+              "IMAP handles mail. To update Google Contacts, sign in separately or turn off contact enrichment above."
             )
             .font(.callout)
             .foregroundStyle(.secondary)
@@ -486,24 +530,36 @@ private struct GoogleAccountEditor: View {
     }
   }
 
-  private var footer: some View {
+  private func footer(_ scroll: ScrollViewProxy) -> some View {
     VStack(alignment: .leading, spacing: 10) {
       if vm.googleBusy {
         HStack {
           ProgressView().controlSize(.small)
           Text("Completing setup…")
         }
-      } else if let problem = vm.googleError ?? validationMessage {
-        Label(problem, systemImage: "info.circle")
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
       } else {
-        Text(prepared.config.sourceSummary)
-          .font(.callout)
+        if let error = vm.googleError {
+          Label(error, systemImage: "exclamationmark.triangle")
+            .foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        if let problem = validationMessage {
+          Label(problem, systemImage: "info.circle")
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        } else if vm.googleError == nil {
+          Text(prepared.googleSourceSummary).font(.callout)
+        }
       }
       HStack {
         if original?.isEnabled == true {
           Text("Saving turns this account off.").foregroundStyle(.orange)
+        }
+        if draft.hasMessages && draft.config.needsChatSelection {
+          Button("Choose chats") {
+            showChatFilters = true
+            scroll.scrollTo("chat-options", anchor: .top)
+          }.disabled(vm.googleBusy || checkingIMAP)
         }
         Spacer()
         Button(vm.googleBusy ? "Cancel sign-in" : "Cancel") {
@@ -534,7 +590,7 @@ private struct GoogleAccountEditor: View {
           }
         }
         .buttonStyle(.borderedProminent)
-        .disabled(vm.googleBusy || vm.isAuthenticating || validationMessage != nil)
+        .disabled(vm.googleBusy || checkingIMAP || vm.isAuthenticating || validationMessage != nil)
       }
     }
     .padding(16)
@@ -544,6 +600,7 @@ private struct GoogleAccountEditor: View {
 private struct GoogleChatSelection: View {
   @ObservedObject var vm: RelayViewModel
   @Binding var config: RelayConfig
+  @Binding var expanded: Bool
   @State private var identifier = ""
 
   private var allowlist: Bool { config.filterMode == .allowlist }
@@ -558,36 +615,55 @@ private struct GoogleChatSelection: View {
   }
 
   var body: some View {
-    Section("Which conversations?") {
-      Picker("Chats", selection: $config.filterMode) {
-        Text("Only selected chats").tag(RelayFilterMode.allowlist)
-        Text("All except selected chats").tag(RelayFilterMode.denylist)
-      }
-      if !allowlist && selection.wrappedValue.isEmpty {
-        Text("All conversations in Messages will be included.").foregroundStyle(.orange)
-      }
-      Menu(allowlist ? "Include a recent chat" : "Exclude a recent chat") {
-        ForEach(vm.recentChats, id: \.id) { chat in
-          Button("\(chat.name) · \(chat.identifier)") { add(chat.identifier) }
-            .disabled(chat.identifier.isEmpty || selection.wrappedValue.contains(chat.identifier))
+    Section("Conversations") {
+      LabeledContent(
+        "Scope",
+        value: allowlist
+          ? "Only selected chats"
+          : (config.hasChatFilters ? "All Messages with exclusions" : "All Messages")
+      )
+      .id("chat-options")
+      DisclosureGroup("Advanced conversation filters", isExpanded: $expanded) {
+        Picker("Chats", selection: $config.filterMode) {
+          Text("All Messages").tag(RelayFilterMode.denylist)
+          Text("Only selected chats").tag(RelayFilterMode.allowlist)
         }
-      }
-      .disabled(vm.recentChats.isEmpty)
-      HStack {
-        TextField("Chat identifier", text: $identifier)
-        Button("Add") {
-          add(identifier)
-          identifier = ""
+        if config.needsChatSelection {
+          Label("Choose at least one chat before saving.", systemImage: "info.circle")
+            .foregroundStyle(.orange)
+        } else if !allowlist {
+          Text("Exclude individual conversations below. Other conversations stay included.")
+            .foregroundStyle(.secondary)
         }
-        .disabled(identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        Button("Refresh chats") { Task { await vm.loadRecentChats() } }
-      }
-      ForEach(selection.wrappedValue, id: \.self) { id in
+        if vm.recentChats.isEmpty {
+          Text(
+            "Refresh chats or enter a chat identifier. If chats stay empty, check Full Disk Access for Mac Relay."
+          )
+          .font(.callout).foregroundStyle(.secondary)
+        }
+        Menu(allowlist ? "Include a recent chat" : "Exclude a recent chat") {
+          ForEach(vm.recentChats, id: \.id) { chat in
+            Button("\(chat.name) · \(chat.identifier)") { add(chat.identifier) }
+              .disabled(chat.identifier.isEmpty || selection.wrappedValue.contains(chat.identifier))
+          }
+        }
+        .disabled(vm.recentChats.isEmpty)
         HStack {
-          Text(id).textSelection(.enabled)
-          Spacer()
-          Button("Remove") { selection.wrappedValue.removeAll { $0 == id } }
-            .buttonStyle(.borderless)
+          TextField("Chat identifier", text: $identifier)
+          Button("Add") {
+            add(identifier)
+            identifier = ""
+          }
+          .disabled(identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          Button("Refresh chats") { Task { await vm.loadRecentChats() } }
+        }
+        ForEach(selection.wrappedValue, id: \.self) { id in
+          HStack {
+            Text(id).textSelection(.enabled)
+            Spacer()
+            Button("Remove") { selection.wrappedValue.removeAll { $0 == id } }
+              .buttonStyle(.borderless)
+          }
         }
       }
     }

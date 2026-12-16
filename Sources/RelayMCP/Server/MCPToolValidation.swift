@@ -4,7 +4,7 @@ import RelayReadModel
 enum MCPToolValidator {
   static func validateArguments(
     _ arguments: MCPJSONValue?,
-    for rawName: String
+    for rawName: String, revision: MCPCatalogRevision
   ) throws -> MCPValidatedToolArguments {
     guard let toolName = MCPToolName(rawValue: rawName) else {
       throw MCPToolValidationError.unknownTool(rawName)
@@ -29,14 +29,14 @@ enum MCPToolValidator {
 
     case .itemsList:
       try rejectUnexpectedKeys(in: dict, allowed: ["source", "limit", "cursor"])
-      let source = try requireSource(in: dict)
+      let source = try requireSource(in: dict, revision: revision)
       let limit = try optionalLimit(in: dict)
       let cursor = try optionalCursor(in: dict)
       return .itemsList(source: source, limit: limit, cursor: cursor)
 
     case .itemsSearch:
       try rejectUnexpectedKeys(in: dict, allowed: ["source", "query", "limit", "cursor"])
-      let source = try requireSource(in: dict)
+      let source = try requireSource(in: dict, revision: revision)
       let query = try requireNonBlankQuery(in: dict)
       let limit = try optionalLimit(in: dict)
       let cursor = try optionalCursor(in: dict)
@@ -44,13 +44,13 @@ enum MCPToolValidator {
 
     case .itemRead:
       try rejectUnexpectedKeys(in: dict, allowed: ["source", "id"])
-      let source = try requireSource(in: dict)
+      let source = try requireSource(in: dict, revision: revision)
       let id = try requireID(in: dict)
       return .itemRead(source: source, id: id)
 
     case .photoPreview:
       try rejectUnexpectedKeys(in: dict, allowed: ["source", "id"])
-      let source = try requireSource(in: dict)
+      let source = try requireSource(in: dict, revision: revision)
       guard source == .photos || source == .immich else {
         throw MCPToolValidationError.invalidArguments(
           "photo_preview requires source=photos or source=immich")
@@ -60,7 +60,7 @@ enum MCPToolValidator {
 
     case .photosContactSheet:
       try rejectUnexpectedKeys(in: dict, allowed: ["source", "ids", "limit"])
-      let source = try requireSource(in: dict)
+      let source = try requireSource(in: dict, revision: revision)
       guard source == .photos || source == .immich else {
         throw MCPToolValidationError.invalidArguments(
           "photos_contact_sheet requires source=photos or source=immich")
@@ -90,14 +90,17 @@ enum MCPToolValidator {
     }
   }
 
-  static func validateOutput(_ output: MCPJSONValue, for tool: MCPToolName) throws {
+  static func validateOutput(
+    _ output: MCPJSONValue, for tool: MCPToolName, revision: MCPCatalogRevision
+  ) throws {
     guard let dict = output.objectValue else {
       throw MCPToolValidationError.invalidOutput("output must be an object")
     }
     switch tool {
     case .sourcesList:
       try requireExactKeys(dict, keys: ["sources"])
-      guard let sources = dict["sources"]?.arrayValue, sources.count <= 6 else {
+      guard let sources = dict["sources"]?.arrayValue, sources.count <= revision.sources.count
+      else {
         throw MCPToolValidationError.invalidOutput("invalid sources array")
       }
       var seen = Set<MCPSource>()
@@ -105,8 +108,15 @@ enum MCPToolValidator {
         guard let obj = entry.objectValue else {
           throw MCPToolValidationError.invalidOutput("source entry must be an object")
         }
-        try requireExactKeys(obj, keys: ["source", "canPreview"])
-        let src = try requireSource(in: obj)
+        let src = try requireSource(in: obj, revision: revision)
+        if src.isExpanded {
+          try requireExactKeys(obj, keys: ["source", "canPreview", "canReadContent"])
+          guard obj["canReadContent"]?.boolValue != nil, obj["canPreview"] == .bool(false) else {
+            throw MCPToolValidationError.invalidOutput("invalid expanded source flags")
+          }
+        } else {
+          try requireExactKeys(obj, keys: ["source", "canPreview"])
+        }
         guard seen.insert(src).inserted else {
           throw MCPToolValidationError.invalidOutput("duplicate source entry")
         }
@@ -125,7 +135,7 @@ enum MCPToolValidator {
           throw MCPToolValidationError.invalidOutput("summary item must be an object")
         }
         try validateSummaryFields(
-          itemObj,
+          itemObj, revision: revision,
           exactKeys: ["source", "id", "when", "title", "snippet", "hasPreview"]
         )
       }
@@ -143,7 +153,7 @@ enum MCPToolValidator {
       guard let itemObj = dict["item"]?.objectValue else {
         throw MCPToolValidationError.invalidOutput("item must be an object")
       }
-      let source = try requireSource(in: itemObj)
+      let source = try requireSource(in: itemObj, revision: revision)
       try validateItemDetail(itemObj, source: source)
 
     case .photoPreview:
@@ -184,18 +194,23 @@ enum MCPToolValidator {
     }
   }
 
-  private static func validateSummaryFields(_ obj: [String: MCPJSONValue], exactKeys: Set<String>?)
+}
+
+extension MCPToolValidator {
+  private static func validateSummaryFields(
+    _ obj: [String: MCPJSONValue], revision: MCPCatalogRevision = .legacy, exactKeys: Set<String>?
+  )
     throws
   {
     if let exactKeys {
       try requireExactKeys(obj, keys: exactKeys)
     }
-    _ = try requireSource(in: obj)
+    let source = try requireSource(in: obj, revision: revision)
     guard let id = obj["id"]?.stringValue, isValidToken(id, min: 22, max: 160),
       let when = obj["when"], isValidWhen(when),
       let title = obj["title"]?.stringValue, title.count <= 160,
       let snippet = obj["snippet"]?.stringValue, snippet.count <= 320,
-      obj["hasPreview"]?.boolValue != nil
+      let preview = obj["hasPreview"]?.boolValue, !source.isExpanded || !preview
     else {
       throw MCPToolValidationError.invalidOutput("invalid summary item fields")
     }
@@ -203,6 +218,20 @@ enum MCPToolValidator {
 
   private static func validateItemDetail(_ obj: [String: MCPJSONValue], source: MCPSource) throws {
     switch source {
+    case .safari, .callHistory, .whatsapp, .mail, .podcasts, .books, .folders:
+      guard let fields = MCPExpandedField.fields(for: source) else {
+        throw MCPToolValidationError.invalidOutput("missing detail schema")
+      }
+      try requireExactKeys(
+        obj, keys: Set(fields.keys).union(["source", "id", "title", "when", "truncated"]))
+      guard let id = obj["id"]?.stringValue, isValidToken(id, min: 22, max: 160),
+        let title = obj["title"]?.stringValue, title.unicodeScalars.count <= 160,
+        let when = obj["when"], isValidWhen(when), obj["truncated"]?.boolValue != nil,
+        fields.allSatisfy({ field in obj[field.key].map(field.value.permits) == true })
+      else {
+        throw MCPToolValidationError.invalidOutput("invalid expanded detail")
+      }
+
     case .messages:
       let keys: Set<String> = [
         "source", "id", "when", "title", "snippet", "hasPreview",
@@ -305,8 +334,12 @@ enum MCPToolValidator {
     }
   }
 
-  private static func requireSource(in dict: [String: MCPJSONValue]) throws -> MCPSource {
-    guard let raw = dict["source"]?.stringValue, let source = MCPSource(rawValue: raw) else {
+  private static func requireSource(in dict: [String: MCPJSONValue], revision: MCPCatalogRevision)
+    throws -> MCPSource
+  {
+    guard let raw = dict["source"]?.stringValue, let source = MCPSource(rawValue: raw),
+      revision.sources.contains(source)
+    else {
       throw MCPToolValidationError.invalidArguments("invalid or missing source")
     }
     return source
@@ -337,7 +370,7 @@ enum MCPToolValidator {
   private static func requireNonBlankQuery(in dict: [String: MCPJSONValue]) throws -> String {
     guard let query = dict["query"]?.stringValue,
       query.count >= 1,
-      query.count <= 160,
+      query.unicodeScalars.count <= 160,
       query.unicodeScalars.contains(where: { !CharacterSet.whitespacesAndNewlines.contains($0) })
     else {
       throw MCPToolValidationError.invalidArguments("invalid query")

@@ -161,6 +161,7 @@ public struct MacProofClaims: Codable, Equatable, Sendable {
 
 public struct CloudPairingAuditEntry: Codable, Equatable, Sendable, Identifiable {
   public let id: String
+  static let codeMask = "••••"
   public let pairCode: String
   public let clientId: String
   public let origin: String
@@ -178,12 +179,24 @@ public struct CloudPairingAuditEntry: Codable, Equatable, Sendable, Identifiable
     revokedAtEpoch: Int64? = nil
   ) {
     self.id = id
-    self.pairCode = pairCode
+    self.pairCode = Self.codeMask
     self.clientId = clientId
     self.origin = origin
     self.sources = sources
     self.pairedAtEpoch = pairedAtEpoch
     self.revokedAtEpoch = revokedAtEpoch
+  }
+
+  public init(from decoder: Decoder) throws {
+    let fields = try decoder.container(keyedBy: CodingKeys.self)
+    try self.init(
+      id: fields.decode(String.self, forKey: .id),
+      pairCode: Self.codeMask,
+      clientId: fields.decode(String.self, forKey: .clientId),
+      origin: fields.decode(String.self, forKey: .origin),
+      sources: fields.decode([MCPSource].self, forKey: .sources),
+      pairedAtEpoch: fields.decode(Int64.self, forKey: .pairedAtEpoch),
+      revokedAtEpoch: fields.decodeIfPresent(Int64.self, forKey: .revokedAtEpoch))
   }
 }
 

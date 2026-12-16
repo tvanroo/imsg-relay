@@ -1,0 +1,259 @@
+#if os(macOS)
+  import Foundation
+  import PDFKit
+
+  /// Only picker-created bookmarks can supply roots. Bear is a separate source of
+  /// protected notes and is deliberately absent from both discovery and traversal.
+  struct FoldersReader: MCPScopedSourceReading {
+    private let access: FoldersAccess
+    private let spotlight: @Sendable (URL, ContinuousClock.Instant) -> [[String]]?
+
+    init(
+      access: FoldersAccess = FoldersAccess(),
+      spotlight: @escaping @Sendable (URL, ContinuousClock.Instant) -> [[String]]? = FoldersIndex
+        .candidates
+    ) {
+      self.access = access
+      self.spotlight = spotlight
+    }
+
+    func status() async -> TCCAuthorizationStatus { .notDetermined }
+
+    func status(for selection: MCPResourceSelection) async -> TCCAuthorizationStatus {
+      guard !selection.resourceIDs.isEmpty else { return .notDetermined }
+      do {
+        let request = MCPScopedReadRequest(
+          source: .folders, selection: selection, deadline: MCPReadBudget.cutoff)
+        return try await FoldersWorker.run(request) {
+          for id in selection.resourceIDs {
+            try request.checkDeadline()
+            try access.withRoot(id, in: selection) { _ in }
+          }
+          return .authorized
+        }
+      } catch ReaderError.invalid {
+        return .restricted
+      } catch {
+        return .denied
+      }
+    }
+
+    private struct Key: Codable {
+      let root: String
+      let path: [String]
+      let stamp: String
+    }
+
+    private struct Position: Codable {
+      var root = 0
+      var visited = 0
+      var spotlightHash: String?
+      var walk = FoldersWalk()
+    }
+
+    func page(_ request: MCPScopedReadRequest) async throws -> MCPScopedPage {
+      try await FoldersWorker.run(request) { try collect(request) }
+    }
+
+    private func collect(_ request: MCPScopedReadRequest) throws -> MCPScopedPage {
+      let ids = request.selection.resourceIDs.sorted()
+      guard request.source == .folders, !ids.isEmpty else { throw ReaderError.denied }
+      let stamps = try ids.map { id in
+        try request.checkDeadline()
+        return try access.withRoot(id, in: request.selection) { ReaderPrivacy.key(id, $0.stamp) }
+      }
+      let snapshot = ReaderPrivacy.key(stamps.joined(), request.query ?? "")
+      var position = Position()
+      if let cursor = request.cursor {
+        guard request.snapshot == snapshot, cursor.utf8.count <= 16384,
+          let data = Data(base64Encoded: cursor),
+          let saved = try? JSONDecoder().decode(Position.self, from: data),
+          ids.indices.contains(saved.root), (0...10000).contains(saved.visited),
+          saved.walk.stack.count <= 32,
+          saved.walk.stack.allSatisfy({ $0.offset >= 0 && $0.consumed >= 0 })
+        else { throw MCPErrorPayload.cursorInvalid() }
+        position = saved
+      }
+
+      var records = [NormalizedSourceRecord]()
+      var examined = 0
+      while ids.indices.contains(position.root) && examined < 250 && records.count < request.limit {
+        try request.checkDeadline()
+        let id = ids[position.root]
+        let done = try access.withRoot(id, in: request.selection) { root in
+          guard ReaderPrivacy.key(id, root.stamp) == stamps[position.root] else {
+            throw MCPErrorPayload.cursorInvalid()
+          }
+          func visit(_ path: [String], _ entry: FoldersAccess.Entry?) throws -> Bool {
+            try request.checkDeadline()
+            guard position.visited < 10000 else { throw ReaderError.tooLarge }
+            position.visited += 1
+            examined += 1
+            if let entry, !entry.isDirectory,
+              let result = try record(id, path, entry, request: request, detail: false),
+              request.query.map({ result.matchesLiteralQuery($0) }) ?? true
+            {
+              records.append(result)
+            }
+            return examined < 250 && records.count < request.limit
+          }
+
+          if position.walk.stack.isEmpty, let candidates = spotlight(root.url, request.deadline) {
+            let digest = ReaderPrivacy.key(
+              try JSONEncoder().encode(candidates).base64EncodedString())
+            guard position.spotlightHash == nil || position.spotlightHash == digest else {
+              throw MCPErrorPayload.cursorInvalid()
+            }
+            position.spotlightHash = digest
+            for path in candidates.dropFirst(position.visited) {
+              if try !visit(path, root.descendant(path)) {
+                return position.visited == candidates.count
+              }
+            }
+            return true
+          }
+          guard position.spotlightHash == nil else { throw MCPErrorPayload.cursorInvalid() }
+          var walk = position.walk
+          let completed = try walk.collect(root: root, request: request, visit: visit)
+          position.walk = walk
+          return completed
+        }
+        if done { position = Position(root: position.root + 1) }
+      }
+      try request.checkDeadline()
+      let next =
+        position.root == ids.count ? nil : try JSONEncoder().encode(position).base64EncodedString()
+      guard (next?.utf8.count ?? 0) <= 16384 else { throw ReaderError.tooLarge }
+      return MCPScopedPage(records: records, nextCursor: next, snapshot: snapshot)
+    }
+
+    func read(rawRecordKey: String, request: MCPScopedReadRequest) async throws
+      -> NormalizedSourceRecord?
+    {
+      guard request.source == .folders, request.selection.canReadContent,
+        rawRecordKey.utf8.count <= 4096, let data = Data(base64Encoded: rawRecordKey),
+        let key = try? JSONDecoder().decode(Key.self, from: data),
+        request.selection.resourceIDs.contains(key.root), !key.path.isEmpty
+      else { return nil }
+      return try await FoldersWorker.run(request) {
+        try access.withRoot(key.root, in: request.selection) { root in
+          guard let entry = root.descendant(key.path), !entry.isDirectory, entry.stamp == key.stamp
+          else { return nil }
+          return try record(key.root, key.path, entry, request: request, detail: true)
+        }
+      }
+    }
+
+    private func record(
+      _ id: String, _ path: [String], _ entry: FoldersAccess.Entry, request: MCPScopedReadRequest,
+      detail: Bool
+    ) throws -> NormalizedSourceRecord? {
+      let title = ReaderPrivacy.clean(entry.url.deletingPathExtension().lastPathComponent)
+      guard !title.isEmpty else { return nil }
+      var text: String?
+      var pageRange: String?
+      var truncated = false
+      let format: String
+      switch entry.url.pathExtension.lowercased() {
+      case "md", "markdown", "txt":
+        guard entry.info.st_size <= 1 << 20 else { return nil }
+        format = entry.url.pathExtension.lowercased() == "txt" ? "text" : "markdown"
+        if detail {
+          let data = try entry.data(maxBytes: 1 << 20)
+          guard !data.contains(0), let decoded = String(data: data, encoding: .utf8) else {
+            return nil
+          }
+          text = decoded
+        }
+      case "pdf":
+        guard entry.info.st_size <= 10 << 20 else { return nil }
+        let data = try entry.data(maxBytes: 10 << 20)
+        guard let pdf = PDFDocument(data: data), !pdf.isEncrypted, !pdf.isLocked,
+          pdf.allowsCopying, pdf.pageCount > 0
+        else { return nil }
+        format = "pdf"
+        if detail {
+          var pages = [String]()
+          for index in 0..<min(10, pdf.pageCount) {
+            try request.checkDeadline()
+            guard let page = pdf.page(at: index) else { return nil }
+            pages.append(page.string ?? "")
+          }
+          pageRange = "1-\(pages.count)"
+          truncated = pdf.pageCount > pages.count
+          text = pages.joined(separator: "\n")
+        }
+      default:
+        return nil
+      }
+      try request.checkDeadline()
+      if let raw = text {
+        // Never expand links or return the selected file's location in an embedded link.
+        let visible = raw.replacingOccurrences(of: entry.url.path, with: "")
+          .replacingOccurrences(
+            of: #"!?\[\[[^\]\r\n]+\]\]|file://[^\s]+"#, with: "", options: .regularExpression)
+        let cleaned = ReaderPrivacy.clean(visible).trimmingCharacters(in: .whitespacesAndNewlines)
+        let bounded = truncateUTF8OrChars(cleaned, maxCharacters: 24576, maxUTF8Bytes: 24576)
+        text = bounded.text.isEmpty ? nil : bounded.text
+        truncated = truncated || bounded.truncated
+      }
+      let key = Key(root: id, path: path, stamp: entry.stamp)
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = .sortedKeys
+      let rawKey = try encoder.encode(key).base64EncodedString()
+      guard entry.isCurrent, rawKey.utf8.count <= 4096 else { return nil }
+      return NormalizedSourceRecord(
+        source: .folders, rawRecordKey: rawKey,
+        timestamp: Date(timeIntervalSince1970: Double(entry.info.st_mtimespec.tv_sec)),
+        title: title, snippet: format, hasPreview: false, searchableFields: [],
+        payload: .folders(format: format, text: text, pageRange: pageRange), resourceID: id,
+        truncated: truncated)
+    }
+  }
+
+  /// Serialize parser work and bound the caller's wait even if an individual PDFKit
+  /// operation stalls. Cancellation stops further traversal and drops late results.
+  private actor FoldersWorker {
+    static let shared = FoldersWorker()
+
+    private func perform<T: Sendable>(
+      _ request: MCPScopedReadRequest, _ operation: @Sendable () throws -> T
+    )
+      throws -> T
+    {
+      try request.checkDeadline()
+      let value = try operation()
+      try request.checkDeadline()
+      return value
+    }
+
+    static func run<T: Sendable>(
+      _ request: MCPScopedReadRequest, _ operation: @escaping @Sendable () throws -> T
+    ) async throws -> T {
+      try request.checkDeadline()
+      let stream = AsyncThrowingStream<T, Error> { continuation in
+        let job = Task {
+          do {
+            continuation.yield(try await shared.perform(request, operation))
+            continuation.finish()
+          } catch {
+            continuation.finish(throwing: error)
+          }
+        }
+        let timer = Task {
+          try await Task.sleep(until: request.deadline, clock: .continuous)
+          continuation.finish(throwing: MCPErrorPayload.serviceUnavailable())
+        }
+        continuation.onTermination = { _ in
+          job.cancel()
+          timer.cancel()
+        }
+      }
+      for try await value in stream {
+        try request.checkDeadline()
+        return value
+      }
+      throw CancellationError()
+    }
+  }
+#endif

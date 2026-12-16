@@ -97,10 +97,34 @@ public actor MCPServer {
       return try? makeErrorEnvelope(id: .null, code: -32700, message: "Parse error")
         .serializedData()
     }
-    guard let response = await handleMessage(parsed) else {
-      return nil
+    guard parsed["method"] == .string("tools/call"), let id = parsed["id"] else {
+      return try? await handleMessage(parsed)?.serializedData()
     }
-    return try? response.serializedData()
+    // A local frame is serialized separately from the size check in the tool handler.
+    // Recheck the same permissions after those bytes have been prepared for stdio.
+    let deadline = ContinuousClock.now.advanced(by: configuration.requestTimeout)
+    return await MCPReadBudget.$checks.withValue(MCPAuthorizationChecks()) {
+      let caller = callerProvider()
+      policyReloadHandler?()
+      let verify = service.makeReturnCheck(caller: caller)
+      guard let response = await handleMessage(parsed), let bytes = try? response.serializedData()
+      else { return nil }
+      guard response["result"]?["structuredContent"] != nil else { return bytes }
+      do {
+        try await MCPRequestDeadline.run(until: deadline) {
+          self.policyReloadHandler?()
+          try await verify()
+          guard self.callerProvider() == caller else { throw MCPErrorPayload.consentChanged() }
+        }
+        return bytes
+      } catch {
+        if Task.isCancelled { return nil }
+        let payload = error as? MCPErrorPayload ?? .serviceUnavailable()
+        return try? makeToolErrorEnvelope(
+          id: id, payload: payload, protocolVersion: activeProtocolVersion
+        ).serializedData()
+      }
+    }
   }
 
   public func handleMessage(_ message: MCPJSONValue) async -> MCPJSONValue? {
@@ -272,7 +296,7 @@ public actor MCPServer {
       throw RPCDispatchError.invalidParams
     }
     var result: [String: MCPJSONValue] = [
-      "tools": MCPToolCatalog.toolsListJSONValue()
+      "tools": MCPToolCatalog.toolsListJSONValue(revision: callerProvider().catalogRevision)
     ]
     if protocolVersion == .v20260728 {
       result["resultType"] = .string("complete")
@@ -349,7 +373,10 @@ public actor MCPServer {
   private func isValidRequestID(_ value: MCPJSONValue?) -> Bool {
     guard let value else { return false }
     switch value {
-    case .string, .int, .null:
+    case .string(let id):
+      // Echoed in every result and error. Bound even pathologically escaped IDs.
+      return id.utf8.count <= 4096
+    case .int, .null:
       return true
     case .double, .bool, .array, .object:
       return false

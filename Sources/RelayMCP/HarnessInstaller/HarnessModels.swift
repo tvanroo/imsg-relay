@@ -1,4 +1,5 @@
 import Foundation
+import RelayReadModel
 
 // MARK: - Harness Taxonomy
 
@@ -175,19 +176,22 @@ public struct HarnessDetectionResult: Equatable, Sendable {
   public let targetPath: URL
   public let cliAvailable: Bool
   public let appInstalled: Bool
+  public let assistantIdentity: MCPAssistantIdentity?
 
   public init(
     harness: HarnessID,
     status: HarnessStatus,
     targetPath: URL,
     cliAvailable: Bool,
-    appInstalled: Bool
+    appInstalled: Bool,
+    assistantIdentity: MCPAssistantIdentity? = nil
   ) {
     self.harness = harness
     self.status = status
     self.targetPath = targetPath
     self.cliAvailable = cliAvailable
     self.appInstalled = appInstalled
+    self.assistantIdentity = assistantIdentity
   }
 }
 
@@ -218,17 +222,31 @@ public struct HarnessInstallReceipt: Codable, Equatable, Sendable {
   public let targetPath: URL
   public let previousEntryJSONOrTOML: String?
   public let installedAt: Date
+  public let assistantIdentity: MCPAssistantIdentity?
 
   public init(
     harness: HarnessID,
     targetPath: URL,
     previousEntryJSONOrTOML: String?,
-    installedAt: Date = Date()
+    installedAt: Date = Date(),
+    assistantIdentity: MCPAssistantIdentity? = nil
   ) {
     self.harness = harness
     self.targetPath = targetPath
     self.previousEntryJSONOrTOML = previousEntryJSONOrTOML
     self.installedAt = installedAt
+    self.assistantIdentity = assistantIdentity
+  }
+
+  /// Keep the original non-Relay entry through catalog changes and credential replacement.
+  public func preservingOriginalEntry(from previous: HarnessInstallReceipt?) -> Self {
+    guard previousEntryJSONOrTOML == nil, let previous,
+      previous.harness == harness, previous.targetPath == targetPath
+    else { return self }
+    return Self(
+      harness: harness, targetPath: targetPath,
+      previousEntryJSONOrTOML: previous.previousEntryJSONOrTOML,
+      installedAt: installedAt, assistantIdentity: assistantIdentity)
   }
 }
 

@@ -1,65 +1,4 @@
-import AdditionalSourcesCore
 import Foundation
-import IMsgCore
-import IMsgRelayCore
-import PhotosRelayCore
-import RelayCore
-
-public protocol ReadModelServiceProtocol: Sendable {
-  func listSources(caller: MCPCallerKind) async throws -> [MCPApprovedSourceEntry]
-  func listItems(
-    source: MCPSource,
-    limit: Int,
-    cursor: String?,
-    caller: MCPCallerKind
-  ) async throws -> MCPItemsPage
-  func searchItems(
-    source: MCPSource,
-    query: String,
-    limit: Int,
-    cursor: String?,
-    caller: MCPCallerKind
-  ) async throws -> MCPItemsPage
-  func readItem(
-    source: MCPSource,
-    id: String,
-    caller: MCPCallerKind
-  ) async throws -> MCPItemDetail
-  func previewPhoto(
-    id: String,
-    caller: MCPCallerKind
-  ) async throws -> MCPPhotoPreview
-  func previewPhoto(
-    source: MCPSource,
-    id: String,
-    caller: MCPCallerKind
-  ) async throws -> MCPPhotoPreview
-  func contactSheetPhotos(
-    source: MCPSource,
-    ids: [String]?,
-    limit: Int,
-    caller: MCPCallerKind
-  ) async throws -> MCPPhotoContactSheet
-}
-
-extension ReadModelServiceProtocol {
-  public func previewPhoto(
-    source: MCPSource,
-    id: String,
-    caller: MCPCallerKind
-  ) async throws -> MCPPhotoPreview {
-    try await previewPhoto(id: id, caller: caller)
-  }
-
-  public func contactSheetPhotos(
-    source: MCPSource = .photos,
-    ids: [String]?,
-    limit: Int,
-    caller: MCPCallerKind
-  ) async throws -> MCPPhotoContactSheet {
-    throw MCPErrorPayload.itemUnavailable()
-  }
-}
 
 public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Sendable {
   public static let defaultLimit = 10
@@ -69,14 +8,15 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
 
   private let policyStore: any MCPPolicyProviding
   private let tccChecker: any TCCAuthorizationChecking
-  private let tokenCodec: MCPTokenCodec
+  let tokenCodec: MCPTokenCodec
   private let messages: any MessagesSourceReading
-  private let photos: any PhotosSourceReading
+  let photos: any PhotosSourceReading
   private let notes: any NotesSourceReading
   private let voiceMemos: any VoiceMemosSourceReading
   private let contacts: any ContactsSourceReading
-  private let immich: any ImmichSourceReading
+  let immich: any ImmichSourceReading
   private let now: @Sendable () -> Date
+  private let expanded: MCPScopedReads
 
   public init(
     policyStore: any MCPPolicyProviding,
@@ -88,6 +28,7 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
     voiceMemos: any VoiceMemosSourceReading,
     contacts: any ContactsSourceReading,
     immich: any ImmichSourceReading = DisabledImmichSourceAdapter(),
+    scopedReaders: [MCPSource: any MCPScopedSourceReading] = [:],
     now: @escaping @Sendable () -> Date = Date.init
   ) {
     self.policyStore = policyStore
@@ -100,6 +41,9 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
     self.contacts = contacts
     self.immich = immich
     self.now = now
+    self.expanded = MCPScopedReads(
+      readers: scopedReaders, policy: policyStore, checker: tccChecker, codec: tokenCodec, now: now
+    )
   }
 
   public convenience init(
@@ -107,6 +51,7 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
     tccChecker: any TCCAuthorizationChecking = StaticTCCAuthorizationChecker(),
     tokenCodec: MCPTokenCodec = MCPTokenCodec(),
     fixtureBackend: InMemoryFixtureReadBackend,
+    scopedReaders: [MCPSource: any MCPScopedSourceReading] = [:],
     now: @escaping @Sendable () -> Date = Date.init
   ) {
     self.init(
@@ -118,22 +63,65 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
       notes: fixtureBackend,
       voiceMemos: fixtureBackend,
       contacts: fixtureBackend,
+      scopedReaders: fixtureBackend.scopedReaders.merging(
+        scopedReaders, uniquingKeysWith: { _, rhs in rhs }),
       now: now
     )
   }
 
-  // MARK: - ReadModelServiceProtocol
+}
+
+extension LiveReadModelService {
+
+  public func makeReturnCheck(caller: MCPCallerKind) -> @Sendable () async throws -> Void {
+    let expected = policyStore.snapshot()
+    let checks = MCPReadBudget.checks
+    return { [policyStore] in
+      try await checks?.verify()
+      try Task.checkCancellation()
+      if let deadline = MCPReadBudget.deadline, ContinuousClock.now >= deadline {
+        throw MCPErrorPayload.serviceUnavailable()
+      }
+      let current = policyStore.snapshot()
+      guard expected.policyVersion == current.policyVersion,
+        expected.generation(for: caller) == current.generation(for: caller)
+      else { throw MCPErrorPayload.consentChanged() }
+    }
+  }
 
   public func listSources(caller: MCPCallerKind) async throws -> [MCPApprovedSourceEntry] {
     let policy = policyStore.snapshot()
+    let deadline = MCPReadBudget.cutoff
+    let checks = MCPReadBudget.checks ?? MCPAuthorizationChecks()
     var approved: [MCPApprovedSourceEntry] = []
-    for source in MCPSource.allCases {
+    for source in caller.catalogRevision.sources {
       guard policy.isAllowed(source: source, for: caller) else { continue }
+      if source.isExpanded {
+        guard let selection = policy.effectiveSelection(for: caller, source: source),
+          expanded.readers[source] != nil,
+          await tccChecker.status(for: source, selection: selection) == .authorized
+        else { continue }
+        checks.require(tccChecker, source: source, selection: selection)
+        approved.append(
+          MCPApprovedSourceEntry(
+            source: source, canPreview: false, canReadContent: selection.canReadContent))
+        continue
+      }
       guard await tccChecker.status(for: source) == .authorized else { continue }
+      checks.require(tccChecker, source: source)
       let canPreview =
         (source == .photos || source == .immich)
         && policy.isPhotoPreviewAllowed(for: caller, source: source)
       approved.append(MCPApprovedSourceEntry(source: source, canPreview: canPreview))
+    }
+    try await checks.verify()
+    try Task.checkCancellation()
+    let current = policyStore.snapshot()
+    guard current.policyVersion == policy.policyVersion,
+      current.generation(for: caller) == policy.generation(for: caller)
+    else { throw MCPErrorPayload.consentChanged() }
+    if caller.catalogRevision == .expanded && ContinuousClock.now >= deadline {
+      throw MCPErrorPayload.serviceUnavailable()
     }
     return approved
   }
@@ -144,6 +132,10 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
     cursor: String?,
     caller: MCPCallerKind
   ) async throws -> MCPItemsPage {
+    if source.isExpanded {
+      return try await expanded.page(
+        source: source, query: nil, limit: limit, cursor: cursor, caller: caller)
+    }
     let policy = try await enforceSourceAccess(source: source, caller: caller)
     let clampedLimit = min(max(1, limit), Self.maxLimit)
     let decodedCursor = try decodeCursorIfPresent(
@@ -184,12 +176,16 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
     cursor: String?,
     caller: MCPCallerKind
   ) async throws -> MCPItemsPage {
-    let policy = try await enforceSourceAccess(source: source, caller: caller)
     let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmedQuery.isEmpty, query.count <= 160 else {
       throw MCPErrorPayload.cursorInvalid()
     }
 
+    if source.isExpanded {
+      return try await expanded.page(
+        source: source, query: query, limit: limit, cursor: cursor, caller: caller)
+    }
+    let policy = try await enforceSourceAccess(source: source, caller: caller)
     let clampedLimit = min(max(1, limit), Self.maxLimit)
     let decodedCursor = try decodeCursorIfPresent(
       cursor,
@@ -214,7 +210,8 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
     } else {
       matched = records.filter { $0.matchesLiteralQuery(normalizedQuery) }
       if source == .photos, matched.isEmpty {
-        let words = normalizedQuery
+        let words =
+          normalizedQuery
           .lowercased()
           .split(whereSeparator: { $0.isWhitespace })
           .map(String.init)
@@ -250,6 +247,9 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
     id: String,
     caller: MCPCallerKind
   ) async throws -> MCPItemDetail {
+    if source.isExpanded {
+      return try await expanded.detail(source: source, id: id, caller: caller)
+    }
     let policy = try await enforceSourceAccess(source: source, caller: caller)
     let decodedID = try decodeItemID(
       id,
@@ -260,6 +260,8 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
 
     let record: NormalizedSourceRecord?
     switch source {
+    case .safari, .callHistory, .whatsapp, .mail, .podcasts, .books, .folders:
+      throw MCPErrorPayload.sourceDenied()
     case .messages:
       record = try await messages.readEligibleMessage(matching: decodedID.keyMatch)
     case .photos:
@@ -295,151 +297,12 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
     return detail
   }
 
-  public func previewPhoto(
-    id: String,
-    caller: MCPCallerKind
-  ) async throws -> MCPPhotoPreview {
-    try await previewPhoto(source: .photos, id: id, caller: caller)
-  }
-
-  public func previewPhoto(
-    source: MCPSource,
-    id: String,
-    caller: MCPCallerKind
-  ) async throws -> MCPPhotoPreview {
-    let targetSource: MCPSource = (source == .immich) ? .immich : .photos
-    let policy = try await enforcePreviewAccess(caller: caller, source: targetSource)
-    let decodedID = try decodeItemID(
-      id,
-      expectedSource: targetSource,
-      caller: caller,
-      policyVersion: policy.policyVersion
-    )
-
-    let rawImageData: Data
-    if targetSource == .immich {
-      rawImageData = try await immich.loadImmichPreviewData(matching: decodedID.keyMatch)
-    } else {
-      rawImageData = try await photos.loadLocalStillImageData(matching: decodedID.keyMatch)
-    }
-    let sanitized = try PhotoPreviewSanitizer.sanitizeStillImage(data: rawImageData)
-
-    try await reverifyAccess(
-      source: targetSource, caller: caller, expectedVersion: policy.policyVersion,
-      requirePreview: true)
-
-    return MCPPhotoPreview(
-      id: id,
-      mimeType: "image/jpeg",
-      width: sanitized.width,
-      height: sanitized.height,
-      bytes: sanitized.data.count,
-      base64Data: sanitized.data.base64EncodedString()
-    )
-  }
-
-  public func contactSheetPhotos(
-    source: MCPSource = .photos,
-    ids: [String]?,
-    limit: Int,
-    caller: MCPCallerKind
-  ) async throws -> MCPPhotoContactSheet {
-    let targetSource: MCPSource = (source == .immich) ? .immich : .photos
-    let policy = try await enforcePreviewAccess(caller: caller, source: targetSource)
-    let clampedLimit = max(1, min(limit, 9))
-
-    var selected: [(id: String, keyMatch: MCPRecordKeyMatch, record: NormalizedSourceRecord)] = []
-    if let ids, !ids.isEmpty {
-      for rawID in ids.prefix(9) {
-        let decoded = try decodeItemID(
-          rawID,
-          expectedSource: targetSource,
-          caller: caller,
-          policyVersion: policy.policyVersion
-        )
-        let rec: NormalizedSourceRecord?
-        if targetSource == .immich {
-          rec = try await immich.readImmich(matching: decoded.keyMatch)
-        } else {
-          rec = try await photos.readPhoto(matching: decoded.keyMatch)
-        }
-        if let rec {
-          selected.append((id: rawID, keyMatch: decoded.keyMatch, record: rec))
-        }
-      }
-    } else {
-      let recent: [NormalizedSourceRecord]
-      if targetSource == .immich {
-        recent = try await immich.listImmich(limit: clampedLimit * 2)
-      } else {
-        recent = try await photos.listPhotos()
-      }
-      for rec in recent where selected.count < clampedLimit {
-        guard case .photo(let mediaType, _, _, _) = rec.payload,
-          mediaType == .image || mediaType == .live
-        else { continue }
-        let encodedID = try tokenCodec.encodeItemID(
-          source: targetSource,
-          rawRecordKey: rec.rawRecordKey,
-          caller: caller,
-          policyVersion: policy.policyVersion
-        )
-        selected.append((id: encodedID, keyMatch: .exact(rec.rawRecordKey), record: rec))
-      }
-    }
-
-    guard !selected.isEmpty else {
-      throw MCPErrorPayload.itemUnavailable()
-    }
-
-    var tileImages: [(index: Int, data: Data)] = []
-    var tilesMeta: [MCPContactSheetTile] = []
-    for item in selected {
-      let data: Data?
-      if targetSource == .immich {
-        data = try? await immich.loadImmichPreviewData(matching: item.keyMatch)
-      } else {
-        data = try? await photos.loadLocalStillImageData(matching: item.keyMatch)
-      }
-      if let data, !data.isEmpty {
-        let idx = tileImages.count + 1
-        tileImages.append((index: idx, data: data))
-        tilesMeta.append(
-          MCPContactSheetTile(
-            index: idx,
-            id: item.id,
-            when: item.record.timestamp.map(MCPDateFormatting.iso8601UTC),
-            title: item.record.title,
-            snippet: item.record.snippet
-          )
-        )
-      }
-    }
-
-    guard !tileImages.isEmpty else {
-      throw MCPErrorPayload.itemUnavailable()
-    }
-
-    let composed = try PhotoPreviewSanitizer.composeContactSheet(tiles: tileImages)
-    try await reverifyAccess(
-      source: targetSource, caller: caller, expectedVersion: policy.policyVersion,
-      requirePreview: true)
-
-    return MCPPhotoContactSheet(
-      mimeType: "image/jpeg",
-      width: composed.width,
-      height: composed.height,
-      bytes: composed.data.count,
-      tiles: tilesMeta,
-      base64Data: composed.data.base64EncodedString()
-    )
-  }
 }
 
 extension LiveReadModelService {
   // MARK: - Internal Helpers
 
-  private func enforceSourceAccess(source: MCPSource, caller: MCPCallerKind) async throws
+  func enforceSourceAccess(source: MCPSource, caller: MCPCallerKind) async throws
     -> MCPPolicySnapshot
   {
     let policy = policyStore.snapshot()
@@ -449,21 +312,11 @@ extension LiveReadModelService {
     guard await tccChecker.status(for: source) == .authorized else {
       throw MCPErrorPayload.tccRequired()
     }
+    MCPReadBudget.checks?.require(tccChecker, source: source)
     return policy
   }
 
-  private func enforcePreviewAccess(
-    caller: MCPCallerKind,
-    source: MCPSource = .photos
-  ) async throws -> MCPPolicySnapshot {
-    let policy = try await enforceSourceAccess(source: source, caller: caller)
-    guard policy.isPhotoPreviewAllowed(for: caller, source: source) else {
-      throw MCPErrorPayload.previewBlocked()
-    }
-    return policy
-  }
-
-  private func reverifyAccess(
+  func reverifyAccess(
     source: MCPSource,
     caller: MCPCallerKind,
     expectedVersion: Int,
@@ -506,7 +359,7 @@ extension LiveReadModelService {
     }
   }
 
-  private func decodeItemID(
+  func decodeItemID(
     _ id: String,
     expectedSource: MCPSource,
     caller: MCPCallerKind,
@@ -532,6 +385,8 @@ extension LiveReadModelService {
     limitHint: Int
   ) async throws -> [NormalizedSourceRecord] {
     switch source {
+    case .safari, .callHistory, .whatsapp, .mail, .podcasts, .books, .folders:
+      throw MCPErrorPayload.sourceDenied()
     case .messages:
       if let query {
         return try await messages.searchEligibleMessages(query: query, limitHint: limitHint)

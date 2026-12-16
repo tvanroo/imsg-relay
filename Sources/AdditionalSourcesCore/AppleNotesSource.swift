@@ -93,7 +93,7 @@ public actor AppleNotesSource: ManagedPipeline {
       notes = try Self.readNotesReadOnly(databasePath: noteStoreDatabasePath)
     } catch {
       state = .permissionDenied
-      lastError = "Unable to read NoteStore.sqlite: \(error.localizedDescription)"
+      lastError = "Unable to read eligible notes. Check Notes access and the local store."
       return SyncResult(scanned: 0, revisionsCreated: 0, skippedIdentical: 0, retainedDeleted: 0)
     }
 
@@ -197,14 +197,14 @@ public actor AppleNotesSource: ManagedPipeline {
         created += 1
         onEvent?(
           PipelineEvent(
-            pipelineID: id, level: .relayed, summary: "Archived note '\(note.title)' -> \(revName)")
+            pipelineID: id, level: .relayed, summary: "Archived an eligible note.")
         )
-      case .conflict(_, let reason):
+      case .conflict:
         try inventoryStore.recordConflict(
           itemKey: itemKey, sourceKind: kind, relativeDir: relDir,
           revisionName: revName, revisionNumber: nextRevNum, fingerprint: fingerprint)
         onEvent?(
-          PipelineEvent(pipelineID: id, level: .warning, summary: "Note conflict: \(reason)"))
+          PipelineEvent(pipelineID: id, level: .warning, summary: "Note archive conflict."))
       }
     }
 
@@ -217,98 +217,119 @@ public actor AppleNotesSource: ManagedPipeline {
       retainedDeleted: retained)
   }
 
-  public static func readNotesReadOnly(databasePath: String) throws -> [AppleNoteRecord] {
-    guard FileManager.default.fileExists(atPath: databasePath) else {
-      throw NSError(
-        domain: "AppleNotesSource", code: 2,
-        userInfo: [NSLocalizedDescriptionKey: "NoteStore.sqlite not found at \(databasePath)"])
-    }
-    let db = try Connection(databasePath, readonly: true)
-    db.busyTimeout = 3
-    try db.execute("PRAGMA query_only = ON;")
+}
 
-    var objectCols: Set<String> = []
-    for row in try db.prepare("PRAGMA table_info(ZICCLOUDSYNCINGOBJECT)") {
-      if let col = row[1] as? String {
-        objectCols.insert(col)
-      }
-    }
-    guard objectCols.contains("ZTITLE1") else { return [] }
+extension AppleNotesSource {
+  // The archive and assistant readers share a single eligibility predicate. In particular,
+  // Recently Deleted can still have a title, snippet and plaintext body in the note store.
+  package static func eligibleNotesQuery(
+    objectColumns objects: Set<String>, dataColumns data: Set<String>
+  ) -> String? {
+    guard
+      objects.isSuperset(of: [
+        "Z_PK", "ZIDENTIFIER", "ZTITLE1", "ZTITLE2", "ZFOLDER", "ZFOLDERTYPE",
+        "ZMARKEDFORDELETION", "ZISPASSWORDPROTECTED", "ZCREATIONDATE3", "ZMODIFICATIONDATE1",
+      ]), data.isSuperset(of: ["Z_PK", "ZNOTE", "ZDATA"])
+    else { return nil }
 
-    var dataCols: Set<String> = []
-    for row in try db.prepare("PRAGMA table_info(ZICNOTEDATA)") {
-      if let col = row[1] as? String {
-        dataCols.insert(col)
-      }
-    }
-
-    // Load folder names keyed by Z_PK
-    var folderNames: [Int64: String] = [:]
-    if objectCols.contains("ZTITLE2") {
-      for row in try db.prepare(
-        "SELECT Z_PK, ZTITLE2 FROM ZICCLOUDSYNCINGOBJECT WHERE ZTITLE2 IS NOT NULL")
-      {
-        if let pk = row[0] as? Int64, let fname = row[1] as? String {
-          folderNames[pk] = fname
+    var filters = [
+      "o.ZTITLE1 IS NOT NULL", "o.ZIDENTIFIER IS NOT NULL", "o.ZISPASSWORDPROTECTED = 0",
+      "o.ZMARKEDFORDELETION = 0", "f.ZMARKEDFORDELETION = 0", "f.ZFOLDERTYPE = 0",
+      "f.ZTITLE1 IS NULL", "COALESCE(f.ZISPASSWORDPROTECTED, 0) = 0",
+    ]
+    let flags: Set<String> = [
+      "ZLOCKED", "ZISLOCKED", "ZISENCRYPTED", "ZISHIDDEN", "ZISPRIVATE", "ZISSENSITIVE",
+      "ZDELETED", "ZISDELETED", "ZTRASHED", "ZISTRASHED", "ZISINTRASH", "ZISEXPIRED",
+    ]
+    let absent: Set<String> = [
+      "ZTRASHEDDATE", "ZTRASHDATE", "ZDELETIONDATE", "ZDELETEDDATE", "ZDELETEDATE", "ZDATEDELETED",
+      "ZDELETEDAT",
+      "ZCRYPTOVERIFIER", "ZCRYPTOINITIALIZATIONVECTOR", "ZCRYPTOTAG", "ZENCRYPTEDVALUESJSON",
+      "ZENCRYPTEDDATA", "ZCRYPTOSALT", "ZCRYPTOWRAPPEDKEY", "ZEXPIRATIONDATE",
+    ]
+    for column in objects.union(data).sorted() {
+      if flags.contains(column) || absent.contains(column) {
+        let condition = flags.contains(column) ? "= 0" : "IS NULL"
+        if objects.contains(column) {
+          filters.append("o.\(column) \(condition)")
+          if flags.contains(column) {
+            filters.append("COALESCE(f.\(column), 0) = 0")
+          } else {
+            filters.append("f.\(column) IS NULL")
+          }
         }
+        if data.contains(column) { filters.append("d.\(column) \(condition)") }
+      } else if [
+        "TRASH", "ENCRYPT", "ISLOCKED", "DELET", "PASSWORDPROTECT", "HIDDEN", "SENSITIVE", "EXPIR",
+      ].contains(
+        where: { column.contains($0) }
+      ), column != "ZISPASSWORDPROTECTED", column != "ZMARKEDFORDELETION" {
+        return nil
       }
     }
-
-    let idSelect = objectCols.contains("ZIDENTIFIER") ? "o.ZIDENTIFIER" : "CAST(o.Z_PK AS TEXT)"
-    let snippetSelect = objectCols.contains("ZSNIPPET") ? "o.ZSNIPPET" : "''"
-    let createdSelect = objectCols.contains("ZCREATIONDATE3") ? "o.ZCREATIONDATE3" : "0.0"
-    let modSelect = objectCols.contains("ZMODIFICATIONDATE1") ? "o.ZMODIFICATIONDATE1" : "0.0"
-    let folderSelect = objectCols.contains("ZFOLDER") ? "o.ZFOLDER" : "NULL"
-    let deletedFilter =
-      objectCols.contains("ZMARKEDFORDELETION")
-      ? "AND (o.ZMARKEDFORDELETION IS NULL OR o.ZMARKEDFORDELETION = 0)"
-      : ""
-
-    let hasNoteDataJoin = dataCols.contains("ZNOTE") && dataCols.contains("ZDATA")
-    let dataSelect = hasNoteDataJoin ? "d.ZDATA" : "NULL"
-    let dataJoin = hasNoteDataJoin ? "LEFT JOIN ZICNOTEDATA d ON d.ZNOTE = o.Z_PK" : ""
-
-    let sql = """
-      SELECT \(idSelect), o.ZTITLE1, \(snippetSelect), \(createdSelect), \(modSelect), \(folderSelect), \(dataSelect)
+    for flag in ["ZISPASSWORDPROTECTED", "ZMARKEDFORDELETION"] where data.contains(flag) {
+      filters.append("d.\(flag) = 0")
+    }
+    if objects.contains("ZNOTEDATA") { filters.append("o.ZNOTEDATA = d.Z_PK") }
+    let snippet = objects.contains("ZSNIPPET") ? "o.ZSNIPPET" : "NULL"
+    return """
+      SELECT o.ZIDENTIFIER AS noteID, o.ZTITLE1 AS title, \(snippet) AS snippet,
+             o.ZCREATIONDATE3 AS created, o.ZMODIFICATIONDATE1 AS modified,
+             f.ZTITLE2 AS folder, d.ZDATA AS body
       FROM ZICCLOUDSYNCINGOBJECT o
-      \(dataJoin)
-      WHERE o.ZTITLE1 IS NOT NULL \(deletedFilter)
-      ORDER BY o.Z_PK ASC
+      JOIN ZICCLOUDSYNCINGOBJECT f ON f.Z_PK = o.ZFOLDER
+      JOIN ZICNOTEDATA d ON d.ZNOTE = o.Z_PK
+      WHERE \(filters.joined(separator: " AND "))
       """
+  }
 
-    var records: [AppleNoteRecord] = []
-    for row in try db.prepare(sql) {
-      let noteID = (row[0] as? String) ?? UUID().uuidString
-      let title = (row[1] as? String) ?? "Untitled Note"
-      let snippet = (row[2] as? String) ?? ""
-      let createdSec = (row[3] as? Double) ?? 0
-      let modSec = (row[4] as? Double) ?? createdSec
-      let folderPK = row[5] as? Int64
-      let blob = row[6] as? SQLite.Blob
+  package static func decodeNote(
+    id: String?, title: String?, snippet: String?, created: Double?, modified: Double?,
+    folder: String?, data: Data?
+  ) -> AppleNoteRecord? {
+    guard let id, !id.isEmpty, !id.utf8.contains(0), id.utf8.count <= 512, let title,
+      let created, let modified, (-63_000_000_000.0...252_000_000_000.0).contains(created),
+      (-63_000_000_000.0...252_000_000_000.0).contains(modified)
+    else { return nil }
+    let body = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    return AppleNoteRecord(
+      noteID: id, title: title, folderName: folder, snippet: snippet ?? "",
+      bodyText: body.isEmpty ? (snippet ?? "") : body,
+      createdAt: Date(timeIntervalSinceReferenceDate: created),
+      modifiedAt: Date(timeIntervalSinceReferenceDate: modified))
+  }
 
-      let bodyText: String
-      if let blob {
-        let data = Data(blob.bytes)
-        if let utf8 = String(data: data, encoding: .utf8), !utf8.isEmpty {
-          bodyText = utf8
-        } else {
-          bodyText = snippet
-        }
-      } else {
-        bodyText = snippet
+  public static func readNotesReadOnly(databasePath: String) throws -> [AppleNoteRecord] {
+    let db = try Connection(databasePath, readonly: true)
+    db.busyTimeout = 0.025
+    try db.execute(
+      "PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; BEGIN;")
+    func columns(_ table: String) throws -> Set<String> {
+      let query = try db.prepare("SELECT name FROM pragma_table_info(?)", table)
+      var names: Set<String> = []
+      while let row = try query.failableNext(), let name = row[0] as? String {
+        names.insert(name.uppercased())
       }
-
-      records.append(
-        AppleNoteRecord(
-          noteID: noteID,
-          title: title,
-          folderName: folderPK.flatMap { folderNames[$0] },
-          snippet: snippet,
-          bodyText: bodyText.isEmpty ? snippet : bodyText,
-          createdAt: Date(timeIntervalSinceReferenceDate: createdSec),
-          modifiedAt: Date(timeIntervalSinceReferenceDate: modSec)
-        )
-      )
+      return names
+    }
+    guard
+      let sql = try eligibleNotesQuery(
+        objectColumns: columns("ZICCLOUDSYNCINGOBJECT"), dataColumns: columns("ZICNOTEDATA"))
+    else {
+      // Never mark the whole inventory as missing when a schema changes.
+      throw NSError(domain: "AppleNotesSource", code: 3)
+    }
+    let query = try db.prepare(sql + " ORDER BY o.Z_PK ASC")
+    var records: [AppleNoteRecord] = []
+    while let row = try query.failableNext() {
+      try Task.checkCancellation()
+      if let note = decodeNote(
+        id: row[0] as? String, title: row[1] as? String, snippet: row[2] as? String,
+        created: row[3] as? Double, modified: row[4] as? Double, folder: row[5] as? String,
+        data: (row[6] as? SQLite.Blob).map { Data($0.bytes) })
+      {
+        records.append(note)
+      }
     }
     return records
   }

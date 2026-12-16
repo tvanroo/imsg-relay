@@ -56,7 +56,7 @@ In the left menu, open **Google Auth Platform** (previously called *OAuth consen
 ## Add another inbox
 
 1. Go to **Connections → Add connection → Google account → Add account**. Enter the primary email of the Google account you will choose in the browser. Give it a name like Personal.
-2. Leave **Messages** on and choose **Only selected chats**. For an initial test choose your own conversation from the recent chats list. Leave images, files and contact enrichment off. The selection covers the conversation across iMessage, SMS, MMS and RCS as available in Messages on the Mac. Existing service restrictions remain until you choose **Include all texts**. This does not replay previously skipped messages.
+2. New inboxes start with **All Messages**. Open **Advanced conversation filters** to exclude chats or choose **Only selected chats**. For an initial test choose your own conversation from the recent chats list. Leave images, files and contact enrichment off. The selection covers the conversation across iMessage, SMS, MMS and RCS as available in Messages on the Mac. Existing service restrictions remain until you choose **Include all texts**. This does not replay previously skipped messages.
 3. For personal Gmail, you can choose IMAP and enter an app password. With Gmail API or contact enrichment, under **Google sign-in**, use the same setup only if the original client accepts this account. Otherwise enter the separate Desktop client details here. Sign in as the exact address you entered. A mismatch stops setup.
 4. The account stays off until you click **Enable** and confirm the summary. First activation starts at the newest message already on the Mac. Only later eligible messages are copied. Allow time for batching, then look under the configured Gmail label in this inbox.
 5. Connect your assistant to that same inbox and ask it to search for a distinctive phrase in a new test message. Assistant availability varies. Calendar access and actions require separate permissions.
@@ -72,3 +72,10 @@ Each added account uses separate Keychain entries and a separate delivery databa
 - **`Error 403: SERVICE_DISABLED`:** Click the **Enable API in Google Cloud** button in the app's error banner (or enable Gmail API + People API in Step 2 above), wait 30 seconds, and retry.
 - **`authorization denied (code: 23)`:** Grant **Full Disk Access** to `/Applications/iMsg Relay.app` in **System Settings → Privacy & Security → Full Disk Access**, then quit and reopen the app.
 - **No Apple Developer certificate when building from source:** `scripts/build-app.sh` falls back to ad-hoc signing (`-`). Ad-hoc signed builds work, but macOS resets Full Disk Access after each rebuild; re-toggle Full Disk Access after rebuilding, or sign with an Apple Developer certificate (`CODESIGN_IDENTITY="..."`).
+
+## Check IMAP before saving an additional inbox
+
+1. Choose the account type and enter its full email address. Personal Gmail already has [IMAP enabled](https://support.google.com/mail/answer/7126229). For Workspace, ask the administrator whether both IMAP and app passwords are allowed.
+2. In the same Google account, [check or enable 2-Step Verification](https://myaccount.google.com/signinoptions/two-step-verification), then [create an app password](https://myaccount.google.com/apppasswords) for Mac Relay. If Google hides this option, [check account restrictions](https://support.google.com/accounts/answer/185833) or select Google OAuth (Gmail API).
+3. Paste the 16 characters into the secure field and choose **Check IMAP**. The check signs in over TLS without saving a password or copying messages. Sign-in alone does not verify mailbox writes.
+4. For mail only, leave **Apple Contacts → Google Contacts** off. Contact updates require their own Google authorization. Review your chat selection, save and enable delivery separately. Check a newly received message in the selected chat. An old message is not a test of new delivery.

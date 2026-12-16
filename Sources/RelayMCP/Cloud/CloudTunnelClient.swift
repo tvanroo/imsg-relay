@@ -186,6 +186,10 @@ extension CloudTunnelClient {
   }
 
   private func handleInbound(_ data: Data, on s: Session) async throws {
+    let received = ContinuousClock.now
+    guard data.count <= Self.maxWireBytes else {
+      throw CloudTunnelError.wireSizeExceeded(data.count)
+    }
     guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
       let type = root["type"] as? String
     else { throw CloudTunnelError.invalidProtocolFrame("Missing Web PubSub 'type'.") }
@@ -217,28 +221,28 @@ extension CloudTunnelClient {
         replayCache: replayCache)
       guard case .encrypted(let valid, let pt) = opened else { return }
       if valid.kind == .call {
-        await handleCall(valid, plaintext: pt, on: s)
+        await handleCall(valid, plaintext: pt, received: received, on: s)
       } else {
         try await handlePairRequest(valid, plaintext: pt)
       }
     } catch {}
   }
 
-  private func handleCall(_ env: BridgeEnvelope, plaintext: Data, on s: Session) async {
-    guard let rid = env.rid, let replyGroup = env.replyGroup ?? (s.creds.replyGroup as String?)
-    else { return }
-    guard let root = (try? MCPJSONValue.parse(plaintext, rejectDuplicateKeys: true))?.objectValue,
+  private func handleCall(
+    _ env: BridgeEnvelope, plaintext: Data, received: ContinuousClock.Instant, on s: Session
+  ) async {
+    guard let rid = env.rid, let replyGroup = env.replyGroup, isCurrent(env),
+      let root = (try? MCPJSONValue.parse(plaintext, rejectDuplicateKeys: true))?.objectValue,
       let keyStr = root["returnKey"]?.stringValue, let keyBytes = Base64URLCodec.decode(keyStr),
       keyBytes.count == 32,
       let returnKey = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: keyBytes),
-      let toolName = root["name"]?.stringValue ?? root["params"]?["name"]?.stringValue,
-      !toolName.isEmpty
+      let toolName = root["name"]?.stringValue, !toolName.isEmpty,
+      let args = (root["arguments"] ?? .object([:])).objectValue,
+      let permissions = CloudCallPermissions.decode(root, deviceID: cfg.deviceId)
     else { return }
-    let args = root["arguments"]?.objectValue ?? root["params"]?["arguments"]?.objectValue ?? [:]
-    let (sources, canPreview) = decodePermissions(root)
-    let caller = MCPCallerKind.remote(
-      grantID: root["grantId"]?.stringValue ?? "anonymous", approvedSources: sources,
-      previewAllowed: canPreview)
+    let deadline = received.advanced(by: permissions.budget)
+    guard ContinuousClock.now < deadline else { return }
+    let caller = permissions.caller
     let server = MCPServer(
       service: mcpServer.service, policyReloadHandler: mcpServer.policyReloadHandler,
       callerProvider: { caller }, configuration: mcpServer.configuration)
@@ -246,10 +250,31 @@ extension CloudTunnelClient {
       "jsonrpc": .string("2.0"), "id": .string(rid), "method": .string("tools/call"),
       "params": .object(["name": .string(toolName), "arguments": .object(args)]),
     ])
-    let rpcRes = await server.handleMessage(rpcReq)
-    let pt = buildResultPlaintext(from: rpcRes)
-    try? await sealAndSendResult(
-      rid: rid, plaintext: pt, returnKey: returnKey, replyGroup: replyGroup, on: s)
+    let checks = MCPReadBudget.checks ?? MCPAuthorizationChecks()
+    await MCPReadBudget.$checks.withValue(checks) {
+      await MCPReadBudget.$deadline.withValue(deadline) {
+        let check = mcpServer.service.makeReturnCheck(caller: caller)
+        let rpcRes = await server.handleMessage(rpcReq)
+        guard isCurrent(env), ContinuousClock.now < deadline else { return }
+        let pt = buildResultPlaintext(from: rpcRes)
+        try? await sealAndSendResult(
+          rid: rid, plaintext: pt, returnKey: returnKey, replyGroup: replyGroup, on: s,
+          beforeSend: {
+            self.mcpServer.policyReloadHandler?()
+            try await check()
+            try Task.checkCancellation()
+            guard ContinuousClock.now < deadline, await self.isCurrent(env) else {
+              throw MCPErrorPayload.consentChanged()
+            }
+          })
+      }
+    }
+  }
+
+  private func isCurrent(_ request: BridgeEnvelope) -> Bool {
+    state == .connected && !Task.isCancelled && request.epoch == Int64(currentSessionEpoch)
+      && request.policyVersion == Int64(currentPolicyVersion)
+      && request.until >= Int64(now().timeIntervalSince1970)
   }
 
   func sealAndSend(
@@ -264,7 +289,7 @@ extension CloudTunnelClient {
 
   private func sealAndSendResult(
     rid: String, plaintext: Data, returnKey: Curve25519.KeyAgreement.PublicKey, replyGroup: String,
-    on s: Session
+    on s: Session, beforeSend: @Sendable () async throws -> Void = {}
   ) async throws {
     let key = try identityStore.loadOrCreatePrivateKey()
     let until = Int64(now().timeIntervalSince1970.rounded(.down)) + 30
@@ -279,6 +304,7 @@ extension CloudTunnelClient {
     if plaintext.count <= BridgeEnvelopeCrypto.maxPlaintextBytes,
       let wire = try? sealWire(plaintext), wire.utf8.count <= Self.maxWireBytes
     {
+      try await beforeSend()
       try await s.conn.send(.text(wire))
       return
     }
@@ -286,6 +312,7 @@ extension CloudTunnelClient {
     guard wire.utf8.count <= Self.maxWireBytes else {
       throw CloudTunnelError.wireSizeExceeded(wire.utf8.count)
     }
+    try await beforeSend()
     try await s.conn.send(.text(wire))
   }
 
@@ -294,23 +321,15 @@ extension CloudTunnelClient {
     guard let root = json.objectValue, let cid = json["clientId"]?.stringValue,
       let origin = json["origin"]?.stringValue, let exp = json["expires"]?.intValue
     else { throw CloudTunnelError.invalidCallPayload("Missing pair_request fields.") }
-    let (sources, canPreview) = decodePermissions(root)
+    guard let sources = try? CloudGrantConsent.sourceSet(root["sources"] ?? .array([])),
+      let canPreview = CloudCallPermissions.previewScope(root["scope"])
+    else { throw CloudTunnelError.invalidCallPayload("Invalid pairing permissions.") }
     let rid = json["requestId"]?.stringValue ?? env.rid ?? ""
     await onPairRequest?(
       CloudPairingRequest(
         requestId: rid, pairCode: json["pairCode"]?.stringValue ?? "", clientId: cid,
         origin: origin, requestedSources: sources, requestsPhotoPreview: canPreview,
         expiresAt: Date(timeIntervalSince1970: Double(exp))))
-  }
-
-  private func decodePermissions(_ obj: [String: MCPJSONValue]) -> (Set<MCPSource>, Bool) {
-    let sources = Set(
-      (obj["sources"]?.arrayValue ?? []).compactMap { $0.stringValue.flatMap(MCPSource.init) })
-    let scopes: [String] =
-      obj["scope"]?.arrayValue?.compactMap(\.stringValue)
-      ?? obj["scope"]?.stringValue?.split(separator: " ").map(String.init)
-      ?? []
-    return (sources, scopes.contains("media:preview"))
   }
 
   private func emitPresence(_ status: BridgePresenceStatus, on s: Session) async throws {
@@ -372,10 +391,18 @@ extension CloudTunnelClient {
         } else if let img = c.arrayValue?.first(where: { $0["type"]?.stringValue == "image" }),
           let b64 = img["data"]
         {
+          // The gateway constructs the single image content block from imageBase64.
+          // Duplicating it here would exceed the encrypted frame limit for valid previews.
+          out["content"] = nil
           out["imageBase64"] = b64
         }
       }
-      if let data = try? MCPJSONValue.object(out).serializedData() { return data }
+      if let data = try? MCPJSONValue.object(out).serializedData() {
+        if out["imageBase64"] == nil && data.count > MCPServer.maxNonMediaResponseBytes {
+          return (try? buildErrorResult(.resultTooLarge)) ?? Data("{}".utf8)
+        }
+        return data
+      }
     }
     if let err = rpcRes?["error"], let text = try? (err["data"] ?? err).serializedString(),
       let data = try? wrapErrorText(text)

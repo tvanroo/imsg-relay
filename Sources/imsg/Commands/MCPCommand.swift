@@ -7,9 +7,13 @@ import RelayReadModel
 
 enum MCPCommandError: Error, CustomStringConvertible {
   case invalidFixtureDirectory(String)
+  case missingAssistantCredential
 
   var description: String {
     switch self {
+    case .missingAssistantCredential:
+      return
+        "Catalog 2 requires MAC_RELAY_MCP_ASSISTANT_TOKEN from this assistant’s Mac Relay setup."
     case .invalidFixtureDirectory(let path):
       return "Fixture directory does not exist or is not a directory: \(path)"
     }
@@ -20,10 +24,19 @@ enum MCPCommand {
   static let spec = CommandSpec(
     name: "mcp",
     abstract: "Run local MCP stdio server for approved Mac sources",
-    discussion: nil,
+    discussion: """
+      Call sources_list first. Search only approved sources. Catalog 2 requires an assistant token
+      in MAC_RELAY_MCP_ASSISTANT_TOKEN. Keep it private. Selected folders require the running Mac app.
+      """,
     signature: CommandSignatures.withRuntimeFlags(
       CommandSignature(
         options: [
+          .make(
+            label: "catalogRevision",
+            names: [.long("catalog-revision")],
+            help:
+              "Use 1 for the original six sources (default) or 2 for per-assistant access to 13 sources"
+          ),
           .make(
             label: "policyPath",
             names: [.long("policy-path")],
@@ -40,10 +53,26 @@ enum MCPCommand {
     ),
     usageExamples: [
       "imsg mcp",
+      "imsg mcp --catalog-revision 2",
       "imsg mcp --policy-path /tmp/mcp-policy.json --fixture-dir /tmp/fixtures",
     ]
   ) { values, runtime in
     try await run(values: values, runtime: runtime)
+  }
+
+  static func credential(
+    values: ParsedValues, environment: [String: String]
+  ) throws -> MCPLocalAssistantCredential? {
+    let revisions = values.optionValues("catalogRevision")
+    switch revisions {
+    case [], ["1"]: return nil
+    case ["2"]:
+      guard let raw = environment["MAC_RELAY_MCP_ASSISTANT_TOKEN"],
+        let credential = MCPLocalAssistantCredential(token: raw)
+      else { throw MCPCommandError.missingAssistantCredential }
+      return credential
+    default: throw ParsedValuesError.invalidOption("catalog-revision")
+    }
   }
 
   static func run(
@@ -51,8 +80,10 @@ enum MCPCommand {
     runtime: RuntimeOptions,
     inputHandle: FileHandle = .standardInput,
     outputHandle: FileHandle = .standardOutput,
-    errorHandle: FileHandle = .standardError
+    errorHandle: FileHandle = .standardError,
+    environment: [String: String] = ProcessInfo.processInfo.environment
   ) async throws {
+    let credential = try credential(values: values, environment: environment)
     let hasCustomPolicy = values.option("policyPath") != nil
     let hasFixtureDir = values.option("fixtureDir") != nil
 
@@ -62,6 +93,7 @@ enum MCPCommand {
     if !hasCustomPolicy && !hasFixtureDir {
       if await MCPLocalSocketClientProxy.tryRunProxy(
         socketURL: RelayCorePaths.mcpLocalSocket,
+        credential: credential,
         inputHandle: inputHandle,
         outputHandle: outputHandle
       ) {
@@ -101,13 +133,13 @@ enum MCPCommand {
         fixtureBackend: backend
       )
     } else {
-      service = LiveReadModelService.makeLive(policyStore: policyStore)
+      service = LiveReadModelService.makeLive(policyStore: policyStore, allowAppBookmarks: false)
     }
 
     let server = MCPServer(
       service: service,
       policyStore: policyStore,
-      caller: .local,
+      caller: credential?.caller ?? .local,
       configuration: MCPServerConfiguration(
         serverName: "Mac Relay",
         serverVersion: IMsgVersion.current

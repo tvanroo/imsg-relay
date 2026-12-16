@@ -157,6 +157,7 @@ public struct AtomicConfigWriter: Sendable {
     boundaryRoot: URL? = nil,
     expectedPreimageSHA256: Data?,
     defaultMode: UInt16 = 0o600,
+    ownerOnly: Bool = false,
     validateTempFile: (URL) throws -> Void
   ) throws {
     let parentURL = targetURL.deletingLastPathComponent()
@@ -188,7 +189,7 @@ public struct AtomicConfigWriter: Sendable {
       guard expectedPreimageSHA256 == actualHash else {
         throw AtomicConfigWriterError.preimageMismatch
       }
-      targetMode = currentStat.mode
+      targetMode = ownerOnly ? 0o600 : currentStat.mode
     } else {
       guard expectedPreimageSHA256 == nil else {
         throw AtomicConfigWriterError.preimageMismatch

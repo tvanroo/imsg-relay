@@ -9,6 +9,9 @@ private struct MockBoundDevice {
   var publicKey: Curve25519.Signing.PublicKey
   var lastSeen: Date
   var remoteSources: Set<MCPSource>
+  var policy: CloudDevicePolicy?
+  var remoteContentSources: Set<MCPSource> { policy?.remoteContentSources ?? [] }
+  var catalogRevision: Int { policy?.catalogRevision ?? MCPCatalogRevision.legacy.rawValue }
 }
 
 private struct MockPendingChallenge {
@@ -38,7 +41,7 @@ public actor MockCloudBridgeClient: CloudBridgeClientProtocol {
   private var periodEnd: Date
   private var graceEnd: Date?
   private var serverEpoch: Int
-  private var policyVersion: Int
+  private let initialPolicyVersion: Int
   private let issuerOrigin: String
   private let issuerKID: String
   private let issuerPrivateKey: Curve25519.Signing.PrivateKey
@@ -74,7 +77,7 @@ public actor MockCloudBridgeClient: CloudBridgeClientProtocol {
     self.periodEnd = periodEnd
     self.graceEnd = graceEnd
     self.serverEpoch = serverEpoch
-    self.policyVersion = initialPolicyVersion
+    self.initialPolicyVersion = initialPolicyVersion
     self.issuerOrigin = issuerOrigin
     self.issuerKID = issuerKID
     self.issuerPrivateKey = issuerPrivateKey
@@ -246,11 +249,12 @@ public actor MockCloudBridgeClient: CloudBridgeClientProtocol {
     }
     boundDevicesBySlot.removeValue(forKey: slot)
     grants.removeAll { $0.deviceId == targetDeviceId }
+    pairings = pairings.filter { $0.value.deviceId != targetDeviceId }
     serverEpoch += 1
   }
 
   public func issuePairingCode(deviceId: String) async throws -> CloudPairingRequest {
-    _ = try requireBoundDevice(deviceId: deviceId)
+    let device = try requireBoundDevice(deviceId: deviceId)
     guard state.allowsBridgeExecution else {
       throw CloudBridgeError.licenseNotActive(state)
     }
@@ -260,7 +264,7 @@ public actor MockCloudBridgeClient: CloudBridgeClientProtocol {
       pairCode: nextSixDigitCode(),
       clientId: nextOpaqueID(prefix: "cli"),
       origin: "https://claude.ai",
-      requestedSources: [.messages],
+      requestedSources: device.remoteSources,
       requestsPhotoPreview: false,
       expiresAt: now().addingTimeInterval(120)
     )
@@ -269,59 +273,101 @@ public actor MockCloudBridgeClient: CloudBridgeClientProtocol {
   }
 
   public func confirmPairing(deviceId: String, requestId: String, approved: Bool) async throws {
-    _ = try requireBoundDevice(deviceId: deviceId)
-    guard let pending = pairings.removeValue(forKey: requestId),
+    let device = try requireBoundDevice(deviceId: deviceId)
+    guard let pending = pairings[requestId],
       pending.deviceId == deviceId
     else {
       throw CloudBridgeError.pairingNotFound
     }
+    pairings.removeValue(forKey: requestId)
     guard now() < pending.request.expiresAt else {
       throw CloudBridgeError.pairingExpired
     }
     guard approved else { return }
 
+    let requested = pending.request.requestedSources.intersection(device.remoteSources)
+    guard !requested.isEmpty else { return }
     let grant = CloudAuthorizedGrant(
       grantId: nextOpaqueID(prefix: "grt"),
       clientId: pending.request.clientId,
       clientName: "Mock AI Client",
       deviceId: deviceId,
-      sources: pending.request.requestedSources,
+      sources: requested.filter { !$0.isExpanded },
       allowsPhotoPreview: pending.request.requestsPhotoPreview,
-      expiresAt: now().addingTimeInterval(30 * 86_400)
+      expiresAt: now().addingTimeInterval(30 * 86_400),
+      requestedSources: requested,
+      requestedContentSources: device.remoteContentSources.intersection(requested),
+      pendingApproval: requested.contains(where: \.isExpanded)
     )
     grants.append(grant)
   }
 
   public func listGrants(deviceId: String) async throws -> [CloudAuthorizedGrant] {
     _ = try requireBoundDevice(deviceId: deviceId)
-    return grants
+    let date = now()
+    return grants.filter { $0.isActive(on: deviceId, at: date) }
+  }
+
+  public func updateGrant(
+    deviceId: String, grantId: String, grantRevision: Int, catalogRevision: Int,
+    sources: Set<MCPSource>, contentSources: Set<MCPSource>
+  ) async throws -> CloudAuthorizedGrant {
+    let device = try requireBoundDevice(deviceId: deviceId)
+    guard state.allowsBridgeExecution else { throw CloudBridgeError.licenseNotActive(state) }
+    guard
+      let index = grants.firstIndex(where: {
+        $0.grantId == grantId && $0.isActive(on: deviceId, at: now())
+      })
+    else { throw CloudBridgeError.grantNotFound }
+    let previous = grants[index]
+    guard previous.grantRevision == grantRevision else { throw CloudBridgeError.staleGrantRevision }
+    try CloudGrantConsent.validate(
+      grantRevision: grantRevision, catalogRevision: catalogRevision, sources: sources,
+      contentSources: contentSources)
+    guard catalogRevision <= device.catalogRevision,
+      sources.isSubset(of: previous.requestedSources),
+      sources.isSubset(of: device.remoteSources),
+      contentSources.isSubset(of: previous.requestedContentSources),
+      contentSources.isSubset(of: device.remoteContentSources)
+    else {
+      throw CloudBridgeError.invalidPolicy("Access exceeds the assistant request or Mac settings.")
+    }
+    let updated = CloudAuthorizedGrant(
+      grantId: grantId, clientId: previous.clientId, clientName: previous.clientName,
+      pairCodeMask: previous.pairCodeMask, deviceId: deviceId, sources: sources,
+      allowsPhotoPreview: previous.allowsPhotoPreview, createdAt: previous.createdAt,
+      expiresAt: previous.expiresAt, grantRevision: grantRevision + 1,
+      catalogRevision: catalogRevision,
+      contentSources: contentSources, requestedSources: previous.requestedSources,
+      requestedContentSources: previous.requestedContentSources)
+    grants[index] = updated
+    return updated
   }
 
   public func revokeGrant(deviceId: String, grantId: String) async throws {
     _ = try requireBoundDevice(deviceId: deviceId)
-    guard let idx = grants.firstIndex(where: { $0.grantId == grantId }) else {
-      throw CloudBridgeError.grantNotFound
-    }
+    guard let idx = grants.firstIndex(where: { $0.grantId == grantId && $0.deviceId == deviceId })
+    else { throw CloudBridgeError.grantNotFound }
     grants.remove(at: idx)
-    serverEpoch += 1
   }
 
   public func syncRemotePolicy(deviceId: String, policy: MCPPolicySnapshot) async throws -> Int {
     var device = try requireBoundDevice(deviceId: deviceId)
-    guard policy.remote.isSubset(of: policy.local) else {
-      throw CloudBridgeError.invalidPolicy("remote sources must be a subset of local sources.")
+    let next = try CloudDevicePolicy(policy)
+    if next == device.policy { return next.version }
+    let version = device.policy?.version ?? initialPolicyVersion
+    guard next.version > version else {
+      throw CloudBridgeError.stalePolicyVersion(expectedGreaterThan: version, got: next.version)
     }
-    guard policy.policyVersion > policyVersion else {
-      throw CloudBridgeError.stalePolicyVersion(
-        expectedGreaterThan: policyVersion,
-        got: policy.policyVersion
-      )
+    if next.changesAccess(from: device.policy) {
+      pairings = pairings.filter { $0.value.deviceId != deviceId }
     }
-    policyVersion = policy.policyVersion
+    grants = grants.map { $0.deviceId == deviceId ? $0.narrowed(to: next) : $0 }
+    device.policy = next
     device.remoteSources = policy.remote
     device.lastSeen = now()
     boundDevicesBySlot[device.slot] = device
-    return policyVersion
+    return next.version
   }
 }
 
@@ -365,7 +411,8 @@ extension MockCloudBridgeClient {
       slot: targetSlot,
       publicKey: publicKey,
       lastSeen: now(),
-      remoteSources: boundDevicesBySlot[targetSlot]?.remoteSources ?? []
+      remoteSources: boundDevicesBySlot[targetSlot]?.remoteSources ?? [],
+      policy: boundDevicesBySlot[targetSlot]?.policy
     )
     boundDevicesBySlot[targetSlot] = bound
     serverEpoch += 1
@@ -394,7 +441,9 @@ extension MockCloudBridgeClient {
         slot: device.slot,
         lastSeen: device.lastSeen,
         remoteSources: device.remoteSources,
-        isCurrentDevice: device.deviceId == currentDeviceId
+        isCurrentDevice: device.deviceId == currentDeviceId,
+        remoteContentSources: device.remoteContentSources,
+        catalogRevision: device.catalogRevision
       )
     }
   }
@@ -435,7 +484,7 @@ extension MockCloudBridgeClient {
       serverEpoch: serverEpoch,
       entitlementJWT: jwt,
       devices: slotSummaries(currentDeviceId: device.deviceId),
-      grants: grants
+      grants: grants.filter { $0.deviceId == device.deviceId }
     )
   }
 

@@ -1,136 +1,7 @@
-import CryptoKit
 import Foundation
 import RelayCore
 import RelayMCP
 import RelayReadModel
-
-// MARK: - Local Harness Management
-
-extension RelayMCPViewModel {
-  func refreshHarnesses() async {
-    isRefreshingHarnesses = true
-    defer { isRefreshingHarnesses = false }
-
-    harnessDetections = await harnessService.detectAll()
-    do {
-      receiptsByHarness = try receiptStore.loadAll()
-    } catch {
-      mcpErrorMessage = "Failed to load harness receipts: \(error.localizedDescription)"
-    }
-  }
-
-  func previewInstall(for harness: HarnessID, replaceConflicting: Bool = false) async {
-    harnessBusyID = harness
-    defer { harnessBusyID = nil }
-    do {
-      let plan = try await harnessService.previewInstall(
-        for: harness,
-        replaceConflicting: replaceConflicting
-      )
-      activePlanReplaceConflicting = replaceConflicting
-      activePlan = plan
-      mcpErrorMessage = nil
-    } catch {
-      mcpErrorMessage = error.localizedDescription
-    }
-  }
-
-  func installHarness(_ harness: HarnessID, replaceConflicting: Bool = false) async {
-    harnessBusyID = harness
-    defer { harnessBusyID = nil }
-    do {
-      let outcome = try await harnessService.install(
-        for: harness,
-        replaceConflicting: replaceConflicting,
-        preferCLI: false
-      )
-      if let receipt = outcome.receipt {
-        try receiptStore.save(receipt)
-      }
-      activePlan = nil
-      harnessMessages[harness] =
-        outcome.plan.willModify
-        ? "Installed. \(harness.restartHint)"
-        : "Already configured."
-      mcpErrorMessage = nil
-      await refreshHarnesses()
-    } catch {
-      mcpErrorMessage = error.localizedDescription
-    }
-  }
-
-  func removeHarness(_ harness: HarnessID) async {
-    harnessBusyID = harness
-    defer { harnessBusyID = nil }
-    do {
-      let resolvedPath = try harnessService.environment.resolveTargetPath(for: harness)
-      let targetPath =
-        receiptsByHarness[harness]?.targetPath
-        ?? harnessDetections.first(where: { $0.harness == harness })?.targetPath
-        ?? resolvedPath
-      let receipt =
-        receiptsByHarness[harness]
-        ?? HarnessInstallReceipt(
-          harness: harness,
-          targetPath: targetPath,
-          previousEntryJSONOrTOML: nil
-        )
-      let outcome = try await harnessService.undo(receipt: receipt, preferCLI: false)
-      try receiptStore.remove(for: harness)
-      harnessMessages[harness] =
-        outcome.restoredPreviousEntry
-        ? "Removed Mac Relay and restored previous entry."
-        : "Removed Mac Relay from configuration."
-      mcpErrorMessage = nil
-      await refreshHarnesses()
-    } catch {
-      mcpErrorMessage = error.localizedDescription
-    }
-  }
-
-  func probeClient(_ harness: HarnessID) async {
-    harnessBusyID = harness
-    defer { harnessBusyID = nil }
-    let result = await harnessService.probeClientRegistration(for: harness)
-    switch result {
-    case .notApplicable:
-      harnessMessages[harness] = "CLI probe not applicable for \(harness.displayName)."
-    case .cliUnavailable:
-      if harnessDetections.first(where: { $0.harness == harness })?.status == .configured {
-        harnessMessages[harness] =
-          "Configured via config file (optional CLI binary not on PATH)."
-      } else {
-        harnessMessages[harness] = "CLI binary not found on PATH (config file install still works)."
-      }
-    case .passed(let summary):
-      let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
-      harnessMessages[harness] =
-        trimmed.isEmpty
-        ? "CLI probe passed."
-        : "CLI probe passed: \(String(trimmed.prefix(120)))"
-    case .failed(let reason):
-      harnessMessages[harness] = "CLI probe failed: \(reason)"
-    }
-  }
-
-  func probeLocalMCPServer() async {
-    isProbingServer = true
-    defer { isProbingServer = false }
-    do {
-      let source = policy.local.first ?? .messages
-      let result = try await harnessService.probeServer(
-        profile: .serverDiscover,
-        source: source.rawValue,
-        limit: 5
-      )
-      serverProbeResult = result
-      mcpErrorMessage = nil
-    } catch {
-      serverProbeResult = nil
-      mcpErrorMessage = "Local MCP server probe failed: \(error.localizedDescription)"
-    }
-  }
-}
 
 // MARK: - Cloud Bridge, Deep Links & Keep-Awake
 
@@ -258,7 +129,8 @@ extension RelayMCPViewModel {
       snapshot.trialExpiresAtEpoch = nil
       snapshot.cachedEntitlementJWT = nil
       snapshot.cloudBridgeEnabled = false
-      for idx in snapshot.pairingAuditLog.indices where snapshot.pairingAuditLog[idx].revokedAtEpoch == nil {
+      for idx in snapshot.pairingAuditLog.indices
+      where snapshot.pairingAuditLog[idx].revokedAtEpoch == nil {
         snapshot.pairingAuditLog[idx].revokedAtEpoch = nowEpoch
       }
     }
@@ -322,7 +194,11 @@ extension RelayMCPViewModel {
     }
 
     do {
+      let endpoint = activeEndpointResolution.apiOrigin
       let status = try await cloudClient.fetchStatus(deviceId: deviceID)
+      guard cloudState.deviceId == deviceID, activeEndpointResolution.apiOrigin == endpoint,
+        status.serverEpoch >= cloudState.serverEpoch
+      else { return }
       try applyRemoteStatus(status, deviceID: deviceID)
       await reconcileCloudTunnel()
       cloudErrorMessage = nil
@@ -436,29 +312,29 @@ extension RelayMCPViewModel {
         requestId: request.requestId,
         approved: approved
       )
-      if approved {
-        recordPairingAudit(for: request, fallbackCode: request.pairCode)
-      }
       clearPairingRequest()
       await refreshCloudStatus()
-      cloudStatusMessage = approved ? "Approved pairing request." : "Denied pairing request."
-      cloudErrorMessage = nil
+      cloudStatusMessage =
+        approved ? "Paired. Review access under Connected assistants." : "Denied pairing request."
     } catch {
       cloudErrorMessage = error.localizedDescription
     }
   }
 
   func revokeGrant(_ grant: CloudAuthorizedGrant) async {
-    guard let deviceID = cloudState.deviceId else { return }
+    guard let deviceID = cloudState.deviceId, grant.deviceId == deviceID, !isCloudBusy,
+      grants.contains(grant)
+    else { return }
     isCloudBusy = true
     defer { isCloudBusy = false }
 
     do {
+      policy = try policyStore.setSelections([:], for: grant.identity)
       try await cloudClient.revokeGrant(deviceId: deviceID, grantId: grant.grantId)
-      markPairingAuditRevoked(clientId: grant.clientId)
+      grants.removeAll { $0.grantId == grant.grantId && $0.deviceId == deviceID }
+      markPairingAuditRevoked(grantID: grant.grantId)
       await refreshCloudStatus()
-      cloudStatusMessage = "Revoked access for \(grant.clientName)."
-      cloudErrorMessage = nil
+      cloudStatusMessage = "Revoked access for \(grant.connectionLabel)."
     } catch {
       cloudErrorMessage = error.localizedDescription
     }
@@ -483,36 +359,11 @@ extension RelayMCPViewModel {
     }
   }
 
-  func recordPairingAudit(for request: CloudPairingRequest, fallbackCode: String?) {
-    let code = request.pairCode.isEmpty ? (fallbackCode ?? "") : request.pairCode
-    guard !code.isEmpty else { return }
-    let entryId = request.requestId.isEmpty ? UUID().uuidString.lowercased() : request.requestId
-    let entry = CloudPairingAuditEntry(
-      id: entryId,
-      pairCode: code,
-      clientId: request.clientId,
-      origin: request.origin.isEmpty ? "Remote MCP Client" : request.origin,
-      sources: request.requestedSources.isEmpty
-        ? Array(policy.remote).sorted { $0.rawValue < $1.rawValue }
-        : Array(request.requestedSources).sorted { $0.rawValue < $1.rawValue },
-      pairedAtEpoch: Int64(Date().timeIntervalSince1970)
-    )
-    if let updated = try? identityStore.updateSnapshot({ snapshot in
-      snapshot.pairingAuditLog.removeAll { $0.id == entry.id }
-      snapshot.pairingAuditLog.insert(entry, at: 0)
-      if snapshot.pairingAuditLog.count > 200 {
-        snapshot.pairingAuditLog = Array(snapshot.pairingAuditLog.prefix(200))
-      }
-    }) {
-      cloudState = updated
-    }
-  }
-
-  func markPairingAuditRevoked(clientId: String) {
+  func markPairingAuditRevoked(grantID: String) {
     let nowEpoch = Int64(Date().timeIntervalSince1970)
     if let updated = try? identityStore.updateSnapshot({ snapshot in
       for idx in snapshot.pairingAuditLog.indices
-      where snapshot.pairingAuditLog[idx].clientId == clientId
+      where snapshot.pairingAuditLog[idx].id == grantID
         && snapshot.pairingAuditLog[idx].revokedAtEpoch == nil
       {
         snapshot.pairingAuditLog[idx].revokedAtEpoch = nowEpoch
@@ -540,7 +391,7 @@ extension RelayMCPViewModel {
     let entitled = verifiedEntitlement?.isEntitled ?? false
     let tunnelReady = cloudState.cloudBridgeEnabled && entitled && isTunnelConnected
     let permissionsHealthy =
-      !policy.remote.isEmpty && policy.remote.allSatisfy { tccStatuses[$0] == .authorized }
+      policy.remote.contains { tccStatuses[$0] == .authorized }
 
     keepAwakeController.updateConditions(
       optedIn: cloudState.keepAwakeOnAC,
@@ -552,16 +403,22 @@ extension RelayMCPViewModel {
   }
 
   func syncRemotePolicyIfBound() async {
-    guard let deviceID = cloudState.deviceId else { return }
+    guard let deviceID = cloudState.deviceId, isCloudDeviceBound else { return }
+    let requested = policy
     do {
-      let syncedVersion = try await cloudClient.syncRemotePolicy(deviceId: deviceID, policy: policy)
+      let syncedVersion = try await cloudClient.syncRemotePolicy(
+        deviceId: deviceID, policy: requested)
+      guard cloudState.deviceId == deviceID, policy.policyVersion == syncedVersion else { return }
       await pushPolicyVersionToTunnel(syncedVersion)
+      await refreshCloudStatus()
     } catch CloudBridgeError.deviceNotBound where isUsingMockCloudClient {
       return
-    } catch CloudBridgeError.stalePolicyVersion {
-      await pushPolicyVersionToTunnel(policy.policyVersion)
     } catch {
-      cloudErrorMessage = error.localizedDescription
+      guard cloudState.deviceId == deviceID, policy.policyVersion == requested.policyVersion else {
+        return
+      }
+      cloudErrorMessage =
+        "Cloud Bridge couldn’t confirm these limits. Local restrictions still apply. Refresh and retry syncing limits."
     }
   }
 
@@ -620,27 +477,33 @@ extension RelayMCPViewModel {
       }
 
       // Sync server-returned grants (including direct-bearer pairings) into the persistent audit log.
-      for grant in status.grants {
-        let revokedEpoch = grant.revokedAt.map { Int64($0.timeIntervalSince1970) }
+      // Older installations recorded raw pairing codes. Keep only grant identifiers.
+      snapshot.pairingAuditLog = snapshot.pairingAuditLog.map { entry in
+        CloudPairingAuditEntry(
+          id: entry.id, pairCode: "••••", clientId: entry.clientId,
+          origin: entry.origin, sources: entry.sources, pairedAtEpoch: entry.pairedAtEpoch,
+          revokedAtEpoch: entry.revokedAtEpoch)
+      }
+      for grant in status.grants where grant.deviceId == deviceID {
+        let revokedEpoch =
+          grant.revokedAt.map { Int64($0.timeIntervalSince1970) }
           ?? (grant.isRevoked ? Int64(now.timeIntervalSince1970) : nil)
         if let idx = snapshot.pairingAuditLog.firstIndex(where: {
-          $0.clientId == grant.clientId || $0.id == grant.grantId
+          $0.id == grant.grantId
         }) {
           if let revokedEpoch, snapshot.pairingAuditLog[idx].revokedAtEpoch == nil {
             snapshot.pairingAuditLog[idx].revokedAtEpoch = revokedEpoch
           }
         } else {
-          var codeLabel = grant.pairCodeMask ?? grant.clientName
           if let pending = pendingCode,
             let mask = grant.pairCodeMask,
             Self.pairCodeMatchesMask(pending, mask: mask)
           {
-            codeLabel = pending
             consumedPendingCode = true
           }
           let entry = CloudPairingAuditEntry(
             id: grant.grantId,
-            pairCode: codeLabel,
+            pairCode: "••••",
             clientId: grant.clientId,
             origin: grant.clientName,
             sources: Array(grant.sources).sorted { $0.rawValue < $1.rawValue },
@@ -663,7 +526,7 @@ extension RelayMCPViewModel {
     cloudState = updated
     remoteStatus = status
     slots = status.devices
-    grants = status.grants.filter { !$0.isRevoked && $0.expiresAt > now }
+    grants = status.grants.filter { $0.isActive(on: deviceID, at: now) }
     verifyCachedEntitlementIfPresent(knownGraceEnd: knownGrace)
     if !cloudBridgeEnvironment.isLive {
       isTunnelConnected = false
@@ -672,10 +535,12 @@ extension RelayMCPViewModel {
   }
 
   private static func pairCodeMatchesMask(_ code: String, mask: String) -> Bool {
-    let cParts = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().split(separator: "-")
-    let mParts = mask.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().split(separator: "-")
+    let cParts = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().split(
+      separator: "-")
+    let mParts = mask.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().split(
+      separator: "-")
     guard cParts.count == 3, mParts.count == 3 else { return false }
-    return cParts[0] == mParts[0] && cParts[2] == mParts[2]
+    return cParts[2] == mParts[2]
   }
 
   private func verifyCachedEntitlementIfPresent(knownGraceEnd: Date? = nil) {

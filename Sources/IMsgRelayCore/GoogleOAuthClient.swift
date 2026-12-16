@@ -504,7 +504,7 @@ public actor GoogleOAuthClient {
     return try JSONDecoder().decode(TokenResponse.self, from: data)
   }
 
-  private func fetchUserEmail(accessToken: String) async throws -> String {
+  func fetchUserEmail(accessToken: String) async throws -> String {
     var request = URLRequest(url: URL(string: "https://www.googleapis.com/oauth2/v2/userinfo")!)
     request.cachePolicy = .reloadIgnoringLocalCacheData
     request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")

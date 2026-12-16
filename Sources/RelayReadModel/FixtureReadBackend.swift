@@ -234,6 +234,7 @@ public final class InMemoryFixtureReadBackend:
   @unchecked Sendable
 {
   private let lock = NSLock()
+  let scopedReaders: [MCPSource: any MCPScopedSourceReading]
   private var messages: [FixtureMessage]
   private var photos: [FixturePhoto]
   private var photoPayloads: [String: Data]
@@ -253,8 +254,11 @@ public final class InMemoryFixtureReadBackend:
     voiceMemos: [VoiceMemoRecord] = [],
     contacts: [AppleContactRecord] = [],
     relayConfig: RelayConfig = RelayConfig(),
-    contactsDirectory: (any ContactDirectoryProviding)? = nil
+    contactsDirectory: (any ContactDirectoryProviding)? = nil,
+    scopedRecords: [FixtureScopedRecord] = []
   ) {
+    self.scopedReaders = Dictionary(grouping: scopedRecords, by: \.source)
+      .mapValues { ScopedFixtureReader(records: $0) }
     self.messages = messages
     self.photos = photos
     var combinedPayloads = photoPayloads
@@ -419,6 +423,8 @@ public enum FixtureDirectoryLoader {
     let decoder = JSONDecoder()
     decoder.dateDecodingStrategy = .iso8601
 
+    let scoped: [FixtureScopedRecord] =
+      try loadOptional("scoped.json", in: directoryURL, decoder: decoder) ?? []
     let messages: [FixtureMessage] =
       try loadOptional("messages.json", in: directoryURL, decoder: decoder) ?? []
     let photos: [FixturePhoto] =
@@ -453,7 +459,7 @@ public enum FixtureDirectoryLoader {
       notes: notes,
       voiceMemos: voiceMemos,
       contacts: fixtureContacts.map { $0.toAppleContactRecord() },
-      relayConfig: relayConfig
+      relayConfig: relayConfig, scopedRecords: scoped
     )
   }
 
