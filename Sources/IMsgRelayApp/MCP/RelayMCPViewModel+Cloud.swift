@@ -601,6 +601,10 @@ extension RelayMCPViewModel {
 
   private func applyRemoteStatus(_ status: CloudRemoteStatus, deviceID: String) throws {
     let knownGrace = status.graceEnd
+    let now = Date()
+    let pendingCode = activePairingRequest?.pairCode
+    var consumedPendingCode = false
+
     let updated = try identityStore.updateSnapshot { snapshot in
       snapshot.deviceId = deviceID
       snapshot.plan = status.plan
@@ -614,16 +618,64 @@ extension RelayMCPViewModel {
       if let selfSlot = status.devices.first(where: { $0.isCurrentDevice })?.slot {
         snapshot.selectedSlot = selfSlot
       }
+
+      // Sync server-returned grants (including direct-bearer pairings) into the persistent audit log.
+      for grant in status.grants {
+        let revokedEpoch = grant.revokedAt.map { Int64($0.timeIntervalSince1970) }
+          ?? (grant.isRevoked ? Int64(now.timeIntervalSince1970) : nil)
+        if let idx = snapshot.pairingAuditLog.firstIndex(where: {
+          $0.clientId == grant.clientId || $0.id == grant.grantId
+        }) {
+          if let revokedEpoch, snapshot.pairingAuditLog[idx].revokedAtEpoch == nil {
+            snapshot.pairingAuditLog[idx].revokedAtEpoch = revokedEpoch
+          }
+        } else {
+          var codeLabel = grant.pairCodeMask ?? grant.clientName
+          if let pending = pendingCode,
+            let mask = grant.pairCodeMask,
+            Self.pairCodeMatchesMask(pending, mask: mask)
+          {
+            codeLabel = pending
+            consumedPendingCode = true
+          }
+          let entry = CloudPairingAuditEntry(
+            id: grant.grantId,
+            pairCode: codeLabel,
+            clientId: grant.clientId,
+            origin: grant.clientName,
+            sources: Array(grant.sources).sorted { $0.rawValue < $1.rawValue },
+            pairedAtEpoch: Int64((grant.createdAt ?? now).timeIntervalSince1970),
+            revokedAtEpoch: revokedEpoch
+          )
+          snapshot.pairingAuditLog.insert(entry, at: 0)
+        }
+      }
+      if snapshot.pairingAuditLog.count > 100 {
+        snapshot.pairingAuditLog = Array(snapshot.pairingAuditLog.prefix(100))
+      }
+    }
+    if consumedPendingCode {
+      pairingCountdownTask?.cancel()
+      pairingCountdownTask = nil
+      activePairingRequest = nil
+      pairingSecondsRemaining = 0
     }
     cloudState = updated
     remoteStatus = status
     slots = status.devices
-    grants = status.grants
+    grants = status.grants.filter { !$0.isRevoked && $0.expiresAt > now }
     verifyCachedEntitlementIfPresent(knownGraceEnd: knownGrace)
     if !cloudBridgeEnvironment.isLive {
       isTunnelConnected = false
     }
     refreshKeepAwakeConditions()
+  }
+
+  private static func pairCodeMatchesMask(_ code: String, mask: String) -> Bool {
+    let cParts = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().split(separator: "-")
+    let mParts = mask.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().split(separator: "-")
+    guard cParts.count == 3, mParts.count == 3 else { return false }
+    return cParts[0] == mParts[0] && cParts[2] == mParts[2]
   }
 
   private func verifyCachedEntitlementIfPresent(knownGraceEnd: Date? = nil) {

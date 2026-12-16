@@ -137,27 +137,39 @@ public struct CloudAuthorizedGrant: Equatable, Sendable {
   public let grantId: String
   public let clientId: String
   public let clientName: String
+  public let pairCodeMask: String?
   public let deviceId: String
   public let sources: Set<MCPSource>
   public let allowsPhotoPreview: Bool
+  public let createdAt: Date?
   public let expiresAt: Date
+  public let revokedAt: Date?
+  public let isRevoked: Bool
 
   public init(
     grantId: String,
     clientId: String,
     clientName: String,
+    pairCodeMask: String? = nil,
     deviceId: String,
     sources: Set<MCPSource>,
     allowsPhotoPreview: Bool,
-    expiresAt: Date
+    createdAt: Date? = nil,
+    expiresAt: Date,
+    revokedAt: Date? = nil,
+    isRevoked: Bool = false
   ) {
     self.grantId = grantId
     self.clientId = clientId
     self.clientName = clientName
+    self.pairCodeMask = pairCodeMask
     self.deviceId = deviceId
     self.sources = sources
     self.allowsPhotoPreview = allowsPhotoPreview
+    self.createdAt = createdAt
     self.expiresAt = expiresAt
+    self.revokedAt = revokedAt
+    self.isRevoked = isRevoked
   }
 }
 

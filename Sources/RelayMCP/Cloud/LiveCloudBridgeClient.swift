@@ -242,14 +242,29 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
 
   public func fetchStatus(deviceId: String) async throws -> CloudRemoteStatus {
     let devId = try validateDevice(id: deviceId)
-    let v = try await refreshEntitlement(deviceId: devId)
+    let res = try await req("POST", "/v1/entitlement", [:], try deviceAuth(devId), .ent)
+    guard let jwt = res["jwt"]?.stringValue else { throw badRes("Missing jwt.") }
+    let v = try verifyAndPersist(jwt, deviceId: devId)
     let snap = identityStore.snapshot()
     if let s = managementSession {
       let m = try await req("GET", "/v1/manage", nil, .mgmt(s), .manage)
       return try parseManage(m, v: v, jwt: snap.cachedEntitlementJWT, devId: devId)
     }
-    return makeStatus(
+    let parsedDevices = parseDevices(from: res, currentDeviceId: devId)
+    let parsedGrants = parseGrants(from: res)
+    let fallback = makeStatus(
       v, devId: devId, slot: snap.selectedSlot, jwt: snap.cachedEntitlementJWT, snap: snap)
+    return CloudRemoteStatus(
+      licenseId: fallback.licenseId,
+      plan: fallback.plan,
+      state: fallback.state,
+      periodEnd: fallback.periodEnd,
+      graceEnd: fallback.graceEnd,
+      serverEpoch: fallback.serverEpoch,
+      entitlementJWT: fallback.entitlementJWT,
+      devices: parsedDevices.isEmpty ? fallback.devices : parsedDevices,
+      grants: parsedGrants
+    )
   }
 
   public func listSlots(deviceId: String) async throws -> [CloudSlotSummary] {
@@ -454,6 +469,41 @@ extension LiveCloudBridgeClient {
 
   private func badRes(_ msg: String) -> Error { LiveCloudClientError.invalidResponse(msg) }
 
+  private func parseDevices(from payload: MCPJSONValue, currentDeviceId: String)
+    -> [CloudSlotSummary]
+  {
+    (payload["devices"]?.arrayValue ?? []).compactMap { x -> CloudSlotSummary? in
+      guard let id = x["deviceId"]?.stringValue, let s = x["slot"]?.intValue else { return nil }
+      return .init(
+        deviceId: id, slot: Int(s), lastSeen: x["lastSeen"]?.epochDate,
+        remoteSources: x["remote"]?.sourceSet ?? [], isCurrentDevice: id == currentDeviceId)
+    }
+  }
+
+  private func parseGrants(from payload: MCPJSONValue) -> [CloudAuthorizedGrant] {
+    (payload["grants"]?.arrayValue ?? []).compactMap { x -> CloudAuthorizedGrant? in
+      guard let gid = x["grantId"]?.stringValue, let cid = x["clientId"]?.stringValue,
+        let cn = x["clientName"]?.stringValue, let did = x["deviceId"]?.stringValue,
+        let sc = x["scope"]?.stringValue, let exp = x["expires"]?.epochDate
+      else { return nil }
+      let statusStr = x["status"]?.stringValue
+      let revokedDate = x["revoked"]?.epochDate
+      return .init(
+        grantId: gid,
+        clientId: cid,
+        clientName: cn,
+        pairCodeMask: x["pairCodeMask"]?.stringValue,
+        deviceId: did,
+        sources: x["sources"]?.sourceSet ?? [],
+        allowsPhotoPreview: sc.contains("media:preview"),
+        createdAt: x["created"]?.epochDate,
+        expiresAt: exp,
+        revokedAt: revokedDate,
+        isRevoked: statusStr == "revoked" || revokedDate != nil
+      )
+    }
+  }
+
   private func parseManage(_ m: MCPJSONValue, v: VerifiedEntitlement, jwt: String?, devId: String)
     throws -> CloudRemoteStatus
   {
@@ -461,22 +511,8 @@ extension LiveCloudBridgeClient {
       let st = m["state"]?.stringValue.flatMap(CloudEntitlementState.init),
       let end = m["periodEnd"]?.epochDate
     else { throw badRes("Invalid /v1/manage payload.") }
-    let slots = (m["devices"]?.arrayValue ?? []).compactMap { x -> CloudSlotSummary? in
-      guard let id = x["deviceId"]?.stringValue, let s = x["slot"]?.intValue else { return nil }
-      return .init(
-        deviceId: id, slot: Int(s), lastSeen: x["lastSeen"]?.epochDate,
-        remoteSources: x["remote"]?.sourceSet ?? [], isCurrentDevice: id == devId)
-    }
-    let grants = (m["grants"]?.arrayValue ?? []).compactMap { x -> CloudAuthorizedGrant? in
-      guard let gid = x["grantId"]?.stringValue, let cid = x["clientId"]?.stringValue,
-        let cn = x["clientName"]?.stringValue, let did = x["deviceId"]?.stringValue,
-        let sc = x["scope"]?.stringValue, let exp = x["expires"]?.epochDate
-      else { return nil }
-      return .init(
-        grantId: gid, clientId: cid, clientName: cn, deviceId: did,
-        sources: x["sources"]?.sourceSet ?? [], allowsPhotoPreview: sc.contains("media:preview"),
-        expiresAt: exp)
-    }
+    let slots = parseDevices(from: m, currentDeviceId: devId)
+    let grants = parseGrants(from: m)
     return .init(
       licenseId: v.licenseId, plan: CloudPlan(rawValue: plan), state: st, periodEnd: end,
       graceEnd: m["graceEnd"]?.epochDate, serverEpoch: v.epoch, entitlementJWT: jwt, devices: slots,
