@@ -11,10 +11,16 @@ enum ReaderPrivacy {
   // Reject the entire field before matching. Masking just the matched range can
   // preserve an adjoining secret or turn it into an oracle for a search query.
   private static let patterns = [
-    #"\b(?:otp|2fa|mfa|totp|pass[-_ ]?(?:word|code|phrase)|one[-_ ]?time|magic[-_ ]?link|bearer|credentials?|(?:verification|security|authentication|auth|login|sign[-_ ]?in|pin|backup)[-_ ]?codes?|recovery[-_ ]?(?:codes?|phrases?|keys?)|reset[-_ ]?link|do not share|don't share|never share)\b"#,
-    #"\b(?:api[-_ ]?key|auth(?:orization)?|password|pwd|token|(?:access|refresh|session|identity|id)[-_ ]?token|(?:client[-_ ]?)?secret|session(?:id)?|code|pin)['"]?\s*(?:is\b|[:=]|#|\d)"#,
+    #"\b(?:otp|2fa|mfa|totp|pass[-_ ]?(?:word|code|phrase)|one[-_ ]?time|magic[-_ ]?link"#
+      + #"|bearer|credentials?|(?:verification|security|authentication|auth|login"#
+      + #"|sign[-_ ]?in|pin|backup)[-_ ]?codes?|recovery[-_ ]?(?:codes?|phrases?|keys?)"#
+      + #"|reset[-_ ]?link|do not share|don't share|never share)\b"#,
+    #"\b(?:api[-_ ]?key|auth(?:orization)?|password|pwd|token"#
+      + #"|(?:access|refresh|session|identity|id)[-_ ]?token"#
+      + #"|(?:client[-_ ]?)?secret|session(?:id)?|code|pin)['"]?\s*(?:is\b|[:=]|#|\d)"#,
     #"(?:\b(?:sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA|eyJ)[\w./+=-]{8,}|-----BEGIN [^\n]{0,48}PRIVATE KEY)"#,
-    #"(?:https?://|www\.)[^\s<>]{0,2048}(?:[?&#@=]|/(?:auth|oauth|login|sign[-_]?in|verify|reset|activate|token|recovery|magic|invite|sso)|/[a-z0-9_-]{24,})"#,
+    #"(?:https?://|www\.)[^\s<>]{0,2048}(?:[?&#@=]|/(?:auth|oauth|login"#
+      + #"|sign[-_]?in|verify|reset|activate|token|recovery|magic|invite|sso)|/[a-z0-9_-]{24,})"#,
     #"\b(?:otpauth|ssh|ftp|sftp|smtp|mysql|postgres(?:ql)?|mongodb|redis)://"#,
     #"(?:^|[^\p{L}\p{N}])\d{5,8}(?:$|[^\p{L}\p{N}])"#,
     #"^\d{4}$|\b\d{3}[- ]\d{3}\b"#,

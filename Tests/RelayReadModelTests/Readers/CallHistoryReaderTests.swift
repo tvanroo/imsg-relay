@@ -192,7 +192,11 @@ struct CallHistoryReaderTests {
     try ReaderFixture.database(url, "ALTER TABLE ZCALLRECORD ADD COLUMN ZPRIVATEFLAG INTEGER;")
     await #expect(throws: ReaderError.unsupported) { _ = try await reader.page(request) }
   }
+}
 
+// MARK: - Voicemail and reader availability
+
+extension CallHistoryReaderTests {
   @Test func voicemailGatesIdentityAndDeletion() async throws {
     defer { try? FileManager.default.removeItem(at: directory) }
     try seed()

@@ -1,6 +1,21 @@
 import Foundation
 import RelayReadModel
 
+extension MCPToolCatalog {
+  public static func validateArguments(
+    _ arguments: MCPJSONValue?,
+    for toolName: String, revision: MCPCatalogRevision = .legacy
+  ) throws -> MCPValidatedToolArguments {
+    try MCPToolValidator.validateArguments(arguments, for: toolName, revision: revision)
+  }
+
+  public static func validateOutput(
+    _ output: MCPJSONValue, for tool: MCPToolName, revision: MCPCatalogRevision = .legacy
+  ) throws {
+    try MCPToolValidator.validateOutput(output, for: tool, revision: revision)
+  }
+}
+
 enum MCPToolValidator {
   static func validateArguments(
     _ arguments: MCPJSONValue?,

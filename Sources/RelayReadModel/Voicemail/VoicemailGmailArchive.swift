@@ -128,56 +128,6 @@
       }
     }
 
-    // Keep the lock separate from the atomically replaced receipt document. A stale
-    // second process must not release a second copy after another process reserved it.
-    private static func acquire(_ file: URL) throws -> Int32 {
-      let path = file.appendingPathExtension("lock").path
-      let fd = Darwin.open(
-        path, O_RDWR | O_CREAT | O_NOFOLLOW_ANY | O_CLOEXEC | O_EXLOCK | O_NONBLOCK, 0o600)
-      guard fd >= 0 else { throw Failure.invalidLedger }
-      return fd
-    }
-
-    private static func read(_ file: URL, key: SymmetricKey, mailbox: String) throws -> Ledger {
-      let fd = Darwin.open(file.path, O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK)
-      if fd < 0 && errno == ENOENT { throw CocoaError(.fileReadNoSuchFile) }
-      guard fd >= 0 else { throw Failure.invalidLedger }
-      let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-      defer { try? handle.close() }
-      var info = stat()
-      guard fstat(fd, &info) == 0, info.st_nlink == 1, info.st_uid == getuid(),
-        info.st_mode & S_IFMT == S_IFREG, info.st_size < 32 * 1024 * 1024,
-        let data = try handle.readToEnd()
-      else { throw Failure.invalidLedger }
-      let box = try AES.GCM.SealedBox(combined: data)
-      let bytes = try AES.GCM.open(box, using: key, authenticating: Data(mailbox.utf8))
-      return try JSONDecoder().decode(Ledger.self, from: bytes)
-    }
-
-    private static func write(_ ledger: Ledger, to file: URL, key: SymmetricKey, mailbox: String)
-      throws
-    {
-      let bytes = try JSONEncoder().encode(ledger)
-      let box = try AES.GCM.seal(bytes, using: key, authenticating: Data(mailbox.utf8))
-      guard let data = box.combined else { throw Failure.invalidLedger }
-      try data.write(to: file, options: .atomic)
-      try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-    }
-
-    private func update(_ change: (inout Ledger) -> Void) throws {
-      let lock = try Self.acquire(file)
-      defer { close(lock) }
-      let current = try Self.read(file, key: key, mailbox: mailbox)
-      guard current == ledger else {
-        ledger = current
-        throw Failure.expired
-      }
-      var next = ledger
-      change(&next)
-      try Self.write(next, to: file, key: key, mailbox: mailbox)
-      ledger = next
-    }
-
     private static func transcript(_ raw: String) -> String? {
       guard raw.utf8.count <= 262_144 else { return nil }
       let clean = ReaderPrivacy.clean(raw)
@@ -394,6 +344,60 @@
         }
       }
       return progress
+    }
+  }
+
+  // MARK: - Receipt ledger
+
+  extension VoicemailGmailArchive {
+    // Keep the lock separate from the atomically replaced receipt document. A stale
+    // second process must not release a second copy after another process reserved it.
+    private static func acquire(_ file: URL) throws -> Int32 {
+      let path = file.appendingPathExtension("lock").path
+      let fd = Darwin.open(
+        path, O_RDWR | O_CREAT | O_NOFOLLOW_ANY | O_CLOEXEC | O_EXLOCK | O_NONBLOCK, 0o600)
+      guard fd >= 0 else { throw Failure.invalidLedger }
+      return fd
+    }
+
+    private static func read(_ file: URL, key: SymmetricKey, mailbox: String) throws -> Ledger {
+      let fd = Darwin.open(file.path, O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK)
+      if fd < 0 && errno == ENOENT { throw CocoaError(.fileReadNoSuchFile) }
+      guard fd >= 0 else { throw Failure.invalidLedger }
+      let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+      defer { try? handle.close() }
+      var info = stat()
+      guard fstat(fd, &info) == 0, info.st_nlink == 1, info.st_uid == getuid(),
+        info.st_mode & S_IFMT == S_IFREG, info.st_size < 32 * 1024 * 1024,
+        let data = try handle.readToEnd()
+      else { throw Failure.invalidLedger }
+      let box = try AES.GCM.SealedBox(combined: data)
+      let bytes = try AES.GCM.open(box, using: key, authenticating: Data(mailbox.utf8))
+      return try JSONDecoder().decode(Ledger.self, from: bytes)
+    }
+
+    private static func write(_ ledger: Ledger, to file: URL, key: SymmetricKey, mailbox: String)
+      throws
+    {
+      let bytes = try JSONEncoder().encode(ledger)
+      let box = try AES.GCM.seal(bytes, using: key, authenticating: Data(mailbox.utf8))
+      guard let data = box.combined else { throw Failure.invalidLedger }
+      try data.write(to: file, options: .atomic)
+      try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    }
+
+    private func update(_ change: (inout Ledger) -> Void) throws {
+      let lock = try Self.acquire(file)
+      defer { close(lock) }
+      let current = try Self.read(file, key: key, mailbox: mailbox)
+      guard current == ledger else {
+        ledger = current
+        throw Failure.expired
+      }
+      var next = ledger
+      change(&next)
+      try Self.write(next, to: file, key: key, mailbox: mailbox)
+      ledger = next
     }
   }
 #endif

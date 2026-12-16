@@ -155,7 +155,9 @@ public final class MCPStdioTransport: @unchecked Sendable {
 
     logDiagnostic("mcp stdio transport stopped")
   }
+}
 
+extension MCPStdioTransport {
   // MARK: - Line Streaming
 
   private func makeLineStream(inputFD: Int32, maxLineBytes: Int) -> AsyncStream<IncomingFrame> {

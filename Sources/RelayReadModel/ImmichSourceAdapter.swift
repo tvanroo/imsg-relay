@@ -1,31 +1,6 @@
 import Foundation
 import RelayCore
 
-public protocol ImmichSourceReading: Sendable {
-  func isConfigured() async -> Bool
-  func listImmich(limit: Int) async throws -> [NormalizedSourceRecord]
-  func searchImmich(query: String, limit: Int) async throws -> [NormalizedSourceRecord]
-  func readImmich(matching keyMatch: MCPRecordKeyMatch) async throws -> NormalizedSourceRecord?
-  func loadImmichPreviewData(matching keyMatch: MCPRecordKeyMatch) async throws -> Data
-}
-
-public struct DisabledImmichSourceAdapter: ImmichSourceReading {
-  public init() {}
-  public func isConfigured() async -> Bool { false }
-  public func listImmich(limit: Int) async throws -> [NormalizedSourceRecord] { [] }
-  public func searchImmich(query: String, limit: Int) async throws -> [NormalizedSourceRecord] {
-    []
-  }
-  public func readImmich(matching keyMatch: MCPRecordKeyMatch) async throws
-    -> NormalizedSourceRecord?
-  {
-    nil
-  }
-  public func loadImmichPreviewData(matching keyMatch: MCPRecordKeyMatch) async throws -> Data {
-    throw MCPErrorPayload.itemUnavailable()
-  }
-}
-
 /// Read-only MCP source backed by the user's already-configured Immich Destination
 /// (`MultiRelayConfig` + `KeychainImmichCredentialProvider`). Uses Immich's built-in
 /// CLIP Smart Search (`POST /api/search/smart`), metadata listing (`POST /api/search/metadata`),
@@ -215,9 +190,11 @@ public final class LiveImmichSourceAdapter: ImmichSourceReading, @unchecked Send
     }
     return data
   }
+}
 
-  // MARK: - Connection & HTTP Helpers
+// MARK: - Connection & HTTP Helpers
 
+extension LiveImmichSourceAdapter {
   private struct ImmichConnection {
     let baseURLs: [String]
     let apiKey: String
@@ -340,9 +317,11 @@ public final class LiveImmichSourceAdapter: ImmichSourceReading, @unchecked Send
     }
     throw MCPErrorPayload.serviceUnavailable()
   }
+}
 
-  // MARK: - DTO Parsing & Normalization
+// MARK: - DTO Parsing & Normalization
 
+extension LiveImmichSourceAdapter {
   private struct ImmichAsset {
     let id: String
     let type: String

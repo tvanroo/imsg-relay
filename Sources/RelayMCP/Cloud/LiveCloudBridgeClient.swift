@@ -3,62 +3,6 @@ import Foundation
 import RelayCore
 import RelayReadModel
 
-public struct CloudTunnelCredentials: Sendable {
-  public let wssURL: URL, expiresAt: Date, replyGroup: String, sessionEpoch: Int
-  public let connectionNonce: String?, gatewayPublicKey: Curve25519.Signing.PublicKey?
-  public init(
-    wssURL: URL, expiresAt: Date, replyGroup: String, sessionEpoch: Int,
-    connectionNonce: String? = nil, gatewayPublicKey: Curve25519.Signing.PublicKey? = nil
-  ) {
-    self.wssURL = wssURL
-    self.expiresAt = expiresAt
-    self.replyGroup = replyGroup
-    self.sessionEpoch = sessionEpoch
-    self.connectionNonce = connectionNonce
-    self.gatewayPublicKey = gatewayPublicKey
-  }
-}
-
-public protocol CloudTunnelNegotiating: Sendable {
-  func negotiateTunnel(
-    deviceId: String, ephemeralPublicKey: Curve25519.KeyAgreement.PublicKey, policyVersion: Int
-  ) async throws -> CloudTunnelCredentials
-}
-
-public enum LiveCloudClientError: Error, LocalizedError, Equatable, Sendable {
-  case invalidBaseURL, missingLicenseContext
-  case invalidDeviceID(String)
-  case invalidResponse(String)
-  case insecureTunnelURL(String)
-  case rateLimited(retryAfterSeconds: Int?)
-  case httpError(statusCode: Int, code: String?, retryAfterSeconds: Int?)
-
-  public var errorDescription: String? {
-    switch self {
-    case .invalidBaseURL:
-      return "Cloud Bridge endpoint URL is invalid."
-    case .missingLicenseContext:
-      return "This Mac is not activated with a Mac Relay Cloud license yet."
-    case .invalidDeviceID:
-      return "Local device identity is invalid. Reset and re-activate this Mac."
-    case .invalidResponse(let detail):
-      return "Unexpected response from Mac Relay Cloud (\(detail))."
-    case .insecureTunnelURL:
-      return "Cloud Bridge rejected an insecure tunnel URL."
-    case .rateLimited(let retry):
-      if let retry {
-        return "Too many requests to Mac Relay Cloud. Try again in \(retry)s."
-      }
-      return "Too many requests to Mac Relay Cloud. Please wait a moment and try again."
-    case .httpError(let statusCode, let code, _):
-      if let code, !code.isEmpty {
-        return "Mac Relay Cloud returned HTTP \(statusCode) (\(code))."
-      }
-      return "Mac Relay Cloud returned HTTP \(statusCode)."
-    }
-  }
-}
-
 public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegotiating {
   private typealias Challenge = (
     ticket: String, deviceId: String, pub: Curve25519.Signing.PublicKey
@@ -469,36 +413,6 @@ extension LiveCloudBridgeClient {
   }
 
   private func badRes(_ msg: String) -> Error { LiveCloudClientError.invalidResponse(msg) }
-
-  private func parseDevices(from payload: MCPJSONValue, currentDeviceId: String)
-    -> [CloudSlotSummary]
-  {
-    (payload["devices"]?.arrayValue ?? []).compactMap { x -> CloudSlotSummary? in
-      guard let id = x["deviceId"]?.stringValue, let s = x["slot"]?.intValue else { return nil }
-      let remote = (try? CloudGrantConsent.sourceSet(x["remote"])) ?? []
-      let content = (try? CloudGrantConsent.sourceSet(x["remoteContentSources"])) ?? []
-      return .init(
-        deviceId: id, slot: Int(s), lastSeen: x["lastSeen"]?.epochDate,
-        remoteSources: remote, isCurrentDevice: id == currentDeviceId,
-        remoteContentSources: content.intersection(remote).filter(\.isExpanded),
-        catalogRevision: Int(x["catalogRevision"]?.intValue ?? 1))
-    }
-  }
-
-  private func parseManage(_ m: MCPJSONValue, v: VerifiedEntitlement, jwt: String?, devId: String)
-    throws -> CloudRemoteStatus
-  {
-    guard let plan = m["plan"]?.stringValue,
-      let st = m["state"]?.stringValue.flatMap(CloudEntitlementState.init),
-      let end = m["periodEnd"]?.epochDate
-    else { throw badRes("Invalid /v1/manage payload.") }
-    let slots = parseDevices(from: m, currentDeviceId: devId)
-    let grants = try CloudGrantConsent.decodeGrants(from: m)
-    return .init(
-      licenseId: v.licenseId, plan: CloudPlan(rawValue: plan), state: st, periodEnd: end,
-      graceEnd: m["graceEnd"]?.epochDate, serverEpoch: v.epoch, entitlementJWT: jwt, devices: slots,
-      grants: grants)
-  }
 
   private func deviceAuth(_ deviceId: String) throws -> RequestAuth {
     .device(try resolveLicenseID(), try validateDevice(id: deviceId))

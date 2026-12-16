@@ -5,7 +5,7 @@ import Testing
 @testable import RelayMCP
 
 private struct HPKEVectorFixture: Decodable {
-  struct Keys: Decodable {
+  struct Keys: Codable {
     let gatewaySigningPrivateKeyBase64Url: String
     let gatewaySigningPublicKeyBase64Url: String
     let gatewayHpkePrivateKeyBase64Url: String
@@ -256,7 +256,9 @@ struct BridgeEnvelopeCryptoTests {
     #expect(
       decoded == ["swift-call-payload", "swift-result-payload", "sleeping", "swift-pair-payload"])
   }
+}
 
+extension BridgeEnvelopeCryptoTests {
   @Test(
     "Rejects wrong signer, tampered sealed, tampered AAD, expired until, replay, and >940k payload")
   func securityRejections() throws {
@@ -405,8 +407,6 @@ private struct SwiftToNodePayload: Encodable {
   let keys: HPKEVectorFixture.Keys
   let envelopes: [BridgeEnvelope]
 }
-
-extension HPKEVectorFixture.Keys: Encodable {}
 
 extension BridgeEnvelopeCryptoTests {
   private static let embeddedNodeVectorsJSON = """

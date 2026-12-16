@@ -161,7 +161,11 @@ struct MCPServerTests {
     #expect(listResp["result"]?["resultType"] == nil)
     #expect(listResp["result"]?["tools"]?.arrayValue?.count == 6)
   }
+}
 
+// MARK: - Tool execution and validation
+
+extension MCPServerTests {
   @Test(
     "All 5 tools execute end-to-end with valid structuredContent, OTP redaction, and photo preview")
   func allFiveToolsEndToEnd() async throws {

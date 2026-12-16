@@ -3,31 +3,6 @@ import Foundation
 import RelayCore
 import RelayReadModel
 
-private struct MockBoundDevice {
-  var deviceId: String
-  var slot: Int
-  var publicKey: Curve25519.Signing.PublicKey
-  var lastSeen: Date
-  var remoteSources: Set<MCPSource>
-  var policy: CloudDevicePolicy?
-  var remoteContentSources: Set<MCPSource> { policy?.remoteContentSources ?? [] }
-  var catalogRevision: Int { policy?.catalogRevision ?? MCPCatalogRevision.legacy.rawValue }
-}
-
-private struct MockPendingChallenge {
-  let challengeId: String
-  let ticket: String
-  let matchCode: String
-  let deviceId: String
-  let publicKey: Curve25519.Signing.PublicKey
-  let expiresAt: Date
-}
-
-private struct MockPendingPairing {
-  let request: CloudPairingRequest
-  let deviceId: String
-}
-
 /// Deterministic in-memory test double for `CloudBridgeClientProtocol`
 /// with signed `mr-entitlement+jwt` local display/preview support.
 public actor MockCloudBridgeClient: CloudBridgeClientProtocol {
@@ -252,7 +227,9 @@ public actor MockCloudBridgeClient: CloudBridgeClientProtocol {
     pairings = pairings.filter { $0.value.deviceId != targetDeviceId }
     serverEpoch += 1
   }
+}
 
+extension MockCloudBridgeClient {
   public func issuePairingCode(deviceId: String) async throws -> CloudPairingRequest {
     let device = try requireBoundDevice(deviceId: deviceId)
     guard state.allowsBridgeExecution else {

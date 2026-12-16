@@ -341,7 +341,9 @@ public actor MCPServer {
 
     return effectiveVersion
   }
+}
 
+extension MCPServer {
   func makeResultEnvelope(id: MCPJSONValue, result: MCPJSONValue) -> MCPJSONValue {
     .object([
       "jsonrpc": .string("2.0"),

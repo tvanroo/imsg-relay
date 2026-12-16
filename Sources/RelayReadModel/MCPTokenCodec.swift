@@ -128,9 +128,11 @@ public struct MCPTokenCodec: Sendable {
     default: return nil
     }
   }
+}
 
-  // MARK: - Cursors (TTL 300s, 16..512 chars)
+// MARK: - Cursors (TTL 300s, 16..512 chars)
 
+extension MCPTokenCodec {
   public func encodeCursor(
     source: MCPSource,
     query: String?,
@@ -249,9 +251,11 @@ public struct MCPTokenCodec: Sendable {
 
     return payload
   }
+}
 
-  // MARK: - Scoped Opaque Item IDs (TTL 900s, 22..160 chars)
+// MARK: - Scoped Opaque Item IDs (TTL 900s, 22..160 chars)
 
+extension MCPTokenCodec {
   public func encodeItemID(
     source: MCPSource,
     rawRecordKey: String,
@@ -366,9 +370,11 @@ public struct MCPTokenCodec: Sendable {
       issuedAt: issuedAt
     )
   }
+}
 
-  // MARK: - URL-Safe Unpadded Base64 & Binary Helpers
+// MARK: - URL-Safe Unpadded Base64 & Binary Helpers
 
+extension MCPTokenCodec {
   public static func base64URLEncode(_ data: Data) -> String {
     data.base64EncodedString()
       .replacingOccurrences(of: "+", with: "-")

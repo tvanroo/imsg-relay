@@ -304,7 +304,9 @@ public struct TOMLConfigEditor: Sendable {
     )
     return TOMLUndoEditResult(updatedContent: updated, changed: true, restoredPreviousEntry: false)
   }
+}
 
+extension TOMLConfigEditor {
   private func extractManagedEntry(from doc: TOMLDocument) -> (
     entry: TOMLManagedEntry?, ranges: [ClosedRange<Int>]
   ) {

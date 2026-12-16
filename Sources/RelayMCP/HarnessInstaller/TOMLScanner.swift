@@ -207,7 +207,9 @@ struct TOMLScanner {
     }
     throw TOMLEditorError.malformedTOML(line: lineNumber, reason: "Unterminated quoted key")
   }
+}
 
+extension TOMLScanner {
   private static func consumeValue(
     lines: [String],
     startIndex: Int,

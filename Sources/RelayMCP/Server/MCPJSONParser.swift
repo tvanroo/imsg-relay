@@ -130,7 +130,9 @@ struct StrictJSONParser {
       }
     }
   }
+}
 
+extension StrictJSONParser {
   private mutating func parseString() throws -> String {
     guard peek() == UInt8(ascii: "\"") else {
       throw MCPJSONParseError.malformedJSON
