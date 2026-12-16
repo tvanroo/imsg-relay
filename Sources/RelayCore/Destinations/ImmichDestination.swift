@@ -653,7 +653,7 @@ public actor ImmichDestination: ArchiveDestination {
       appendFormField(&body, boundary: boundary, name: "livePhotoVideoId", value: livePhotoVideoID)
     }
 
-    let uploadFilename =
+    let originalName =
       manifest?.components
       .first(where: { $0.filename == item.filename })?
       .originalFilename
@@ -663,6 +663,7 @@ public actor ImmichDestination: ArchiveDestination {
       } ?? item.filename
 
     let mediaBytes = try Data(contentsOf: item.url)
+    let uploadFilename = Self.uploadName(originalName, data: mediaBytes)
     appendFormFile(
       &body,
       boundary: boundary,
@@ -951,7 +952,8 @@ public actor ImmichDestination: ArchiveDestination {
           body: body, apiKey: apiKey, timeoutSeconds: timeoutSeconds)
         if resp.statusCode == 401 || resp.statusCode == 403 {
           let detail = Self.extractServerErrorMessage(from: resp.body)
-          let msg = detail.map { "Immich rejected API key (\($0))" }
+          let msg =
+            detail.map { "Immich rejected API key (\($0))" }
             ?? "Immich rejected API key — verify key & API permissions"
           throw DestinationError.httpError(resp.statusCode, msg)
         }
@@ -990,7 +992,8 @@ public actor ImmichDestination: ArchiveDestination {
           body: body, apiKey: apiKey, timeoutSeconds: timeoutSeconds)
         if resp.statusCode == 401 || resp.statusCode == 403 {
           let detail = Self.extractServerErrorMessage(from: resp.body)
-          let msg = detail.map { "Immich rejected API key (\($0))" }
+          let msg =
+            detail.map { "Immich rejected API key (\($0))" }
             ?? "Immich rejected API key — verify key & API permissions"
           throw DestinationError.httpError(resp.statusCode, msg)
         }
@@ -1171,6 +1174,25 @@ public actor ImmichDestination: ArchiveDestination {
     data.append(Data("Content-Type: \(contentType)\r\n\r\n".utf8))
     data.append(fileData)
     data.append(Data("\r\n".utf8))
+  }
+
+  // Photos can export an HEVC image sequence with Apple's .heics extension.
+  // Use the HEIC family name accepted by Immich only on the wire. Keep every
+  // frame and the original checksum, archive filename and restore manifest.
+  static func uploadName(_ name: String, data: Data) -> String {
+    let file = name as NSString
+    guard file.pathExtension.lowercased() == "heics", data.count >= 16 else { return name }
+    let boxSize = data.prefix(4).reduce(0) { ($0 << 8) | Int($1) }
+    guard boxSize >= 16, boxSize <= data.count, boxSize.isMultiple(of: 4),
+      data.dropFirst(4).prefix(4).elementsEqual("ftyp".utf8)
+    else { return name }
+    // The first brand is followed by a minor version, then compatible brands.
+    let hevc = ["heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs"]
+    for offset in stride(from: 8, to: boxSize, by: 4) where offset != 12 {
+      let brand = String(decoding: data.dropFirst(offset).prefix(4), as: UTF8.self)
+      if hevc.contains(brand) { return file.deletingPathExtension + ".heic" }
+    }
+    return name
   }
 
   private static func mimeType(forFilename filename: String) -> String {

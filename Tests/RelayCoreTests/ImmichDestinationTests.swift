@@ -42,6 +42,8 @@ private actor MockImmichServer: HTTPTransport {
   private var facesByAssetID: [String: [ImmichRemoteFace]] = [:]
   private var nextID = 1
 
+  func firstAsset() -> StoredAsset? { assetsByID.values.first }
+
   func setUnavailableHosts(_ hosts: Set<String>) {
     unavailableHosts = hosts
   }
@@ -418,6 +420,48 @@ struct ImmichDestinationTests {
 
     let endpoint = ImmichDestination.buildEndpointURL(base: "192.0.2.10", apiPath: "/server/ping")
     #expect(endpoint?.absoluteString == "http://192.0.2.10:2283/api/server/ping")
+  }
+
+  @Test("HEICS uploads keep the full sequence and use HEIC for the media and sidecar")
+  func sequenceUpload() async throws {
+    let temp = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: temp) }
+    let server = MockImmichServer()
+    let dest = ImmichDestination(
+      id: "test", name: "Test", endpoints: endpoints(),
+      credentialProvider: StaticImmichCredentialProvider("test-immich-key"), transport: server,
+      indexFileURL: temp.appendingPathComponent("index.json"))
+    let header = Data([0, 0, 0, 20]) + Data("ftypmsf1".utf8) + Data(repeating: 0, count: 4)
+    let bytes = header + Data("hevcFRAME-ONE-FRAME-TWO".utf8)
+    #expect(ImmichDestination.uploadName("IMG.HEICS", data: bytes) == "IMG.heic")
+    #expect(ImmichDestination.uploadName("tmp.heics", data: header) == "tmp.heics")
+    #expect(
+      ImmichDestination.uploadName("tmp.heics", data: header + Data("avif".utf8)) == "tmp.heics")
+    #expect(ImmichDestination.uploadName("tmp.mov", data: bytes) == "tmp.mov")
+    try bytes.write(to: temp.appendingPathComponent("source.heics"))
+    try Data("original sidecar".utf8).write(to: temp.appendingPathComponent("metadata.xmp"))
+    let manifest = ArchiveManifest(
+      assetID: "A", revisionName: "rev-1", revisionNumber: 1, revisionFingerprint: "fp",
+      effectiveCreationDate: Date(), mediaType: "image",
+      components: [
+        ManifestComponent(
+          role: "original_photo", filename: "source.heics",
+          byteSize: Int64(bytes.count), sha256: DigestUtils.sha256Hex(data: bytes),
+          originalFilename: "tmp.heics")
+      ])
+    let staged = StagedRevision(
+      assetID: "A", revisionName: "rev-1", revisionNumber: 1,
+      fingerprint: "fp", directoryURL: temp, filenames: ["source.heics", "metadata.xmp"],
+      manifest: manifest)
+    _ = try await dest.publishRevision(
+      staged, relativeAssetDir: "test", intentID: "1",
+      journal: nil, faultInjector: nil)
+    let calls = await server.uploadCalls
+    #expect(calls.map(\.filename) == ["tmp.heic"])
+    let asset = await server.firstAsset()
+    #expect(asset?.binaryData == bytes)
+    #expect(asset?.sidecarFilename == "tmp.heic.xmp")
+    #expect(staged.manifest?.components.first?.originalFilename == "tmp.heics")
   }
 
   @Test(
