@@ -246,6 +246,8 @@ struct MCPServerGuardsTests {
       verbose: false
     )
 
+    // Read concurrently so an expanded discovery response cannot fill the pipe.
+    let response = Task.detached { try outputPipe.fileHandleForReading.readToEnd() ?? Data() }
     let runTask = Task {
       await transport.run()
     }
@@ -263,10 +265,10 @@ struct MCPServerGuardsTests {
     try outputPipe.fileHandleForWriting.close()
     try errorPipe.fileHandleForWriting.close()
 
-    let outData = try outputPipe.fileHandleForReading.readToEnd() ?? Data()
+    let outData = try await response.value
     let outText = try #require(String(data: outData, encoding: .utf8))
     let lines = outText.split(separator: "\n").map(String.init)
-    #expect(lines.count == 2)
+    try #require(lines.count == 2)
 
     let first = try MCPJSONValue.parse(lines[0])
     #expect(first["id"] == .int(1))

@@ -60,13 +60,15 @@ struct MCPLocalSocketTests {
       try input.fileHandleForWriting.write(
         contentsOf: Data((requests.joined(separator: "\n") + "\n").utf8))
       try input.fileHandleForWriting.close()
+      // Discovery may exceed the pipe buffer. Drain it while the proxy is writing.
+      let response = Task.detached { try output.fileHandleForReading.readToEnd() ?? Data() }
       let proxied = await MCPLocalSocketClientProxy.tryRunProxy(
         socketURL: socket, credential: credential,
         inputHandle: input.fileHandleForReading, outputHandle: output.fileHandleForWriting
       )
-      try #require(proxied)
       try output.fileHandleForWriting.close()
-      let bytes = try output.fileHandleForReading.readToEnd() ?? Data()
+      let bytes = try await response.value
+      try #require(proxied)
       let text = try #require(String(data: bytes, encoding: .utf8))
       #expect(!text.contains(injected))
       let responses = try text.split(separator: "\n").map { try MCPJSONValue.parse(String($0)) }
