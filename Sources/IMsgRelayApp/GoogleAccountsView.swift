@@ -5,6 +5,7 @@ import SwiftUI
 
 struct GoogleAccountsView: View {
   @ObservedObject var vm: RelayViewModel
+  var focusedID: String? = nil
   @State private var query = ""
   @State private var editing: GoogleDestination?
   @State private var action: AccountAction?
@@ -12,6 +13,7 @@ struct GoogleAccountsView: View {
   private var busy: Bool { vm.googleBusy || vm.isAuthenticating || vm.changingGoogleSwitch }
 
   private var filtered: [GoogleDestination] {
+    if let focusedID { return vm.googleDestinations.filter { $0.id.uuidString == focusedID } }
     let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
     return vm.googleDestinations.filter {
       term.isEmpty || $0.name.localizedCaseInsensitiveContains(term)
@@ -52,53 +54,61 @@ struct GoogleAccountsView: View {
         }
       }
 
-      RelayCard {
-        HStack {
-          RelayIconBadge(systemImage: "person.crop.circle", tint: .blue)
-          VStack(alignment: .leading, spacing: 3) {
-            Text(vm.config.userEmail.isEmpty ? "Primary account" : vm.config.userEmail)
-              .font(.headline)
-              .textSelection(.enabled)
-            Text(vm.isSignedIn ? vm.statusMessage : "Sign in on the Primary tab")
-              .foregroundStyle(.secondary)
-          }
-          Spacer()
-          RelayPill(text: "Primary", tint: .blue)
-        }
-        if vm.isSignedIn {
-          Text(vm.config.sourceSummary)
-        }
-        Text(
-          "The Primary, Gmail, Filters, Attachments, Contacts and Backfill tabs apply to this account only."
-        )
-        .font(.callout)
-        .foregroundStyle(.secondary)
-      }
-
-      if vm.googleDestinations.isEmpty {
-        RelayCard(title: "Add another inbox", systemImage: "envelope.badge") {
-          Text(
-            "Keep work and personal copies separate. For a test, choose iMessage and select just your own chat."
-          )
-          Text("Each account has its own sign-in, Gmail label and delivery history.")
-            .foregroundStyle(.secondary)
+      if focusedID != nil {
+        if let account = filtered.first {
+          accountCard(account)
+        } else {
+          Text("This account was removed.")
         }
       } else {
-        HStack {
-          Text("Additional accounts").font(.headline)
-          if vm.googleBusy { ProgressView().controlSize(.small) }
-          Spacer()
-          TextField("Search by name or email", text: $query)
-            .textFieldStyle(.roundedBorder)
-            .frame(maxWidth: 230)
+        RelayCard {
+          HStack {
+            RelayIconBadge(systemImage: "person.crop.circle", tint: .blue)
+            VStack(alignment: .leading, spacing: 3) {
+              Text(vm.config.userEmail.isEmpty ? "Primary account" : vm.config.userEmail)
+                .font(.headline)
+                .textSelection(.enabled)
+              Text(vm.isSignedIn ? vm.statusMessage : "Sign in on the Primary tab")
+                .foregroundStyle(.secondary)
+            }
+            Spacer()
+            RelayPill(text: "Primary", tint: .blue)
+          }
+          if vm.isSignedIn {
+            Text(vm.config.sourceSummary)
+          }
+          Text(
+            "The Primary, Gmail, Filters, Attachments, Contacts and Backfill tabs apply to this account only."
+          )
+          .font(.callout)
+          .foregroundStyle(.secondary)
         }
-        if filtered.isEmpty {
-          Button("No matches. Clear search") { query = "" }
-            .buttonStyle(.link)
-        }
-        LazyVStack(spacing: 12) {
-          ForEach(filtered) { account in
-            accountCard(account)
+
+        if vm.googleDestinations.isEmpty {
+          RelayCard(title: "Add another inbox", systemImage: "envelope.badge") {
+            Text(
+              "Keep work and personal copies separate. For a test, choose Messages and select just your own chat."
+            )
+            Text("Each account has its own sign-in, Gmail label and delivery history.")
+              .foregroundStyle(.secondary)
+          }
+        } else {
+          HStack {
+            Text("Additional accounts").font(.headline)
+            if vm.googleBusy { ProgressView().controlSize(.small) }
+            Spacer()
+            TextField("Search by name or email", text: $query)
+              .textFieldStyle(.roundedBorder)
+              .frame(maxWidth: 230)
+          }
+          if filtered.isEmpty {
+            Button("No matches. Clear search") { query = "" }
+              .buttonStyle(.link)
+          }
+          LazyVStack(spacing: 12) {
+            ForEach(filtered) { account in
+              accountCard(account)
+            }
           }
         }
       }
@@ -211,10 +221,10 @@ extension RelayConfig {
     return "\n\n\(label) \(chats.prefix(3).joined(separator: ", "))\(more)."
   }
 
-  fileprivate var sourceSummary: String {
+  var sourceSummary: String {
     var sources: [String] = []
-    if relayIMessages && relaySMS && !restrictToSelectedServices {
-      sources.append("All Messages services")
+    if relayIMessages && relaySMS && !hasLimitedTextSelection {
+      sources.append("Messages")
     } else {
       if relayIMessages { sources.append("iMessage") }
       if relaySMS { sources.append("SMS") }
@@ -262,6 +272,7 @@ private struct GoogleAccountEditor: View {
     var initial = account
     if existing == nil && initial.config.accountType == .personal {
       initial.config.gmailTransport = .imapAppPassword
+      initial.config.setMessagesEnabled(true)
     }
     _draft = State(initialValue: initial)
   }
@@ -330,11 +341,10 @@ private struct GoogleAccountEditor: View {
       Form {
         accountFields
         Section("Sources") {
-          Toggle("iMessage → Gmail", isOn: $draft.config.relayIMessages)
-          Toggle("SMS → Gmail", isOn: $draft.config.relaySMS)
+          MessagesSourceControl(config: $draft.config)
           if draft.hasMessages {
             TextField("Gmail label", text: $draft.config.rootLabel)
-            Text(messageNotice + " RCS is excluded.")
+            Text(messageNotice)
               .font(.callout).foregroundStyle(.secondary)
           }
         }
@@ -421,8 +431,9 @@ private struct GoogleAccountEditor: View {
 
             DisclosureGroup("Custom IMAP server (optional)", isExpanded: $showAdvancedIMAP) {
               TextField(
-                "IMAP host", text: $draft.config.imapHost, prompt: Text("imap.gmail.com"))
-                .autocorrectionDisabled()
+                "IMAP host", text: $draft.config.imapHost, prompt: Text("imap.gmail.com")
+              )
+              .autocorrectionDisabled()
               TextField("IMAP port", value: $draft.config.imapPort, format: .number)
             }
           }
@@ -430,7 +441,9 @@ private struct GoogleAccountEditor: View {
       }
 
       if draft.requiresGoogleOAuth {
-        Section(draft.usesIMAPForMessages ? "Google Contacts sign-in (non-restricted)" : "Google sign-in") {
+        Section(
+          draft.usesIMAPForMessages ? "Google Contacts sign-in (non-restricted)" : "Google sign-in"
+        ) {
           if draft.usesIMAPForMessages {
             Text(
               "Because messages are delivered via IMAP, Google sign-in here only requests non-restricted Google Contacts access (no Gmail API scopes)."
@@ -443,12 +456,14 @@ private struct GoogleAccountEditor: View {
             destination: URL(
               string:
                 "https://github.com/tvanroo/imsg-relay/blob/main/docs/OAUTH_SETUP.md")!)
-          Toggle("Use the same sign-in setup as my primary account", isOn: $draft.reusePrimaryClient)
-            .disabled(!draft.reusePrimaryClient && vm.config.oauthClientID.isEmpty)
-            .onChange(of: draft.reusePrimaryClient) { _, _ in
-              secret = ""
-              draft.config.oauthClientID = ""
-            }
+          Toggle(
+            "Use the same sign-in setup as my primary account", isOn: $draft.reusePrimaryClient
+          )
+          .disabled(!draft.reusePrimaryClient && vm.config.oauthClientID.isEmpty)
+          .onChange(of: draft.reusePrimaryClient) { _, _ in
+            secret = ""
+            draft.config.oauthClientID = ""
+          }
           if !draft.reusePrimaryClient {
             TextField(
               "Desktop client ID", text: $draft.config.oauthClientID,
@@ -549,7 +564,7 @@ private struct GoogleChatSelection: View {
         Text("All except selected chats").tag(RelayFilterMode.denylist)
       }
       if !allowlist && selection.wrappedValue.isEmpty {
-        Text("All chats on the selected services will be included.").foregroundStyle(.orange)
+        Text("All conversations in Messages will be included.").foregroundStyle(.orange)
       }
       Menu(allowlist ? "Include a recent chat" : "Exclude a recent chat") {
         ForEach(vm.recentChats, id: \.id) { chat in

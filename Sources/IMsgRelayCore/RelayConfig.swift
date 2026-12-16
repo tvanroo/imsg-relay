@@ -50,6 +50,20 @@ public struct RelayConfig: Codable, Sendable, Equatable {
   // Older configurations relayed every service present in Messages.
   public var relayIMessages: Bool
   public var relaySMS: Bool
+  // Older additional accounts selected only iMessage and/or SMS. Keep
+  // those selections on upgrade until the owner opts into whole texts.
+  public private(set) var includesAllTexts = false
+  public var hasLimitedTextSelection: Bool {
+    hasMessageSource
+      && !(relayIMessages && relaySMS && (!restrictToSelectedServices || includesAllTexts))
+  }
+
+  public mutating func setMessagesEnabled(_ enabled: Bool) {
+    relayIMessages = enabled
+    relaySMS = enabled
+    includesAllTexts = enabled
+  }
+
   public var restrictToSelectedServices: Bool
 
   var hasMessageSource: Bool { relayIMessages || relaySMS }
@@ -204,6 +218,7 @@ public struct RelayConfig: Codable, Sendable, Equatable {
     self.relayIMessages =
       try c.decodeIfPresent(Bool.self, forKey: .relayIMessages) ?? defaults.relayIMessages
     self.relaySMS = try c.decodeIfPresent(Bool.self, forKey: .relaySMS) ?? defaults.relaySMS
+    self.includesAllTexts = try c.decodeIfPresent(Bool.self, forKey: .includesAllTexts) ?? false
     self.restrictToSelectedServices =
       try c.decodeIfPresent(Bool.self, forKey: .restrictToSelectedServices)
       ?? defaults.restrictToSelectedServices

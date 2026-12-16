@@ -155,6 +155,34 @@ struct GoogleSourceRoutingTests {
     ).isAllowed
   }
 
+  @Test("One Messages switch follows a chat across services without widening older filters")
+  func wholeConversation() throws {
+    var config = GoogleDestination.defaultConfig
+    config.includedChatIdentifiers = ["one"]
+    config.relaySMS = true
+    config.relayIMessages = true
+    var previous = try #require(
+      JSONSerialization.jsonObject(with: JSONEncoder().encode(config)) as? [String: Any])
+    previous.removeValue(forKey: "includesAllTexts")
+    config = try JSONDecoder().decode(
+      RelayConfig.self, from: JSONSerialization.data(withJSONObject: previous))
+    #expect(config.hasLimitedTextSelection)
+    #expect(!allowed("RCS", config: config))
+    config.setMessagesEnabled(true)
+    config = try JSONDecoder().decode(RelayConfig.self, from: JSONEncoder().encode(config))
+    #expect(!config.hasLimitedTextSelection)
+    #expect(config.restrictToSelectedServices)
+    for service in ["iMessage", "SMS", " Rcs ", "MMS", "", "FutureService"] {
+      #expect(allowed(service, config: config))
+      var restricted = config
+      restricted.includedChatIdentifiers = ["different"]
+      #expect(!allowed(service, config: restricted))
+      restricted = config
+      restricted.setMessagesEnabled(false)
+      #expect(!allowed(service, config: restricted))
+    }
+  }
+
   @Test("Old configuration preserves existing service behavior")
   func legacy() throws {
     let old = try JSONDecoder().decode(RelayConfig.self, from: Data("{}".utf8))

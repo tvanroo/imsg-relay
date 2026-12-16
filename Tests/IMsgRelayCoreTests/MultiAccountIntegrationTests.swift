@@ -7,6 +7,33 @@ import Testing
 
 @Suite("Google account delivery isolation")
 struct MultiAccountIntegrationTests {
+  @Test(
+    "One selected conversation keeps its Gmail thread when transport changes, including catch-up")
+  func transportHandoff() async throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanUp() }
+    let home = try fixture.account("home", wholeChat: true)
+    try await home.service.startFromNow()
+    do {
+      try fixture.insert(2)
+      try fixture.insert(3, service: "RCS")
+      try fixture.insert(4, service: "RCS", chat: 2)
+      try await eventually { try home.state.lastProcessedRowID() == 4 }
+      await home.service.stop()
+      try fixture.insert(5, service: "SMS")
+      try fixture.insert(6, service: "RCS")
+      await home.service.start()
+      try await eventually { try home.state.lastProcessedRowID() == 6 }
+    } catch {
+      await home.service.stop()
+      throw error
+    }
+    await home.service.stop()
+    let deliveries = await home.gmail.deliveries
+    #expect(deliveries.map(\.guid) == ["test-2", "test-3", "test-5", "test-6"])
+    #expect(deliveries.map(\.thread) == [nil, "home-1", "home-1", "home-1"])
+  }
+
   @Test("Manual actions cannot bypass disabled Google sources")
   func manualSourceRestrictions() async throws {
     let fixture = try Fixture()
@@ -176,7 +203,7 @@ struct MultiAccountIntegrationTests {
       }
     }
 
-    func account(_ name: String, failing: String? = nil) throws -> (
+    func account(_ name: String, failing: String? = nil, wholeChat: Bool = false) throws -> (
       service: RelayService, state: RelayStore, gmail: Mailbox
     ) {
       let state = try RelayStore(path: directory.appendingPathComponent("\(name).sqlite").path)
@@ -186,6 +213,7 @@ struct MultiAccountIntegrationTests {
       config.oauthClientID = name
       config.rootLabel = name
       config.relayIMessages = true
+      if wholeChat { config.setMessagesEnabled(true) }
       config.includedChatIdentifiers = ["selected"]
       config.sameSenderBatchWindowSeconds = 0
       config.enableContactEnrichmentSync = false

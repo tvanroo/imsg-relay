@@ -24,9 +24,10 @@ public struct RelayMessageFilter: Sendable {
     participants: [String],
     config: RelayConfig
   ) -> FilterDecision {
-    // A conversation may switch transport. Never infer the service from the
-    // chat, sender or other rows in the same batch.
-    if config.hasScopedServices {
+    // Only legacy, explicitly restricted selections depend on the transport.
+    // Keep scoped-account protections for quoted text and recaps independent.
+    guard config.hasMessageSource else { return .skip(reason: "service_not_selected") }
+    if config.hasLimitedTextSelection {
       switch message.service.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
       case "imessage" where config.relayIMessages, "sms" where config.relaySMS:
         break

@@ -40,7 +40,7 @@ public enum RelaySourceError: LocalizedError {
 
   public var errorDescription: String? {
     switch self {
-    case .messagesDisabled: return "Select iMessage or SMS for this Google account first."
+    case .messagesDisabled: return "Turn on Messages for this Google account first."
     case .contactsDisabled: return "Contact enrichment is off for this Google account."
     case .inactive: return "Resume this relay before starting a transfer."
     case .contactsBusy: return "A contact sync is already running for this Google account."
