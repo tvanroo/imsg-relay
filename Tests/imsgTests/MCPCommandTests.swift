@@ -175,6 +175,7 @@ struct MCPCommandTests {
     let outputPipe = Pipe()
     let errorPipe = Pipe()
 
+    let response = Task.detached { try outputPipe.fileHandleForReading.readToEnd() ?? Data() }
     let runTask = Task {
       try await MCPCommand.run(
         values: values,
@@ -200,10 +201,10 @@ struct MCPCommandTests {
     try outputPipe.fileHandleForWriting.close()
     try errorPipe.fileHandleForWriting.close()
 
-    let outData = try outputPipe.fileHandleForReading.readToEnd() ?? Data()
+    let outData = try await response.value
     let outText = try #require(String(data: outData, encoding: .utf8))
     let lines = outText.split(separator: "\n").map(String.init)
-    #expect(lines.count == 4)
+    try #require(lines.count == 4)
 
     let discover = try MCPJSONValue.parse(lines[0])
     #expect(discover["result"]?["serverInfo"]?["name"] == .string("Mac Relay"))
