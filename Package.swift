@@ -26,7 +26,9 @@ import PackageDescription
   let relayProducts: [Product] = []
   let relayPackages: [Package.Dependency] = []
   let relayDependencies: [Target.Dependency] = []
-  let excludedCommands = ["Commands/RelayCommand.swift", "Commands/MCPCommand.swift"]
+  let excludedCommands = [
+    "Commands/Relay", "Commands/RelayCommand.swift", "Commands/MCPCommand.swift",
+  ]
 #endif
 
 let package = Package(
