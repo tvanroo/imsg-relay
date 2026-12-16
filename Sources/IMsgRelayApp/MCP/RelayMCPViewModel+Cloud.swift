@@ -646,6 +646,7 @@ extension RelayMCPViewModel {
         let remaining = max(0, Int(ceil(request.expiresAt.timeIntervalSinceNow)))
         self.pairingSecondsRemaining = remaining
         if remaining == 0 {
+          self.clearPairingRequest()
           break
         }
       }

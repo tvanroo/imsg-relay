@@ -691,7 +691,7 @@ private struct CloudPairingAndGrantsCard: View {
           }
         }
 
-        if let request = mcpVM.activePairingRequest {
+        if let request = mcpVM.activePairingRequest, mcpVM.pairingSecondsRemaining > 0 {
           VStack(alignment: .leading, spacing: 8) {
             HStack {
               Text(request.pairCode)
@@ -723,7 +723,7 @@ private struct CloudPairingAndGrantsCard: View {
 
               RelayPill(
                 text: formattedRemaining(mcpVM.pairingSecondsRemaining),
-                tint: mcpVM.pairingSecondsRemaining > 0 ? .orange : .red
+                tint: .blue
               )
             }
             if !request.requestId.isEmpty {
@@ -751,7 +751,7 @@ private struct CloudPairingAndGrantsCard: View {
             }
           }
           .padding(10)
-          .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+          .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
         }
 
         Divider()
