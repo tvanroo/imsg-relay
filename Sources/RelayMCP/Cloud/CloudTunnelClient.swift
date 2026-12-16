@@ -29,6 +29,7 @@ public actor CloudTunnelClient {
   public private(set) var state: CloudTunnelConnectionState = .disconnected
   public private(set) var lastDisconnectError: String?
   private var currentPolicyVersion: Int
+  private var currentSessionEpoch: Int = 0
   private var activeSession: Session?
   private var runLoopTask: Task<Void, Never>?
   private var ackCounter: Int64 = 0
@@ -79,8 +80,11 @@ public actor CloudTunnelClient {
     start()
   }
 
-  public func updatePolicyVersion(_ version: Int) async {
+  public func updatePolicyVersion(_ version: Int, sessionEpoch: Int? = nil) async {
     currentPolicyVersion = max(0, version)
+    if let sessionEpoch, sessionEpoch > currentSessionEpoch {
+      currentSessionEpoch = sessionEpoch
+    }
     if let s = activeSession, state == .connected { try? await emitPresence(.awake, on: s) }
   }
 }
@@ -132,6 +136,7 @@ extension CloudTunnelClient {
     else { throw CloudTunnelError.invalidConfiguration("Tunnel URL must use wss://.") }
     let conn = webSocketFactory.makeConnection(url: creds.wssURL, protocols: [Self.subprotocol])
     let session: Session = (conn, creds, ephem)
+    currentSessionEpoch = max(currentSessionEpoch, creds.sessionEpoch)
     activeSession = session
     lastActivityAt = now()
     conn.resume()
@@ -263,9 +268,10 @@ extension CloudTunnelClient {
   ) async throws {
     let key = try identityStore.loadOrCreatePrivateKey()
     let until = Int64(now().timeIntervalSince1970.rounded(.down)) + 30
+    let effectiveEpoch = Int64(max(s.creds.sessionEpoch, currentSessionEpoch))
     func sealWire(_ pt: Data) throws -> String {
       let env = try BridgeEnvelopeCrypto.sealEncrypted(
-        kind: .result, rid: rid, deviceId: cfg.deviceId, epoch: Int64(s.creds.sessionEpoch),
+        kind: .result, rid: rid, deviceId: cfg.deviceId, epoch: effectiveEpoch,
         policyVersion: Int64(currentPolicyVersion), until: until, plaintext: pt,
         recipientPublicKey: returnKey, signingPrivateKey: key)
       return try encodeSendToGroup(group: replyGroup, envelope: env)
@@ -310,8 +316,9 @@ extension CloudTunnelClient {
   private func emitPresence(_ status: BridgePresenceStatus, on s: Session) async throws {
     let signingKey = try identityStore.loadOrCreatePrivateKey()
     let until = Int64(now().timeIntervalSince1970.rounded(.down)) + cfg.presenceTTLSeconds
+    let effectiveEpoch = Int64(max(s.creds.sessionEpoch, currentSessionEpoch))
     let env = try BridgeEnvelopeCrypto.sealPresence(
-      deviceId: cfg.deviceId, epoch: Int64(s.creds.sessionEpoch),
+      deviceId: cfg.deviceId, epoch: effectiveEpoch,
       policyVersion: Int64(currentPolicyVersion), until: until, status: status,
       ephemeralPublicKey: s.ephem.publicKey, signingPrivateKey: signingKey)
     let wire = try encodeSendToGroup(group: cfg.presenceGroup, envelope: env)

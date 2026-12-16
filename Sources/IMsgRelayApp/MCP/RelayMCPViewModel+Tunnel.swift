@@ -161,8 +161,9 @@ extension RelayMCPViewModel {
   }
 
   func pushPolicyVersionToTunnel(_ version: Int) async {
+    cloudState = identityStore.loadSnapshot()
     guard let tunnel = cloudTunnel else { return }
-    await tunnel.updatePolicyVersion(version)
+    await tunnel.updatePolicyVersion(version, sessionEpoch: cloudState.serverEpoch)
   }
 
   func handleWillSleep() {
