@@ -130,7 +130,8 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
     for source in MCPSource.allCases {
       guard policy.isAllowed(source: source, for: caller) else { continue }
       guard await tccChecker.status(for: source) == .authorized else { continue }
-      let canPreview = (source == .photos) && policy.isPhotoPreviewAllowed(for: caller)
+      let canPreview =
+        (source == .photos || source == .immich) && policy.isPhotoPreviewAllowed(for: caller)
       approved.append(MCPApprovedSourceEntry(source: source, canPreview: canPreview))
     }
     return approved

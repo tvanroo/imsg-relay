@@ -76,33 +76,74 @@ public final class LiveImmichSourceAdapter: ImmichSourceReading, @unchecked Send
       return try await listImmich(limit: clamped)
     }
 
-    // Immich CLIP Smart Search (semantic visual + scene + OCR search across the entire archive)
-    let smartPayload: [String: Any] = [
-      "query": trimmed,
-      "size": clamped,
-      "withExif": true,
-      "withPeople": true,
-      "isTrashed": false,
-    ]
     var results: [NormalizedSourceRecord] = []
     var seen = Set<String>()
+    var hadSuccess = false
+    var lastError: Error?
 
-    if let smartData = try? await sendJSONRequest(
-      method: "POST",
-      path: "/api/search/smart",
-      body: smartPayload,
-      conn: conn
-    ) {
-      for asset in Self.parseSearchAssetsResponse(smartData) {
-        guard seen.insert(asset.id).inserted else { continue }
-        if let rec = Self.normalize(asset: asset, semanticQueryHint: trimmed) {
-          results.append(rec)
+    // 1. Reverse-chronological EXIF location metadata queries (state, city, country)
+    // so geographic questions like "when did I last take pictures in Oregon?" return
+    // exact newest matching photos first.
+    for locationField in ["state", "city", "country"] where results.count < clamped {
+      let locPayload: [String: Any] = [
+        locationField: trimmed,
+        "order": "desc",
+        "size": clamped,
+        "withExif": true,
+        "withPeople": true,
+        "isTrashed": false,
+      ]
+      do {
+        let locData = try await sendJSONRequest(
+          method: "POST",
+          path: "/api/search/metadata",
+          body: locPayload,
+          conn: conn
+        )
+        hadSuccess = true
+        for asset in Self.parseSearchAssetsResponse(locData) {
+          guard seen.insert(asset.id).inserted else { continue }
+          if let rec = Self.normalize(asset: asset, semanticQueryHint: trimmed) {
+            results.append(rec)
+          }
         }
+      } catch {
+        lastError = error
+        // If the server itself is unreachable on the first attempt, stop retrying extra queries.
+        if !hadSuccess { break }
       }
     }
 
-    // Also run metadata search by original filename / description for exact filename queries
-    if results.count < clamped {
+    // 2. Immich CLIP Smart Search (semantic visual + scene + OCR search across the entire archive)
+    if results.count < clamped && (hadSuccess || lastError == nil) {
+      let smartPayload: [String: Any] = [
+        "query": trimmed,
+        "size": clamped,
+        "withExif": true,
+        "withPeople": true,
+        "isTrashed": false,
+      ]
+      do {
+        let smartData = try await sendJSONRequest(
+          method: "POST",
+          path: "/api/search/smart",
+          body: smartPayload,
+          conn: conn
+        )
+        hadSuccess = true
+        for asset in Self.parseSearchAssetsResponse(smartData) {
+          guard seen.insert(asset.id).inserted else { continue }
+          if let rec = Self.normalize(asset: asset, semanticQueryHint: trimmed) {
+            results.append(rec)
+          }
+        }
+      } catch {
+        lastError = error
+      }
+    }
+
+    // 3. Also run metadata search by original filename for exact filename queries
+    if results.count < clamped && hadSuccess {
       let metaPayload: [String: Any] = [
         "originalFileName": trimmed,
         "size": clamped,
@@ -123,6 +164,10 @@ public final class LiveImmichSourceAdapter: ImmichSourceReading, @unchecked Send
           }
         }
       }
+    }
+
+    if !hadSuccess, let lastError {
+      throw lastError
     }
 
     return Array(results.prefix(clamped))
