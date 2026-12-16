@@ -47,7 +47,7 @@ In the left menu, open **Google Auth Platform** (previously called *OAuth consen
 
 ## Step 5: Sign In from `iMsg Relay`
 
-1. Open **Mac Relay → Messages → Gmail → Primary**.
+1. Open **Connections → Messages → Google accounts → Primary**.
 2. Select **Google Workspace (Internal)** or **Personal Gmail**.
 3. Paste your **Client ID** and **Client Secret**, click **Save Secret** (stored in macOS Keychain under `com.imsg-relay.google-oauth`), then click **Sign in with Google**.
 4. Approve the browser OAuth prompt. The local loopback listener (`127.0.0.1:<ephemeral-port>`) receives the code automatically.
@@ -55,15 +55,15 @@ In the left menu, open **Google Auth Platform** (previously called *OAuth consen
 
 ## Add another inbox
 
-1. Go to **Messages → Gmail → Accounts → Add account**. Enter the primary email of the Google account you will choose in the browser. Give it a name like Personal.
-2. Choose **iMessage** or **SMS**, then **Only selected chats**. For an initial test choose your own conversation from the recent chats list. Leave images, files and contact enrichment off. Added inboxes exclude RCS.
-3. Under **Google sign-in**, use the same setup only if the original client accepts this account. Otherwise enter the separate Desktop client details here. Sign in as the exact address you entered. A mismatch stops setup.
+1. Go to **Connections → Add connection → Google account → Add account**. Enter the primary email of the Google account you will choose in the browser. Give it a name like Personal.
+2. Leave **Messages** on and choose **Only selected chats**. For an initial test choose your own conversation from the recent chats list. Leave images, files and contact enrichment off. The selection covers the conversation across iMessage, SMS, MMS and RCS as available in Messages on the Mac. Existing service restrictions remain until you choose **Include all texts**. This does not replay previously skipped messages.
+3. For personal Gmail, you can choose IMAP and enter an app password. With Gmail API or contact enrichment, under **Google sign-in**, use the same setup only if the original client accepts this account. Otherwise enter the separate Desktop client details here. Sign in as the exact address you entered. A mismatch stops setup.
 4. The account stays off until you click **Enable** and confirm the summary. First activation starts at the newest message already on the Mac. Only later eligible messages are copied. Allow time for batching, then look under the configured Gmail label in this inbox.
 5. Connect your assistant to that same inbox and ask it to search for a distinctive phrase in a new test message. Assistant availability varies. Calendar access and actions require separate permissions.
 
 **While an account is off**, it receives no new transfers. Re-enabling catches up on missed messages using the current filters, including any expanded selection. Editing an account turns it off for review. Removing it stops the route and clears its local sign-in. Copies in Google and local delivery history remain. Adding the mailbox again starts a fresh route. To withdraw the provider grant, use your Google account settings.
 
-Each added account uses separate Keychain entries and a separate delivery database. Messages request Google email identity, Gmail insert and label permissions. Enabling contact enrichment adds contact access and can update people from up to 250 recent chats independently of message filters. Message headers can include locally resolved contact information even with enrichment off. Contact changes back to Apple, manual backfill, smoke tests and the CLI apply to the primary account only. The Overview switch controls all Google routes in the Mac app.
+Each added account uses separate Keychain entries and a separate delivery database. Gmail API delivery requests Google email identity, Gmail insert and label permissions. IMAP delivery uses an app password for the selected account. Enabling contact enrichment adds contact access and can update people from up to 250 recent chats independently of message filters. Message headers can include locally resolved contact information even with enrichment off. Contact changes back to Apple, manual backfill, smoke tests and the CLI apply to the primary account only. The Overview switch controls all Google routes in the Mac app.
 
 ---
 

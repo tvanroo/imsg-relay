@@ -397,6 +397,9 @@ public struct MultiRelayConfig: Codable, Sendable, Equatable {
   public var legacyMigratedAt: Date?
   public var photos: PhotosPipelineConfig
   public var destinations: [DestinationConfig]
+  /// nil preserves pre-selection files. An explicit selection never falls
+  /// through to another library, even when the selected server disappears.
+  public var assistantLibrary: AssistantLibrarySelection?
   public var additionalSources: AdditionalSourcesConfig
   public var throttle: RelayThrottleConfig
 
@@ -438,6 +441,8 @@ public struct MultiRelayConfig: Codable, Sendable, Equatable {
       try c.decodeIfPresent(PhotosPipelineConfig.self, forKey: .photos) ?? PhotosPipelineConfig()
     self.destinations =
       try c.decodeIfPresent([DestinationConfig].self, forKey: .destinations) ?? []
+    self.assistantLibrary = try c.decodeIfPresent(
+      AssistantLibrarySelection.self, forKey: .assistantLibrary)
     self.additionalSources =
       try c.decodeIfPresent(AdditionalSourcesConfig.self, forKey: .additionalSources)
       ?? AdditionalSourcesConfig()

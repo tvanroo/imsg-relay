@@ -1,6 +1,6 @@
 # Mac Relay (formerly iMsg Relay)
 
-**Your local macOS hub for unlocking Apple data — bridge iMessage/SMS to Gmail for unified AI agent access and archive Apple Photos, Voice Memos, Notes, and Contacts to Immich, NAS, S3, or Restic.**
+**Your local macOS hub for unlocking Apple data — bridge conversations in Messages to Gmail for unified AI agent access and archive Apple Photos, Voice Memos, Notes, and Contacts to Immich, NAS, S3, or Restic.**
 
 `Mac Relay` (`com.mac-relay.app`) expands `iMsg Relay` (fork of [`openclaw/imsg`](https://github.com/openclaw/imsg)) into a fault-isolated multi-source / multi-destination local macOS archive & relay hub:
 
@@ -58,11 +58,13 @@ open "/Applications/Mac Relay.app"
 *(For distribution, `VERSION=2.3.1 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh` builds a Developer ID–signed, Apple-notarized, stapled `.dmg`.)*
 
 ### 2. Connect one or more Google accounts
-Follow [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md) to create a **Desktop app** OAuth Client ID with **Gmail API** and **Google People API** enabled:
+For an additional personal Gmail inbox, choose IMAP and use a Google app password with two-step verification. Contacts access is optional and uses separate Google authorization.
+
+For Gmail API delivery, follow [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md) to create a **Desktop app** OAuth Client ID with **Gmail API** and **Google People API** enabled:
 - **Google Workspace:** Choose **Internal** only for accounts in your organization.
 - **Personal `@gmail.com`:** Audience = **External**, Publishing Status = **Production** (avoids 7-day Testing expiry).
 
-Open **Messages → Gmail → Primary** for your original inbox. Choose **Accounts → Add account** for each additional inbox. Choose iMessage, SMS or contact enrichment separately. For a small first test, send only your own chat to a personal inbox, with contacts and attachments off. Sign in, review the address and selections, then choose **Enable**. See [how to add and test an inbox](docs/OAUTH_SETUP.md#add-another-inbox).
+Open **Connections** to manage sources, storage, Google accounts, local assistants and cloud authorizations. **Flows** shows copies and on-demand access. For your original inbox, select **Messages → Google accounts → Primary**. For additional inboxes choose **Add connection → Google account → Add account**. Messages follows selected conversations across iMessage, SMS and RCS. Older inboxes keep any service restrictions until you choose **Include all texts**. Contact enrichment remains separate. For a small first test, send only your own chat to a personal inbox, with contacts and attachments off. Sign in, review the address and selections, then choose **Enable**. See [how to add and test an inbox](docs/OAUTH_SETUP.md#add-another-inbox).
 
 ### 3. Complete the Proactive Permissions Checklist (`com.mac-relay.app`)
 Click **Mac Relay** in your menu bar → **Open Mac Relay… → Overview → Request & Verify All Permissions**:
@@ -73,8 +75,11 @@ Click **Mac Relay** in your menu bar → **Open Mac Relay… → Overview → Re
 *(Upgrading from `iMsg Relay.app`? Your existing Messages state DB, config, and OAuth Keychain tokens are preserved automatically — just enable the macOS permissions above for `Mac Relay.app`.)*
 
 ### 4. Direct Immich API & Silent NFS/SMB Multi-Endpoint Failover
+
+In **Connections**, open the Immich server and choose **Use as assistant library** to select the library for assistant reads. Review **Assistant permissions** before connecting a local or cloud assistant. Changing the primary photo archive leaves the assistant library unchanged. Use **Flows → Edit archive flows** to choose where backups go.
+
 - **Option A — Immich Server (Direct API, recommended for Immich users):** Skip SMB/NFS mounts on your MacBook. Click **Discover Services** (or **Scan Network** inside the Immich editor) to auto-detect responsive Immich servers across your LAN, Bonjour, and Tailscale peers, or enter any IP, custom `host:port` (e.g., `:3001`, `:8443`), or full URL and click **Check & Add** to resolve `http`/`https` & ports automatically (without silent HTTPS downgrade, plus optional per-destination self-signed TLS support). Your Immich API key is stored in Keychain (`com.mac-relay.destinations`) and supports SHA-1 deduplication, native Live Photos, Stacks, Albums, Tags, Apple `Photos.sqlite` People/Faces IoU matching, MWG-RS XMP sidecars, and opt-in non-destructive two-way sync.
-- **Option B — Silent NFS / SMB Auto-Mount & Multi-Endpoint Failover:** In **Destinations** (or via `--endpoint` / `--subpath` in CLI), list ordered `nfs://` or `smb://` share endpoints (e.g., `nfs://192.0.2.10/export/shared` + `nfs://100.64.0.10/export/shared`) along with an optional archive subfolder (e.g., `mac-relay-archive`):
+- **Option B — Silent NFS / SMB Auto-Mount & Multi-Endpoint Failover:** In **Connections → Add connection → Add storage** (or via `--endpoint` / `--subpath` in CLI), list ordered `nfs://` or `smb://` share endpoints (e.g., `nfs://192.0.2.10/export/shared` + `nfs://100.64.0.10/export/shared`) along with an optional archive subfolder (e.g., `mac-relay-archive`):
   - **Zero manual mounting:** Uses macOS `NetFS` (`NoUI`) under `~/Library/Caches/mac-relay/mounts/` or reuses a matching OS/`autofs` mount if already active.
   - **Sticky & fail-closed:** Stays on the active healthy endpoint (never flapping for performance), fails over silently when unreachable or disconnected mid-copy (`ESTALE` / `EIO`), and refuses to write locally if all endpoints are unreachable.
   - **NFSv3 `resvport` tip:** If your NFS server exports with `sec=sys` requiring privileged source ports on macOS `NetFS`, add `nfs.client.mount.options = vers=3,tcp,resvport` to `/etc/nfs.conf`.
@@ -97,7 +102,7 @@ Click **Mac Relay** in your menu bar → **Open Mac Relay… → Overview → Re
 
 ## Gmail Search Cookbook for AI Agents
 
-AI agents with Gmail access can query relayed iMessages and SMS using standard Gmail search syntax:
+AI agents with Gmail access can query relayed conversations using standard Gmail search syntax:
 
 | Goal | Gmail Search Query |
 |---|---|

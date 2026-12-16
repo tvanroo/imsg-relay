@@ -5,13 +5,14 @@ import SwiftUI
 struct LocalMCPView: View {
   @ObservedObject var vm: RelayViewModel
   @ObservedObject var mcpVM: RelayMCPViewModel
+  var focusedID: String? = nil
 
   var body: some View {
     RelayPageContainer {
       RelayPageHeader(
         title: "Local MCP",
         subtitle:
-          "Approve read-only Mac sources and register Mac Relay with local AI clients over stdio."
+          "All local assistants share the same read permissions. Changing sources affects every connected app."
       ) {
         HStack(spacing: 8) {
           Button("Re-scan") {
@@ -34,9 +35,12 @@ struct LocalMCPView: View {
         }
       }
 
+      if let focusedID {
+        LocalMCPHarnessesCard(mcpVM: mcpVM, focusedID: focusedID)
+      }
       LocalMCPSecurityCard(mcpVM: mcpVM)
       LocalMCPSourcesCard(vm: vm, mcpVM: mcpVM)
-      LocalMCPHarnessesCard(mcpVM: mcpVM)
+      if focusedID == nil { LocalMCPHarnessesCard(mcpVM: mcpVM) }
     }
     .task {
       await mcpVM.refreshAll(from: vm)
@@ -143,7 +147,7 @@ private struct LocalMCPSourcesCard: View {
   }
 }
 
-private struct LocalSourceRow: View {
+struct LocalSourceRow: View {
   let source: MCPSource
   @ObservedObject var vm: RelayViewModel
   @ObservedObject var mcpVM: RelayMCPViewModel
@@ -239,10 +243,11 @@ private struct LocalSourceRow: View {
 
 private struct LocalMCPHarnessesCard: View {
   @ObservedObject var mcpVM: RelayMCPViewModel
+  var focusedID: String? = nil
 
   var body: some View {
     RelayCard(
-      title: "Local AI Clients (Families 1–6c)",
+      title: "Local AI clients",
       subtitle:
         "Inspect diffs before writing user-scope configuration. Every install saves an undo receipt.",
       systemImage: "server.rack",
@@ -258,7 +263,10 @@ private struct LocalMCPHarnessesCard: View {
         }
       } else {
         VStack(alignment: .leading, spacing: 10) {
-          ForEach(mcpVM.harnessDetections, id: \.harness) { detection in
+          ForEach(
+            mcpVM.harnessDetections.filter { focusedID == nil || $0.harness.rawValue == focusedID },
+            id: \.harness
+          ) { detection in
             HarnessDetectionRow(detection: detection, mcpVM: mcpVM)
           }
         }

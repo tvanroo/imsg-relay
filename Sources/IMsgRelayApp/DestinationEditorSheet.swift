@@ -918,7 +918,8 @@ struct DestinationEditorSheet: View {
       return
     }
     let cleanLabel = draftEndpointLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-    let fallbackLabel = labelHint ?? inferredEndpointLabel(for: cleanURL, index: immichEndpoints.count)
+    let fallbackLabel =
+      labelHint ?? inferredEndpointLabel(for: cleanURL, index: immichEndpoints.count)
     let finalLabel = cleanLabel.isEmpty ? fallbackLabel : cleanLabel
     immichEndpoints.append(NetworkShareEndpoint(label: finalLabel, shareURL: cleanURL))
     draftEndpointLabel = ""
@@ -990,7 +991,8 @@ struct DestinationEditorSheet: View {
   }
 
   private var canSave: Bool {
-    !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && canBuildDraft
+    !vm.isRunningPhotosTask && !vm.isRunningAdditionalSources
+      && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && canBuildDraft
   }
 
   private func buildDraftConfig(absorbingPendingEndpoint: Bool) -> DestinationConfig {

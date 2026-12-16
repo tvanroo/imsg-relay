@@ -25,7 +25,7 @@ struct RelayCardSnapshot: Identifiable {
   let errorMessage: String?
   let isPaused: Bool
   let isBusy: Bool
-  let editSection: SidebarSection
+  let editSection: RelayEditor
 }
 
 @MainActor
@@ -111,6 +111,7 @@ final class RelayViewModel: ObservableObject {
   private var relayService: RelayService?
   private var messagesPipeline: MessagesGmailPipeline?
   private var photosPipeline: PhotosRelayPipeline?
+  private var photosObserverToken = UUID()
   private var photosObserver: PhotosLiveObserver?
   private var backfillTask: Task<Void, Never>?
   private var photosTask: Task<Void, Never>?
@@ -124,7 +125,15 @@ final class RelayViewModel: ObservableObject {
       self.config = RelayConfig()
       self.configReadable = false
     }
-    do { self.multiConfig = try multiConfigStore.load() } catch {
+    do {
+      self.multiConfig = try multiConfigStore.load()
+      multiConfig.pinAssistantLibrary()
+      // Pin the implicit destination used by legacy Photos configurations
+      // once, before a storage edit can change the order of destinations.
+      if multiConfig.photos.enabled && multiConfig.photos.primaryDestinationID == nil {
+        multiConfig.photos.primaryDestinationID = multiConfig.destinations.first { $0.enabled }?.id
+      }
+    } catch {
       self.multiConfig = MultiRelayConfig(messagesGmailEnabled: false)
       self.multiConfigReadable = false
     }
@@ -296,11 +305,18 @@ final class RelayViewModel: ObservableObject {
 
   private func startPhotosObserverIfAuthorized(pipeline: PhotosRelayPipeline) {
     #if os(macOS)
-      guard photosAuthorization.canReadAssets else { return }
+      guard photosAuthorization.canReadAssets, multiConfig.photos.enabled,
+        multiConfig.photos.liveWatchEnabled
+      else { return }
       photosObserver?.stopObserving()
+      let token = UUID()
+      photosObserverToken = token
       let obs = PhotosLiveObserver { [weak self] changedIDs in
         Task { @MainActor in
-          guard let self, !self.isRunningPhotosTask else { return }
+          guard let self, self.photosObserverToken == token, self.photosObserver != nil,
+            !self.isRunningPhotosTask, !self.isPhotosPaused, self.multiConfig.photos.enabled,
+            self.multiConfig.photos.liveWatchEnabled
+          else { return }
           _ = try? await pipeline.processLiveChanges(localIdentifiers: changedIDs)
           await self.refreshPhotosMetricsOnly()
         }
@@ -357,23 +373,70 @@ final class RelayViewModel: ObservableObject {
     }
   }
 
+  func setAssistantLibrary(_ selection: AssistantLibrarySelection) {
+    guard multiConfigReadable else { return }
+    var updated = multiConfig
+    updated.assistantLibrary = selection
+    do {
+      try multiConfigStore.save(updated)
+      multiConfig = updated
+    } catch {
+      lastError = error.localizedDescription
+    }
+  }
+
+  func saveArchiveRoutes(_ draft: MultiRelayConfig) -> Bool {
+    guard multiConfigReadable, !isRunningPhotosTask, !isRunningAdditionalSources,
+      draft.destinations == multiConfig.destinations
+    else {
+      lastError = "Storage changed or is busy. Reopen archive flows and try again."
+      return false
+    }
+    var updated = multiConfig
+    for source in ArchiveSource.allCases {
+      updated.selectPrimary(draft.primaryID(for: source), for: source)
+      updated.setArchiveEnabled(draft.isEnabled(source), for: source)
+      if updated.isEnabled(source) && updated.activePrimary(for: source) == nil { return false }
+    }
+    updated.photos.secondaryDestinationIDs = draft.photos.secondaryDestinationIDs
+    do {
+      try multiConfigStore.save(updated)
+      multiConfig = updated
+      refreshSavedPipelines()
+      return true
+    } catch {
+      lastError = error.localizedDescription
+      return false
+    }
+  }
+
   func saveMultiConfig() {
     guard multiConfigReadable else { return }
     do {
       try multiConfigStore.save(multiConfig)
       appendEvent(.info, "Mac Relay configuration saved")
-      Task {
-        if isRunningPhotosTask, let activePipe = photosPipeline {
-          await activePipe.updateConfig(multiConfig.photos)
-          await activePipe.updateThrottleConfig(multiConfig.throttle)
-        } else {
-          _ = await rebuildPhotosPipelineIfConfigured()
-        }
-        await refreshPhotosMetricsOnly()
-        await refreshPipelineSnapshots()
-      }
+      refreshSavedPipelines()
     } catch {
       lastError = error.localizedDescription
+    }
+  }
+
+  private func refreshSavedPipelines() {
+    photosObserver?.stopObserving()
+    photosObserver = nil
+    Task {
+      if isRunningPhotosTask, let activePipe = photosPipeline {
+        await activePipe.updateConfig(multiConfig.photos)
+        await activePipe.updateThrottleConfig(multiConfig.throttle)
+      } else {
+        _ = await rebuildPhotosPipelineIfConfigured()
+      }
+      if let pipe = photosPipeline, multiConfig.photos.enabled, multiConfig.photos.liveWatchEnabled
+      {
+        startPhotosObserverIfAuthorized(pipeline: pipe)
+      }
+      await refreshPhotosMetricsOnly()
+      await refreshPipelineSnapshots()
     }
   }
 
@@ -789,7 +852,10 @@ final class RelayViewModel: ObservableObject {
 
   func rebuildPhotosPipelineIfConfigured() async -> PhotosRelayPipeline? {
     guard let primaryCfg = selectedPrimaryDestinationConfig() else {
-      photosPipeline = nil
+      if let id = photosPipeline?.id {
+        photosPipeline = nil
+        await supervisor?.unregister(id: id)
+      }
       return nil
     }
     do {
@@ -845,6 +911,10 @@ final class RelayViewModel: ObservableObject {
         PipelineEvent(
           pipelineID: "photos_archive", level: .error,
           summary: "Photos pipeline setup error: \(error.localizedDescription)"))
+      if let id = photosPipeline?.id {
+        photosPipeline = nil
+        await supervisor?.unregister(id: id)
+      }
       return nil
     }
   }
@@ -1188,13 +1258,10 @@ final class RelayViewModel: ObservableObject {
 
     if let makePhotosPrimary {
       if makePhotosPrimary {
-        multiConfig.photos.primaryDestinationID = config.id
+        multiConfig.selectPrimary(config.id, for: .photos)
       } else if multiConfig.photos.primaryDestinationID == config.id {
-        multiConfig.photos.primaryDestinationID =
-          multiConfig.destinations.first(where: { $0.id != config.id })?.id
+        multiConfig.selectPrimary(nil, for: .photos)
       }
-    } else if multiConfig.photos.primaryDestinationID == nil || config.kind == .immich {
-      multiConfig.photos.primaryDestinationID = config.id
     }
 
     saveMultiConfig()
@@ -1207,11 +1274,7 @@ final class RelayViewModel: ObservableObject {
   }
 
   func deleteDestination(id: String) {
-    multiConfig.destinations.removeAll { $0.id == id }
-    if multiConfig.photos.primaryDestinationID == id {
-      multiConfig.photos.primaryDestinationID = multiConfig.destinations.first?.id
-    }
-    multiConfig.photos.secondaryDestinationIDs.removeAll { $0 == id }
+    multiConfig.removeStorage(id)
     destinationHealthResults.removeValue(forKey: id)
     saveMultiConfig()
   }
@@ -1283,8 +1346,7 @@ final class RelayViewModel: ObservableObject {
   }
 
   func setPrimaryPhotosDestination(_ destinationID: String) {
-    multiConfig.photos.primaryDestinationID = destinationID
-    multiConfig.photos.enabled = true
+    multiConfig.selectPrimary(destinationID, for: .photos)
     saveMultiConfig()
     appendUnifiedEvent(
       PipelineEvent(
@@ -1487,7 +1549,7 @@ final class RelayViewModel: ObservableObject {
         var parts: [String] = []
 
         if multiConfig.additionalSources.voiceMemosEnabled,
-          let destCfg = destinationConfig(id: multiConfig.additionalSources.voiceMemosDestinationID)
+          let destCfg = multiConfig.activePrimary(for: .voiceMemos)
         {
           let dest = try makeDestination(from: destCfg)
           let vm = VoiceMemosSource(
@@ -1503,7 +1565,7 @@ final class RelayViewModel: ObservableObject {
         }
 
         if multiConfig.additionalSources.notesEnabled,
-          let destCfg = destinationConfig(id: multiConfig.additionalSources.notesDestinationID)
+          let destCfg = multiConfig.activePrimary(for: .notes)
         {
           let dest = try makeDestination(from: destCfg)
           let notes = AppleNotesSource(
@@ -1517,8 +1579,7 @@ final class RelayViewModel: ObservableObject {
         }
 
         if multiConfig.additionalSources.contactsSnapshotEnabled,
-          let destCfg = destinationConfig(
-            id: multiConfig.additionalSources.contactsSnapshotDestinationID)
+          let destCfg = multiConfig.activePrimary(for: .contacts)
         {
           let dest = try makeDestination(from: destCfg)
           #if os(macOS)
@@ -1548,17 +1609,7 @@ final class RelayViewModel: ObservableObject {
   }
 
   private func selectedPrimaryDestinationConfig() -> DestinationConfig? {
-    if let pid = multiConfig.photos.primaryDestinationID,
-      let match = multiConfig.destinations.first(where: { $0.id == pid && $0.enabled })
-    {
-      return match
-    }
-    return multiConfig.destinations.first(where: { $0.enabled })
-  }
-
-  private func destinationConfig(id: String?) -> DestinationConfig? {
-    guard let id else { return nil }
-    return multiConfig.destinations.first { $0.id == id && $0.enabled }
+    multiConfig.activePrimary(for: .photos)
   }
 
   private func makeDestination(
@@ -1727,7 +1778,7 @@ final class RelayViewModel: ObservableObject {
   var cloudAgentBootstrapPrompt: String {
     let label = config.rootLabel.isEmpty ? "iMessage" : config.rootLabel
     return
-      "My iMessage and SMS text messages are archived read-only in my Gmail under the `\(label)` label (plus `\(label)/Group` for group chats and `\(label)/SMS` for SMS). Whenever I ask about my texts, messages, or conversations with someone, search my Gmail using `label:\(label)` or `from:email OR to:email` (phone-only contacts use `<digits>@imessage.local`, and long threads roll over into `Part 2`, `Part 3`, etc. with a quoted recap). Never attempt to reply to `@imessage.local` addresses — they are read-only archives."
+      "My selected conversations from Messages are archived read-only in my Gmail under the `\(label)` label (plus `\(label)/Group` for group chats and `\(label)/SMS` for SMS). Whenever I ask about my texts, messages, or conversations with someone, search my Gmail using `label:\(label)` or `from:email OR to:email` (phone-only contacts use `<digits>@imessage.local`, and long threads roll over into `Part 2`, `Part 3`, etc. with a quoted recap). Never attempt to reply to `@imessage.local` addresses — they are read-only archives."
   }
 
   func copyCloudAgentPrompt() {
@@ -2140,7 +2191,7 @@ final class RelayViewModel: ObservableObject {
     let add = multiConfig.additionalSources
     if add.voiceMemosEnabled {
       let destName =
-        destinationConfig(id: add.voiceMemosDestinationID)?.name ?? "Select destination"
+        multiConfig.activePrimary(for: .voiceMemos)?.name ?? "Select destination"
       let vCount = additionalSourcesVerifiedCounts[.voiceMemos] ?? 0
       cards.append(
         RelayCardSnapshot(
@@ -2163,7 +2214,7 @@ final class RelayViewModel: ObservableObject {
     }
 
     if add.notesEnabled {
-      let destName = destinationConfig(id: add.notesDestinationID)?.name ?? "Select destination"
+      let destName = multiConfig.activePrimary(for: .notes)?.name ?? "Select destination"
       let nCount = additionalSourcesVerifiedCounts[.appleNotes] ?? 0
       cards.append(
         RelayCardSnapshot(
@@ -2187,7 +2238,7 @@ final class RelayViewModel: ObservableObject {
 
     if add.contactsSnapshotEnabled {
       let destName =
-        destinationConfig(id: add.contactsSnapshotDestinationID)?.name ?? "Select destination"
+        multiConfig.activePrimary(for: .contacts)?.name ?? "Select destination"
       let cCount = additionalSourcesVerifiedCounts[.contactsSnapshot] ?? 0
       cards.append(
         RelayCardSnapshot(

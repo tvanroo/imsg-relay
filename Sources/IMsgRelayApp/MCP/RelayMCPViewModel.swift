@@ -39,12 +39,13 @@ extension MCPSource {
 
   var descriptionText: String {
     switch self {
-    case .messages: return "Read-only iMessage & SMS text history from chat.db"
+    case .messages: return "Read conversations available in Messages on this Mac"
     case .photos: return "Apple Photos metadata, GPS, on-device ML/OCR tags, and JPEG previews"
     case .notes: return "Apple Notes text & folder metadata from NoteStore.sqlite"
     case .voiceMemos: return "Voice Memos metadata and available transcripts"
     case .contacts: return "Apple Contacts names, handles, and email addresses"
-    case .immich: return "Self-hosted Immich library with CLIP smart search, EXIF/GPS, and fast LAN thumbnails"
+    case .immich:
+      return "Self-hosted Immich library with CLIP smart search, EXIF/GPS, and fast LAN thumbnails"
     }
   }
 

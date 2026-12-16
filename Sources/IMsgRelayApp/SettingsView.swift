@@ -3,32 +3,44 @@ import IMsgCore
 import IMsgRelayCore
 import PhotosRelayCore
 import RelayCore
+import RelayReadModel
 import SwiftUI
 
-enum SidebarSection: String, CaseIterable, Identifiable {
-  case overview = "Overview"
-  case messagesGmail = "Messages -> Gmail"
-  case photosArchive = "Photos -> Archive"
-  case destinations = "Destinations"
-  case additionalSources = "Additional Sources"
+enum RelayEditor: String, Hashable {
+  case messagesGmail = "Google accounts"
+  case photosArchive = "Apple Photos"
+  case destinations = "Storage"
+  case additionalSources = "Mac backups"
   case localMCP = "Local MCP"
   case cloudBridge = "Cloud Bridge"
+  case archiveFlows = "Archive flows"
+  case source = "Source permissions"
+}
+
+struct EditorTarget: Hashable {
+  let section: RelayEditor
+  let id: String?
+  init(_ section: RelayEditor, _ id: String? = nil) {
+    self.section = section
+    self.id = id
+  }
+}
+
+private enum SidebarSection: String, CaseIterable, Identifiable {
+  case overview = "Overview"
+  case connections = "Connections"
+  case flows = "Flows"
   case activityReports = "Activity & Reports"
   case readme = "README & Guide"
 
-  var id: String { rawValue }
-
+  var id: Self { self }
   var icon: String {
     switch self {
-    case .overview: return "gauge.with.dots.needle.33percent"
-    case .messagesGmail: return "bubble.left.and.text.bubble.right"
-    case .photosArchive: return "photo.on.rectangle.angled"
-    case .destinations: return "externaldrive.connected.to.line.below"
-    case .additionalSources: return "tray.full"
-    case .localMCP: return "server.rack"
-    case .cloudBridge: return "lock.icloud"
-    case .activityReports: return "doc.text.magnifyingglass"
-    case .readme: return "book.pages"
+    case .overview: "gauge.with.dots.needle.33percent"
+    case .connections: "point.3.connected.trianglepath.dotted"
+    case .flows: "arrow.triangle.branch"
+    case .activityReports: "doc.text.magnifyingglass"
+    case .readme: "book.pages"
     }
   }
 }
@@ -38,11 +50,57 @@ struct SettingsView: View {
   @ObservedObject var mcpVM: RelayMCPViewModel
   @ObservedObject var updater: AppUpdaterModel
   @State private var selection: SidebarSection? = .overview
+  @State private var path: [EditorTarget] = []
+  @State private var connectionSearch = ""
+  @State private var flowSearch = ""
+  @State private var connectionScope = HubScope.all
+  @State private var flowScope = HubScope.all
+
+  @ViewBuilder
+  private func editor(_ target: EditorTarget) -> some View {
+    switch target.section {
+    case .source:
+      if let id = target.id, let source = MCPSource(rawValue: id) {
+        SourceSettings(source: source, vm: vm, mcpVM: mcpVM)
+      }
+    case .messagesGmail:
+      if let id = target.id, id != "primary" {
+        GoogleAccountsView(vm: vm, focusedID: id)
+      } else {
+        MessagesRelaySectionView(primary: target.id == "primary", vm: vm)
+      }
+    case .photosArchive:
+      PhotosArchiveView(vm: vm)
+    case .destinations:
+      DestinationsManagerView(vm: vm, focusedID: target.id)
+    case .additionalSources:
+      AdditionalSourcesView(vm: vm)
+    case .localMCP:
+      LocalMCPView(vm: vm, mcpVM: mcpVM, focusedID: target.id)
+    case .cloudBridge:
+      if let id = target.id {
+        GrantDetail(mcpVM: mcpVM, id: id) { path.append(EditorTarget(.cloudBridge)) }
+      } else {
+        CloudBridgeView(vm: vm, mcpVM: mcpVM)
+      }
+    case .archiveFlows:
+      ArchiveFlowEditor(vm: vm)
+    }
+  }
 
   var body: some View {
     NavigationSplitView {
       VStack(spacing: 0) {
-        List(SidebarSection.allCases, selection: $selection) { section in
+        List(
+          SidebarSection.allCases,
+          selection: Binding(
+            get: { selection },
+            set: {
+              selection = $0
+              path.removeAll()
+            }
+          )
+        ) { section in
           Label(section.rawValue, systemImage: section.icon)
             .tag(section)
         }
@@ -82,29 +140,35 @@ struct SettingsView: View {
       }
       .navigationSplitViewColumnWidth(min: 190, ideal: 215, max: 250)
     } detail: {
-      Group {
-        switch selection ?? .overview {
-        case .overview:
-          OverviewDashboardView(vm: vm, selection: $selection)
-        case .messagesGmail:
-          MessagesRelaySectionView(vm: vm)
-        case .photosArchive:
-          PhotosArchiveView(vm: vm)
-        case .destinations:
-          DestinationsManagerView(vm: vm)
-        case .additionalSources:
-          AdditionalSourcesView(vm: vm)
-        case .localMCP:
-          LocalMCPView(vm: vm, mcpVM: mcpVM)
-        case .cloudBridge:
-          CloudBridgeView(vm: vm, mcpVM: mcpVM)
-        case .activityReports:
-          ActivityAndReportsView(vm: vm)
-        case .readme:
-          ReadmeGuideView(vm: vm)
+      NavigationStack(path: $path) {
+        Group {
+          switch selection ?? .overview {
+          case .overview:
+            OverviewDashboardView(vm: vm) { editor in
+              selection = .connections
+              path = [EditorTarget(editor)]
+            }
+          case .connections, .flows:
+            let flows = selection == .flows
+            ConnectionHub(
+              vm: vm, mcpVM: mcpVM, flows: flows,
+              query: flows ? $flowSearch : $connectionSearch,
+              scope: flows ? $flowScope : $connectionScope,
+              open: { path.append($0) }
+            )
+            .id(selection)
+          case .activityReports:
+            ActivityAndReportsView(vm: vm)
+          case .readme:
+            ReadmeGuideView(vm: vm)
+          }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .navigationTitle((selection ?? .overview).rawValue)
+        .navigationDestination(for: EditorTarget.self) { target in
+          editor(target).navigationTitle(target.section.rawValue)
         }
       }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
     .frame(minWidth: 920, minHeight: 640)
     .sheet(isPresented: $mcpVM.shouldShowOnboarding) {
@@ -191,7 +255,7 @@ struct SettingsView: View {
 
 private struct OverviewDashboardView: View {
   @ObservedObject var vm: RelayViewModel
-  @Binding var selection: SidebarSection?
+  let edit: (RelayEditor) -> Void
   @State private var showThrottleSheet = false
 
   var body: some View {
@@ -199,7 +263,7 @@ private struct OverviewDashboardView: View {
       RelayPageHeader(
         title: "Overview",
         subtitle:
-          "Fault-isolated local hub for Messages -> Gmail, Apple Photos -> Immich/NAS, and personal backups."
+          "Manage accounts in Connections. Open Flows to see who can read your data and where copies go."
       ) {
         if let last = vm.lastHealthCheckAt {
           RelayPill(
@@ -354,7 +418,7 @@ private struct OverviewDashboardView: View {
         tint: .teal
       ) {
         if vm.relayProgressCards.isEmpty {
-          Text("No relays enabled yet. Enable Messages -> Gmail or configure a Photos destination.")
+          Text("No relays enabled yet. Open Connections to add an account or storage.")
             .font(.callout)
             .foregroundStyle(.secondary)
         } else {
@@ -364,7 +428,7 @@ private struct OverviewDashboardView: View {
                 card: card,
                 onTogglePause: { vm.toggleRelayCardPause(id: card.id) },
                 onRunOrStop: { vm.runRelayCardAction(id: card.id) },
-                onEdit: { selection = card.editSection }
+                onEdit: { edit(card.editSection) }
               )
             }
           }
@@ -542,12 +606,15 @@ private struct PermissionRow: View {
 // MARK: - Messages -> Gmail Section (All Original Controls Preserved)
 
 private struct MessagesRelaySectionView: View {
+  let primary: Bool
   @ObservedObject var vm: RelayViewModel
 
   var body: some View {
     TabView {
-      GoogleAccountsView(vm: vm)
-        .tabItem { Label("Accounts", systemImage: "person.2") }
+      if !primary {
+        GoogleAccountsView(vm: vm)
+          .tabItem { Label("Accounts", systemImage: "person.2") }
+      }
       AccountTabView(vm: vm)
         .tabItem { Label("Primary", systemImage: "person.crop.circle.badge.checkmark") }
       GmailThreadingTabView(vm: vm)
@@ -581,7 +648,7 @@ private struct PhotosArchiveView: View {
   var body: some View {
     RelayPageContainer {
       RelayPageHeader(
-        title: "Photos -> Archive",
+        title: "Apple Photos",
         subtitle:
           "Sync Apple Photos to Immich Direct API or immutable NAS archives with Live Photos, RAW+JPEG, captions, and faces."
       ) {
@@ -595,7 +662,8 @@ private struct PhotosArchiveView: View {
             showThrottleSheet = true
           }
           .controlSize(.small)
-          Toggle("Pipeline Active", isOn: $vm.multiConfig.photos.enabled)
+          Toggle("Archive photos", isOn: $vm.multiConfig.photos.enabled)
+            .disabled(!vm.multiConfig.photos.enabled && primaryDestination == nil)
             .toggleStyle(.switch)
             .onChange(of: vm.multiConfig.photos.enabled) { _, _ in vm.saveMultiConfig() }
         }
@@ -634,7 +702,7 @@ private struct PhotosArchiveView: View {
               selection: Binding(
                 get: { vm.multiConfig.photos.primaryDestinationID ?? "" },
                 set: { newVal in
-                  vm.multiConfig.photos.primaryDestinationID = newVal.isEmpty ? nil : newVal
+                  vm.multiConfig.selectPrimary(newVal.isEmpty ? nil : newVal, for: .photos)
                   vm.saveMultiConfig()
                 }
               )
@@ -645,6 +713,7 @@ private struct PhotosArchiveView: View {
               }
             }
             .labelsHidden()
+            .disabled(vm.isRunningPhotosTask)
           }
 
           if let primary = primaryDestination {
@@ -951,8 +1020,10 @@ private enum DestinationEditorMode: Identifiable {
 
 private struct DestinationsManagerView: View {
   @ObservedObject var vm: RelayViewModel
+  var focusedID: String? = nil
   @State private var editorMode: DestinationEditorMode? = nil
   @State private var pendingDelete: DestinationConfig? = nil
+  @State private var pendingLibrary: DestinationConfig?
   @State private var isScanningAllServices = false
   @State private var globalScanResult: DiscoveryScanResult? = nil
 
@@ -991,7 +1062,9 @@ private struct DestinationsManagerView: View {
         discoveredServicesCard(scan)
       }
 
-      if vm.multiConfig.destinations.isEmpty {
+      if let focusedID, !vm.multiConfig.destinations.contains(where: { $0.id == focusedID }) {
+        Text("This connection was removed.")
+      } else if vm.multiConfig.destinations.isEmpty {
         RelayCard(
           title: "No Destinations Configured",
           subtitle:
@@ -1005,8 +1078,22 @@ private struct DestinationsManagerView: View {
           .buttonStyle(.borderedProminent)
         }
       } else {
-        ForEach(vm.multiConfig.destinations) { dest in
+        ForEach(vm.multiConfig.destinations.filter { focusedID == nil || $0.id == focusedID }) {
+          dest in
           destinationCard(dest)
+          if dest.kind == .immich {
+            HStack {
+              if vm.multiConfig.assistantLibrary == .immich(dest.id) {
+                NavigationLink(
+                  "Assistant permissions", value: EditorTarget(.source, MCPSource.immich.rawValue))
+                Spacer()
+                Button("Stop sharing this library") { vm.setAssistantLibrary(.disabled) }
+              } else {
+                Button("Use as assistant library…") { pendingLibrary = dest }
+                  .disabled(!dest.enabled || dest.immichEndpoints.isEmpty)
+              }
+            }
+          }
         }
       }
     }
@@ -1019,6 +1106,19 @@ private struct DestinationsManagerView: View {
       case .edit(let cfg):
         DestinationEditorSheet(vm: vm, existing: cfg)
       }
+    }
+    .alert(
+      "Change the library assistants can read?",
+      isPresented: Binding(
+        get: { pendingLibrary != nil }, set: { if !$0 { pendingLibrary = nil } }),
+      presenting: pendingLibrary
+    ) { dest in
+      Button("Use this library") { vm.setAssistantLibrary(.immich(dest.id)) }
+      Button("Cancel", role: .cancel) {}
+    } message: { dest in
+      Text(
+        "All assistants with Immich permission will be able to read “" + dest.name
+          + "” in place of the previous library. Photo backups stay the same.")
     }
     .alert(
       "Remove Destination?",
@@ -1169,6 +1269,7 @@ private struct DestinationsManagerView: View {
           .buttonStyle(.borderless)
           .help("Remove destination")
         }
+        .disabled(vm.isRunningPhotosTask || vm.isRunningAdditionalSources)
       }
 
       if let status = vm.destinationHealthResults[dest.id] {
@@ -1352,7 +1453,7 @@ private struct AdditionalSourcesView: View {
           selection: Binding(
             get: { vm.multiConfig.additionalSources.voiceMemosDestinationID ?? "" },
             set: {
-              vm.multiConfig.additionalSources.voiceMemosDestinationID = $0.isEmpty ? nil : $0
+              vm.multiConfig.selectPrimary($0.isEmpty ? nil : $0, for: .voiceMemos)
               vm.saveMultiConfig()
             }
           )
@@ -1376,7 +1477,7 @@ private struct AdditionalSourcesView: View {
           selection: Binding(
             get: { vm.multiConfig.additionalSources.notesDestinationID ?? "" },
             set: {
-              vm.multiConfig.additionalSources.notesDestinationID = $0.isEmpty ? nil : $0
+              vm.multiConfig.selectPrimary($0.isEmpty ? nil : $0, for: .notes)
               vm.saveMultiConfig()
             }
           )
@@ -1400,7 +1501,7 @@ private struct AdditionalSourcesView: View {
           selection: Binding(
             get: { vm.multiConfig.additionalSources.contactsSnapshotDestinationID ?? "" },
             set: {
-              vm.multiConfig.additionalSources.contactsSnapshotDestinationID = $0.isEmpty ? nil : $0
+              vm.multiConfig.selectPrimary($0.isEmpty ? nil : $0, for: .contacts)
               vm.saveMultiConfig()
             }
           )
@@ -1416,7 +1517,7 @@ private struct AdditionalSourcesView: View {
         .foregroundStyle(.secondary)
       Picker("", selection: selection) {
         Text("(None)").tag("")
-        ForEach(vm.multiConfig.destinations) { d in
+        ForEach(vm.multiConfig.destinations.filter { ArchiveSource.notes.accepts($0.kind) }) { d in
           Text("\(d.name) [\(d.kind.displayName)]").tag(d.id)
         }
       }
@@ -1491,16 +1592,10 @@ private struct AccountTabView: View {
   var body: some View {
     Form {
       Section("Primary account sources") {
-        Toggle("iMessage → Gmail", isOn: $vm.config.relayIMessages)
-          .onChange(of: vm.config.relayIMessages) { _, _ in vm.saveConfig() }
-        Toggle("SMS → Gmail", isOn: $vm.config.relaySMS)
-          .onChange(of: vm.config.relaySMS) { _, _ in vm.saveConfig() }
+        MessagesSourceControl(config: $vm.config, save: vm.saveConfig)
         Toggle("Apple Contacts → Google Contacts", isOn: $vm.config.enableContactEnrichmentSync)
           .onChange(of: vm.config.enableContactEnrichmentSync) { _, _ in vm.saveConfig() }
-        Text(
-          "With both message types on, the primary account keeps all supported Messages services. Select one to limit delivery to that service. Manage other inboxes in Accounts."
-        )
-        .font(.callout).foregroundStyle(.secondary)
+
       }
 
       Section("Google OAuth Setup") {
@@ -1939,7 +2034,7 @@ private struct ContactsSyncTabView: View {
         .onChange(of: vm.config.contactSyncIntervalMinutes) { _, _ in vm.saveConfig() }
 
         Text(
-          "Only inspects handles seen in your iMessage chats. If a contact already exists in Google (matched by phone or email), it appends missing values without overwriting existing fields or creating duplicates."
+          "Only inspects handles seen in your Messages conversations. If a contact already exists in Google (matched by phone or email), it appends missing values without overwriting existing fields or creating duplicates."
         )
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -1983,7 +2078,7 @@ private struct ContactsSyncTabView: View {
               )
               .foregroundStyle(.orange)
             } else {
-              Text("All named iMessage contacts are already up to date in Google Contacts.")
+              Text("All named Messages contacts are already up to date in Google Contacts.")
                 .foregroundStyle(.secondary)
             }
           } else {

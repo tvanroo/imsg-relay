@@ -13,7 +13,9 @@ public struct DisabledImmichSourceAdapter: ImmichSourceReading {
   public init() {}
   public func isConfigured() async -> Bool { false }
   public func listImmich(limit: Int) async throws -> [NormalizedSourceRecord] { [] }
-  public func searchImmich(query: String, limit: Int) async throws -> [NormalizedSourceRecord] { [] }
+  public func searchImmich(query: String, limit: Int) async throws -> [NormalizedSourceRecord] {
+    []
+  }
   public func readImmich(matching keyMatch: MCPRecordKeyMatch) async throws
     -> NormalizedSourceRecord?
   {
@@ -224,15 +226,7 @@ public final class LiveImmichSourceAdapter: ImmichSourceReading, @unchecked Send
 
   private func resolvedDestination() -> DestinationConfig? {
     guard let cfg = try? configStore.load() else { return nil }
-    let immichDests = cfg.destinations.filter {
-      $0.kind == .immich && $0.enabled && !$0.immichEndpoints.isEmpty
-    }
-    if let primaryID = cfg.photos.primaryDestinationID,
-      let primary = immichDests.first(where: { $0.id == primaryID })
-    {
-      return primary
-    }
-    return immichDests.first
+    return cfg.assistantImmichDestination
   }
 
   private func resolveConnection() throws -> ImmichConnection {
@@ -389,8 +383,9 @@ public final class LiveImmichSourceAdapter: ImmichSourceReading, @unchecked Send
   private static func parseAssetDict(_ dict: [String: Any]) -> ImmichAsset? {
     guard let id = dict["id"] as? String, !id.isEmpty else { return nil }
     let type = (dict["type"] as? String ?? "IMAGE").uppercased()
-    let filename = (dict["originalFileName"] as? String)?.trimmingCharacters(
-      in: .whitespacesAndNewlines) ?? "Immich Asset"
+    let filename =
+      (dict["originalFileName"] as? String)?.trimmingCharacters(
+        in: .whitespacesAndNewlines) ?? "Immich Asset"
     let isFav = dict["isFavorite"] as? Bool ?? false
     let isLive = (dict["livePhotoVideoId"] as? String)?.isEmpty == false
 

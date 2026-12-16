@@ -13,9 +13,9 @@ struct ReadmeGuideView: View {
         guideSection(
           title: "Use a second Gmail inbox with your assistant",
           body: """
-            Open Messages → Gmail, choose Accounts and click Add account. Choose iMessage and select a chat to try. Leave Contacts and attachments off if you only need text.
+            In Connections, choose Add connection → Google account, then Add account. Leave Messages on and select a chat to try. Messages follows conversations across iMessage, SMS and RCS on this Mac. Leave Contacts and attachments off if you only need text.
 
-            Sign in to the matching Google account. Review the summary and choose Enable. Look for a new message in that inbox under the iMessage label, then connect that same inbox to your assistant. Calendar access is separate.
+            For a personal inbox, use an app password with IMAP or sign in with Google. Review the summary and choose Enable. Look for a new message in that inbox under the iMessage label, then connect that same inbox to your assistant. Calendar access is separate.
 
             Your primary inbox keeps its settings. Added inboxes start with new messages. When you turn a route back on it catches up under the current filters.
             """
@@ -28,7 +28,9 @@ struct ReadmeGuideView: View {
           body: """
             Mac Relay is a local-first Apple Silicon macOS hub that unlocks your Apple data across open destinations — without routing private messages, photos, or credentials through third-party cloud middlemen:
 
-            • Messages -> Gmail: Watches macOS Messages (~/Library/Messages/chat.db) read-only, resolves contacts, batches bursts, rolls over threads safely under Gmail's 100-message cap, filters 2FA/OTP noise, and inserts natural email threads so any AI agent with Gmail access searches emails and texts together.
+            Open Connections to manage sources, accounts, storage, local assistants and cloud authorizations. Open Flows to see what gets copied or read on demand. Close the window to keep Mac Relay running in the menu bar.
+
+            • Messages → Gmail reads macOS Messages (~/Library/Messages/chat.db) read-only, resolves contacts, batches bursts, rolls over threads safely under Gmail's 100-message cap, filters 2FA/OTP noise, and inserts natural email threads so any AI agent with Gmail access searches emails and texts together.
             • Apple Photos -> Immich (Direct API) or SMB/NFS & Backups: Connects directly to Immich over LAN/Tailscale HTTP(S) with smart custom-port probing and sticky failover (SHA-1 deduplication, Live Photos, Stacks, Albums, Tags, Apple Photos People/Faces IoU matching, and opt-in non-destructive 2-way sync), or archives bit-exact originals (HEIC, Video, Live Photo paired .mov, RAW+JPEG), rendered edits + .aae, captions/titles/keywords, GPS, and MWG-RS face regions into immutable YYYY/MM/YYYY-MM-DD_<id>/rev-NNNN_<hash>/ folders with .xmp sidecars and SHA-256 manifest.json.
             • Secondary Independent Destinations: Fan out to UUID-verified external APFS drives, S3 / Backblaze B2 / Cloudflare R2 / MinIO (AWS SigV4 + Keychain creds), or Restic repositories.
             • Additional Apple Sources: Read-only immutable archival for Voice Memos, Apple Notes (Markdown + metadata), and Apple Contacts snapshots (vCard + JSON).
