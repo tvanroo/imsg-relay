@@ -30,8 +30,14 @@ extension LiveReadModelService {
     )
 
     #if os(macOS)
+      let defaultPhotosDB =
+        FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Pictures/Photos Library.photoslibrary/database/Photos.sqlite")
+        .path
+      let resolvedPhotosEnricher: any PhotosMetadataProviding =
+        photosMetadataProvider ?? LivePhotosSQLiteEnricher(databasePath: defaultPhotosDB)
       let photosProvider: any PhotosLibraryProviding = LivePhotosLibraryProvider(
-        metadataEnricher: photosMetadataProvider ?? NullPhotosMetadataProvider()
+        metadataEnricher: resolvedPhotosEnricher
       )
       let contactsProvider: any ContactsSnapshotProviding = LiveAppleContactsSnapshotProvider(
         defaultRegion: config.defaultRegion

@@ -301,8 +301,15 @@ public protocol MessagesSourceReading: Sendable {
 
 public protocol PhotosSourceReading: Sendable {
   func listPhotos() async throws -> [NormalizedSourceRecord]
+  func searchPhotos(query: String) async throws -> [NormalizedSourceRecord]
   func readPhoto(matching keyMatch: MCPRecordKeyMatch) async throws -> NormalizedSourceRecord?
   func loadLocalStillImageData(matching keyMatch: MCPRecordKeyMatch) async throws -> Data
+}
+
+extension PhotosSourceReading {
+  public func searchPhotos(query: String) async throws -> [NormalizedSourceRecord] {
+    try await listPhotos()
+  }
 }
 
 public protocol NotesSourceReading: Sendable {

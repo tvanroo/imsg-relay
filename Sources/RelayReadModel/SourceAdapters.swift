@@ -380,6 +380,9 @@ public enum PhotosProjectionHelper {
     searchFields.append(contentsOf: asset.keywords)
     searchFields.append(contentsOf: peopleSummary)
     searchFields.append(contentsOf: asset.searchTokens)
+    if !asset.searchTokens.isEmpty {
+      searchFields.append(asset.searchTokens.joined(separator: " "))
+    }
 
     return NormalizedSourceRecord(
       source: .photos,
@@ -409,6 +412,24 @@ public final class PhotosSourceAdapter: PhotosSourceReading, @unchecked Sendable
   public func listPhotos() async throws -> [NormalizedSourceRecord] {
     let assets = try await fetchRecentAuthorizedAssets(limit: 250)
     return assets.compactMap(PhotosProjectionHelper.normalize(asset:))
+      .sorted(by: NormalizedSourceRecord.newestFirstOrder)
+  }
+
+  public func searchPhotos(query: String) async throws -> [NormalizedSourceRecord] {
+    let auth = await provider.authorizationStatus()
+    guard auth.canReadAssets else {
+      throw MCPErrorPayload.tccRequired()
+    }
+    var byID: [String: PhotosAssetDescriptor] = [:]
+    let matched = (try? await provider.searchAssets(query: query, limit: 100)) ?? []
+    for asset in matched {
+      byID[asset.localIdentifier] = asset
+    }
+    let recent = (try? await provider.fetchRecentAssets(limit: 250)) ?? []
+    for asset in recent where byID[asset.localIdentifier] == nil {
+      byID[asset.localIdentifier] = asset
+    }
+    return byID.values.compactMap(PhotosProjectionHelper.normalize(asset:))
       .sorted(by: NormalizedSourceRecord.newestFirstOrder)
   }
 

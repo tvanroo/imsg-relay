@@ -15,6 +15,7 @@ public protocol PhotosLibraryProviding: Sendable {
   func fetchAssets(albumName: String?) async throws -> [PhotosAssetDescriptor]
   func fetchRecentAssets(limit: Int) async throws -> [PhotosAssetDescriptor]
   func fetchAsset(localIdentifier: String) async throws -> PhotosAssetDescriptor?
+  func searchAssets(query: String, limit: Int) async throws -> [PhotosAssetDescriptor]
   func exportResource(
     _ resource: PhotosResourceDescriptor,
     forAssetID assetID: String,
@@ -36,6 +37,10 @@ extension PhotosLibraryProviding {
   public func fetchAsset(localIdentifier: String) async throws -> PhotosAssetDescriptor? {
     let all = try await fetchAssets(albumName: nil)
     return all.first(where: { $0.localIdentifier == localIdentifier })
+  }
+
+  public func searchAssets(query: String, limit: Int) async throws -> [PhotosAssetDescriptor] {
+    []
   }
 
   public func loadLocalCachedPreviewData(
@@ -203,6 +208,40 @@ extension PhotosLibraryProviding {
         extra: enrichment.records[uuidKey],
         overallStatus: enrichment.overallStatus
       )
+    }
+
+    public func searchAssets(query: String, limit: Int) async throws -> [PhotosAssetDescriptor] {
+      let auth = await authorizationStatus()
+      guard auth.canReadAssets else {
+        throw PhotosExtractionError.permissionDenied
+      }
+      let uuids = await metadataEnricher.searchMatchingUUIDs(query: query, limit: limit)
+      guard !uuids.isEmpty else { return [] }
+      let localIDs = uuids.map { "\($0)/L0/001" }
+      let result = PHAsset.fetchAssets(withLocalIdentifiers: localIDs, options: nil)
+      var phAssets: [PHAsset] = []
+      phAssets.reserveCapacity(result.count)
+      result.enumerateObjects { phAsset, _, _ in
+        if !phAsset.isHidden {
+          phAssets.append(phAsset)
+        }
+      }
+      guard !phAssets.isEmpty else { return [] }
+      let foundUUIDs = phAssets.map {
+        ($0.localIdentifier.split(separator: "/").first.map(String.init) ?? $0.localIdentifier)
+          .uppercased()
+      }
+      let enrichment = await metadataEnricher.metadataByUUID(for: foundUUIDs)
+      return phAssets.map { phAsset in
+        let uuidKey =
+          (phAsset.localIdentifier.split(separator: "/").first.map(String.init)
+          ?? phAsset.localIdentifier).uppercased()
+        return Self.buildFastDescriptor(
+          for: phAsset,
+          extra: enrichment.records[uuidKey],
+          overallStatus: enrichment.overallStatus
+        )
+      }
     }
 
     private static func buildFastDescriptor(

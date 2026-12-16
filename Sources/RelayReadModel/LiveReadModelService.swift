@@ -186,7 +186,20 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
 
     let records = try await fetchRecords(source: source, query: query, limitHint: limitHint)
     let normalizedQuery = query.precomposedStringWithCanonicalMapping
-    let matched = records.filter { $0.matchesLiteralQuery(normalizedQuery) }
+    var matched = records.filter { $0.matchesLiteralQuery(normalizedQuery) }
+    if source == .photos, matched.isEmpty {
+      let words = normalizedQuery
+        .lowercased()
+        .split(whereSeparator: { $0.isWhitespace })
+        .map(String.init)
+        .filter { $0.count >= 2 }
+      if words.count > 1 {
+        matched = records.filter { record in
+          let haystack = record.searchableFields.joined(separator: " ").lowercased()
+          return words.allSatisfy { haystack.contains($0) }
+        }
+      }
+    }
 
     let page = try buildPage(
       from: matched,
@@ -457,6 +470,9 @@ extension LiveReadModelService {
       }
       return try await messages.listEligibleMessages(limitHint: limitHint)
     case .photos:
+      if let query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        return try await photos.searchPhotos(query: query)
+      }
       return try await photos.listPhotos()
     case .notes:
       return try await notes.listNotes()
