@@ -258,13 +258,18 @@ verify_contained_app() {
   mount_dir="$(mktemp -d)"
 
   cleanup_mount() {
-    if mount | grep -Fq " on ${mount_dir} "; then
-      hdiutil detach "$mount_dir" -quiet || hdiutil detach "$mount_dir" -force -quiet || true
+    # macOS reports /var as /private/var. Detach the mount we attached
+    # directly, and only remove an empty directory after it is unmounted.
+    hdiutil detach "$mount_dir" -quiet || die "could not detach verification disk"
+    if [[ -d "$mount_dir" ]]; then
+      rmdir "$mount_dir" || die "verification mount directory is not empty"
     fi
-    rm -rf "$mount_dir"
   }
 
-  hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$dmg"
+  if ! hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$dmg"; then
+    rmdir "$mount_dir" 2>/dev/null || true
+    die "could not attach verification disk"
+  fi
   if ! codesign --verify --deep --strict --verbose=2 "$mount_dir/${APP_NAME}.app"; then
     cleanup_mount
     die "contained app signature verification failed"
@@ -356,8 +361,11 @@ case "$MODE" in
     fi
 
     # Verify remote tag points to expected commit SHA
-    REMOTE_TAG_SHA="$(gh api "repos/${REPO}/commits/${TAG}" --jq '.sha' 2>/dev/null || true)"
-    if [[ -n "$REMOTE_TAG_SHA" ]]; then
+    TAG_REFS="$(gh api "repos/${REPO}/git/matching-refs/tags/${TAG}" --jq '.[].ref')" \
+      || die "could not check remote tags on '$REPO'"
+    if grep -Fxq "refs/tags/${TAG}" <<< "$TAG_REFS"; then
+      REMOTE_TAG_SHA="$(gh api "repos/${REPO}/commits/refs/tags/${TAG}" --jq '.sha')" \
+        || die "could not resolve remote tag '$TAG' on '$REPO'"
       REMOTE_TAG_SHA_LOWER="$(lowercase "$REMOTE_TAG_SHA")"
       if [[ "$REMOTE_TAG_SHA_LOWER" != "$RESOLVED_TARGET_SHA" ]]; then
         die "remote tag '$TAG' on '$REPO' points to '$REMOTE_TAG_SHA', expected '$RESOLVED_TARGET_SHA'"
@@ -365,8 +373,10 @@ case "$MODE" in
       echo "==> Verified remote tag '$TAG' points to $REMOTE_TAG_SHA"
     else
       if [[ "$ALLOW_CREATE_TAG" == "1" ]]; then
-        REMOTE_COMMIT_SHA="$(gh api "repos/${REPO}/commits/${RESOLVED_TARGET_SHA}" --jq '.sha' 2>/dev/null || true)"
-        [[ -n "$REMOTE_COMMIT_SHA" ]] || die "commit '$RESOLVED_TARGET_SHA' was not found on remote '$REPO'"
+        REMOTE_COMMIT_SHA="$(gh api "repos/${REPO}/commits/${RESOLVED_TARGET_SHA}" --jq '.sha')" \
+          || die "could not look up commit '$RESOLVED_TARGET_SHA' on '$REPO'"
+        [[ "$(lowercase "$REMOTE_COMMIT_SHA")" == "$RESOLVED_TARGET_SHA" ]] \
+          || die "commit '$RESOLVED_TARGET_SHA' was not found on remote '$REPO'"
         echo "==> Creating remote tag '$TAG' at verified commit $RESOLVED_TARGET_SHA..."
         gh api -X POST "repos/${REPO}/git/refs" \
           -f "ref=refs/tags/${TAG}" \

@@ -138,10 +138,14 @@ if [[ "$cmd" == "attach" ]]; then
   if [[ -n "$mount_point" ]]; then
     mkdir -p "$mount_point/Mac Relay.app"
   fi
+elif [[ "$cmd" == "detach" ]]; then
+  rmdir "$1/Mac Relay.app"
+  printf '%s\n' "$1" >> "$MOUNT_LOG"
 fi
 exit 0
 EOF
 
+export MOUNT_LOG="$TMP_DIR/detached.log"
 GH_LOG="$TMP_DIR/gh-calls.log"
 cat > "$STUB_BIN/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -160,7 +164,22 @@ fi
 
 if [[ "${1:-}" == "api" ]]; then
   endpoint="${2:-}"
+  if [[ "$endpoint" == *"/git/matching-refs/tags/"* ]]; then
+    if [[ "${STUB_GH_ERROR:-0}" == 1 ]]; then
+      echo '{"message":"API unavailable"}'
+      exit 1
+    fi
+    echo "refs/tags/${endpoint##*/}-preview"
+    if [[ -n "${STUB_GH_TAG_SHA:-}" ]]; then
+      echo "refs/tags/${endpoint##*/}"
+    fi
+    exit 0
+  fi
   if [[ "$endpoint" == *"/commits/"* ]]; then
+    if [[ "${endpoint##*/}" == "${STUB_GH_COMMIT_SHA:-}" ]]; then
+      echo "$STUB_GH_COMMIT_SHA"
+      exit 0
+    fi
     if [[ -n "${STUB_GH_TAG_SHA:-}" ]]; then
       echo "$STUB_GH_TAG_SHA"
       exit 0
@@ -315,6 +334,20 @@ expect_fail "blocks publish-existing when remote tag points to wrong SHA" "point
   STUB_GH_RELEASE_EXISTS=0 STUB_GH_TAG_SHA="1111111111111111111111111111111111111111" \
   "$PUBLISH_SCRIPT" --mode publish-existing --sha "$HEAD_SHA" --dmg "$VALID_DMG"
 
+expect_fail "blocks tag creation on failed refs lookup" "could not check remote tags" \
+  env PATH="$TEST_PATH" NOTARY_PROFILE="imsg-notary" STUB_GH_ERROR=1 \
+  "$PUBLISH_SCRIPT" --mode publish-existing --create-tag --sha "$HEAD_SHA" --dmg "$VALID_DMG"
+
+: > "$GH_LOG"
+expect_pass "allows a new verified tag when only a longer prefix match exists" \
+  env PATH="$TEST_PATH" NOTARY_PROFILE="imsg-notary" GH_LOG="$GH_LOG" STUB_GH_COMMIT_SHA="$HEAD_SHA" \
+  "$PUBLISH_SCRIPT" --mode publish-existing --create-tag --sha "$HEAD_SHA" --dmg "$VALID_DMG"
+if grep -Fq "ref=refs/tags/mac-relay-v1.0.0 -f sha=$HEAD_SHA" "$GH_LOG"; then
+  pass "creates only the new tag at the verified SHA"
+else
+  fail "expected exact tag creation"
+fi
+
 # 7. Blocks duplicate asset / existing release without --clobber
 : > "$GH_LOG"
 expect_fail "blocks existing release / duplicate asset without --clobber" "already exists" \
@@ -405,6 +438,11 @@ else
 fi
 
 echo ""
+if [[ -s "$MOUNT_LOG" ]] && ! grep -Fq 'rm -rf "$mount_dir"' "$PUBLISH_SCRIPT"; then
+  pass "detaches verification mount without relying on mount path text or recursive deletion"
+else
+  fail "verification mount cleanup"
+fi
 echo "Summary: ${PASS_COUNT} passed, ${FAIL_COUNT} failed."
 if (( FAIL_COUNT > 0 )); then
   exit 1
