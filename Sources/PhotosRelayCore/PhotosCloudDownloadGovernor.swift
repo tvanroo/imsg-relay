@@ -203,7 +203,8 @@ public actor PhotosCloudDownloadGovernor {
     let rawBytes = snapshot.rawAvailableBytes
 
     let belowFloor = freeBytes < floor || rawBytes < rawFloor
-    let recovered = freeBytes >= (floor + recoveryMargin) && rawBytes >= (rawFloor + rawRecoveryMargin)
+    let recovered =
+      freeBytes >= (floor + recoveryMargin) && rawBytes >= (rawFloor + rawRecoveryMargin)
 
     if isThrottledToLocalOnly {
       if recovered {

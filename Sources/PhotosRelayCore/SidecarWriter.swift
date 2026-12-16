@@ -191,7 +191,10 @@ public enum SidecarWriter {
         lines.append(#"              <mwg-rs:Name>\#(xmlEscape(face.personName))</mwg-rs:Name>"#)
         lines.append(#"              <mwg-rs:Type>Face</mwg-rs:Type>"#)
         lines.append(
-          #"              <mwg-rs:Area stArea:x="\#(String(format: "%.5f", face.centerX))" stArea:y="\#(String(format: "%.5f", face.centerY))" stArea:w="\#(String(format: "%.5f", face.width))" stArea:h="\#(String(format: "%.5f", face.height))" stArea:unit="normalized"/>"#
+          #"              <mwg-rs:Area stArea:x="\#(String(format: "%.5f", face.centerX))""#
+            + #" stArea:y="\#(String(format: "%.5f", face.centerY))""#
+            + #" stArea:w="\#(String(format: "%.5f", face.width))""#
+            + #" stArea:h="\#(String(format: "%.5f", face.height))" stArea:unit="normalized"/>"#
         )
         lines.append(#"            </rdf:li>"#)
       }

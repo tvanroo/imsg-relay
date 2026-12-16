@@ -208,7 +208,11 @@ struct Pass3BackfillAndRestoreTests {
     #expect(corruptedRestore.allPassed == false)
     #expect(corruptedRestore.failedCount >= 1)
   }
+}
 
+// MARK: - Backfill recovery and progress
+
+extension Pass3BackfillAndRestoreTests {
   @Test("Backfill checkpoint auto-resumes clean interruption and halts after repeated crashes")
   func backfillCrashLoopProtection() throws {
     let store = try PhotosInventoryStore(path: ":memory:")

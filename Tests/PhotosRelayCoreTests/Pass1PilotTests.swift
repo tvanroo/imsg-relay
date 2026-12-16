@@ -319,7 +319,11 @@ struct Pass1PilotTests {
     #expect(geoXMP2.gpsLatitude == 45.5152)
     #expect(geoXMP2.keywords.contains("edited"))
   }
+}
 
+// MARK: - Read-only Photos metadata enrichment
+
+extension Pass1PilotTests {
   @Test(
     "LivePhotosSQLiteEnricher extracts captions, titles, and keywords read-only from Photos.sqlite schema"
   )
