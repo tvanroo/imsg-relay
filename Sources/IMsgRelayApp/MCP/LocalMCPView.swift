@@ -121,11 +121,17 @@ struct LocalMCPSourcesCard: View {
     RelayCard(
       title: "Access on this Mac",
       subtitle:
-        "Messages, Photos, Notes, Voice Memos, Contacts and Immich are shared with all local clients when enabled. Other sources need a separate selection for each assistant.",
+        """
+        Messages, Photos, Notes, Voice Memos, Contacts and Immich are shared with all local clients when \
+        enabled. Other sources need a separate selection for each assistant.
+        """,
       systemImage: "checklist", tint: .blue
     ) {
       Text(
-        "Search only lets an assistant find items by their visible details. Full content also lets it read eligible text. Turning a source off here disables cloud access too."
+        """
+        Search only lets an assistant find items by their visible details. Full content also lets it read \
+        eligible text. Turning a source off here disables cloud access too.
+        """
       )
       .font(.callout).foregroundStyle(.secondary)
       SourceAccessGroups(vm: vm, mcpVM: mcpVM)
@@ -356,7 +362,11 @@ private struct HarnessDiffPreviewSheet: View {
 
       if mcpVM.previewAssistantToken != nil {
         Text(
-          "Adds a private launcher credential to this client’s configuration and restricts the file to your Mac user. After installation, review access before sharing additional sources. Your assistant can retain approved results."
+          """
+          Adds a private launcher credential to this client’s configuration and restricts the file to your Mac \
+          user. After installation, review access before sharing additional sources. Your assistant can retain \
+          approved results.
+          """
         )
       } else if mcpVM.policy.localAssistants[plan.harness.rawValue] != nil {
         Text(

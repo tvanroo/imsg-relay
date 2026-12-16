@@ -44,7 +44,10 @@ struct FolderAccessView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       Text(
-        "Choose read-only folders, then select them for each assistant. New eligible files in an approved folder are included. Cloud-only files are skipped."
+        """
+        Choose read-only folders, then select them for each assistant. New eligible files in an approved folder \
+        are included. Cloud-only files are skipped.
+        """
       )
       .font(.callout)
       ForEach(choices) { folder in

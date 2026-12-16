@@ -174,7 +174,9 @@ struct CopyRouteEditor: View {
           }
         }))
   }
+}
 
+extension CopyRouteEditor {
   private func name(_ item: CopyEndpoint) -> String {
     switch item {
     case .google(let id):
@@ -317,7 +319,9 @@ struct CopyRouteEditor: View {
     }
     return rows
   }
+}
 
+extension CopyRouteEditor {
   private func routeRow(_ choice: RouteChoice) -> some View {
     let route = choice.id
     return VStack(alignment: .leading, spacing: 8) {
@@ -424,7 +428,10 @@ struct CopyRouteEditor: View {
     return ScrollView {
       LazyVStack(alignment: .leading, spacing: 12) {
         Text(
-          "When the last block clears, enabled automatic routes catch up using the current filters. Manual imports wait for you. Removing a route keeps existing copies and restrictions."
+          """
+          When the last block clears, enabled automatic routes catch up using the current filters. \
+          Manual imports wait for you. Removing a route keeps existing copies and restrictions.
+          """
         )
         ForEach(rows) { row in
           let old = previous[row.id]

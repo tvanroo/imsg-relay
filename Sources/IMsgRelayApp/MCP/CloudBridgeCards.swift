@@ -178,7 +178,10 @@ struct CloudIncomingPairRequestCard: View {
       }
 
       Text(
-        "Approve only a client you recognize. Approved results reach the assistant. Review expanded sources separately in Connected assistants after pairing."
+        """
+        Approve only a client you recognize. Approved results reach the assistant. Review expanded sources \
+        separately in Connected assistants after pairing.
+        """
       )
       .font(.callout)
       if request.requestsPhotoPreview {

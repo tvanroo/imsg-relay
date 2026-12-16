@@ -161,7 +161,9 @@ struct ConnectionHub: View {
       if mcpVM.isCloudDeviceBound { await mcpVM.refreshCloudStatus() }
     }
   }
+}
 
+extension ConnectionHub {
   private func entries() -> [HubRow] {
     var rows: [HubRow] = []
     if !flows {

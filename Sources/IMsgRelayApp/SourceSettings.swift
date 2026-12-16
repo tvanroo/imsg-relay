@@ -30,7 +30,10 @@ struct SourceSettings: View {
           if source == .messages || source == .contacts {
             Text(
               source == .messages
-                ? "Each inbox has its own conversation and attachment settings. All texts in a chosen conversation are eligible, including RCS."
+                ? """
+                Each inbox has its own conversation and attachment settings. \
+                All texts in a chosen conversation are eligible, including RCS.
+                """
                 : "Google Contacts sync is separate from chat selection and local backups.")
             NavigationLink("Google accounts", value: EditorTarget(.messagesGmail))
           }
@@ -60,8 +63,14 @@ struct SourceSettings: View {
         }
         Text(
           source.isExpanded
-            ? "These limits apply before an assistant’s own selections. Lowering a limit can remove access. Raising it requires a fresh selection."
-            : "All local clients share this permission. Cloud assistants also need your approval. Turning off local access disables cloud access."
+            ? """
+            These limits apply before an assistant’s own selections. \
+            Lowering a limit can remove access. Raising it requires a fresh selection.
+            """
+            : """
+            All local clients share this permission. \
+            Cloud assistants also need your approval. Turning off local access disables cloud access.
+            """
         )
         .foregroundStyle(.secondary)
         ForEach(mcpVM.harnessDetections.filter { $0.status == .configured }, id: \.harness) {

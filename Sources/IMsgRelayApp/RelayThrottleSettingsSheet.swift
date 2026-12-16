@@ -27,7 +27,8 @@ struct RelayThrottleSettingsSheet: View {
         RelayPill(
           text: SystemPowerMonitor.isOnBatteryPower() ? "On Battery" : "AC Power",
           tint: SystemPowerMonitor.isOnBatteryPower() ? .orange : .green,
-          systemImage: SystemPowerMonitor.isOnBatteryPower() ? "battery.50percent" : "powerplug.fill"
+          systemImage: SystemPowerMonitor.isOnBatteryPower()
+            ? "battery.50percent" : "powerplug.fill"
         )
       }
       .padding(.horizontal, 20)
@@ -39,7 +40,8 @@ struct RelayThrottleSettingsSheet: View {
         VStack(alignment: .leading, spacing: 16) {
           RelayCard(
             title: "Throughput & Bandwidth Throttling",
-            subtitle: "Applies to Photos & archival batch transfers (live priority stays responsive).",
+            subtitle:
+              "Applies to Photos & archival batch transfers (live priority stays responsive).",
             systemImage: "gauge.with.dots.needle.67percent",
             tint: .blue
           ) {
@@ -99,7 +101,8 @@ struct RelayThrottleSettingsSheet: View {
 
           RelayCard(
             title: "Power & Battery Guardrails",
-            subtitle: "Checkpoints are marked cleanly interrupted so jobs resume without trip-wire lockouts.",
+            subtitle:
+              "Checkpoints are marked cleanly interrupted so jobs resume without trip-wire lockouts.",
             systemImage: "battery.100percent.bolt",
             tint: .green
           ) {
