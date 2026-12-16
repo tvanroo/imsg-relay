@@ -349,7 +349,8 @@ public enum PhotosProjectionHelper {
         ? "\(mediaType.rawValue) (\(width)x\(height))" : albumSummary.joined(separator: ", "))
 
     let stillResource = primaryStillResource(for: asset)
-    let previewable = (mediaType == .image) && (stillResource?.isLocallyAvailable ?? false)
+    let isPreviewableStill = (mediaType == .image || mediaType == .live)
+    let previewable = isPreviewableStill && (stillResource?.isLocallyAvailable ?? false)
 
     var searchFields = [cleanTitle, snippet]
     searchFields.append(contentsOf: albumSummary)
@@ -405,7 +406,7 @@ public final class PhotosSourceAdapter: PhotosSourceReading, @unchecked Sendable
     guard let mediaType = PhotosProjectionHelper.classifyMediaType(for: asset) else {
       throw MCPErrorPayload.previewBlocked()
     }
-    guard mediaType == .image else {
+    guard mediaType == .image || mediaType == .live else {
       throw MCPErrorPayload.previewBlocked()
     }
     guard let resource = PhotosProjectionHelper.primaryStillResource(for: asset) else {

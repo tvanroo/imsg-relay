@@ -342,7 +342,7 @@ public final class InMemoryFixtureReadBackend:
     }
     let desc = match.toDescriptor()
     guard let mediaType = PhotosProjectionHelper.classifyMediaType(for: desc),
-      mediaType == .image
+      mediaType == .image || mediaType == .live
     else {
       throw MCPErrorPayload.previewBlocked()
     }

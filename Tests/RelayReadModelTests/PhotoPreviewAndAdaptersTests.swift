@@ -222,10 +222,11 @@ struct PhotoPreviewAndAdaptersTests {
       grantID: "g-photo", approvedSources: [.photos], previewAllowed: true)
     let page = try await service.listItems(source: .photos, limit: 10, cursor: nil, caller: caller)
     #expect(page.items.count == 5)
-    // Only the local still image should advertise hasPreview == true.
+    // Local still image (0) and Live Photo still frame (2) advertise hasPreview == true;
+    // RAW (1), Video (3), and cloud-only (4) advertise hasPreview == false.
     #expect(page.items[0].hasPreview == true)
     #expect(page.items[1].hasPreview == false)
-    #expect(page.items[2].hasPreview == false)
+    #expect(page.items[2].hasPreview == true)
     #expect(page.items[3].hasPreview == false)
     #expect(page.items[4].hasPreview == false)
 
@@ -247,8 +248,13 @@ struct PhotoPreviewAndAdaptersTests {
     #expect(props[kCGImagePropertyPixelWidth] as? Int == preview.width)
     #expect(props[kCGImagePropertyPixelHeight] as? Int == preview.height)
 
-    // RAW, Live, and Video are rejected with PREVIEW_BLOCKED.
-    for blockedIdx in [1, 2, 3] {
+    // Live Photo still frame succeeds.
+    let livePreview = try await service.previewPhoto(id: page.items[2].id, caller: caller)
+    #expect(livePreview.mimeType == "image/jpeg")
+    #expect(livePreview.bytes >= 1 && livePreview.bytes <= 500_000)
+
+    // RAW and Video are rejected with PREVIEW_BLOCKED.
+    for blockedIdx in [1, 3] {
       do {
         _ = try await service.previewPhoto(id: page.items[blockedIdx].id, caller: caller)
         Issue.record("Expected PREVIEW_BLOCKED for index \(blockedIdx)")
