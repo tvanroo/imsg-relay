@@ -74,6 +74,7 @@ final class AppUpdaterModel: ObservableObject {
 
 @main
 struct IMsgRelayApp: App {
+  @NSApplicationDelegateAdaptor(WindowPresence.self) private var presence
   @StateObject private var vm = RelayViewModel()
   @StateObject private var mcpVM = RelayMCPViewModel()
   @StateObject private var updater = AppUpdaterModel()
@@ -168,17 +169,13 @@ struct IMsgRelayApp: App {
         Divider()
 
         Button("Open Mac Relay…") {
-          #if os(macOS)
-            NSApp.activate(ignoringOtherApps: true)
-          #endif
+          presence.prepareToOpen()
           openWindow(id: "settings")
         }
         .keyboardShortcut(",", modifiers: .command)
 
         Button("README & Guide…") {
-          #if os(macOS)
-            NSApp.activate(ignoringOtherApps: true)
-          #endif
+          presence.prepareToOpen()
           openWindow(id: "readme")
         }
 
@@ -207,15 +204,18 @@ struct IMsgRelayApp: App {
       .padding(4)
     } label: {
       Image(systemName: menuBarIcon)
+        .onAppear {
+          let open = openWindow
+          presence.reopen = { open(id: "settings") }
+        }
     }
 
     Window("Mac Relay", id: "settings") {
       SettingsView(vm: vm, mcpVM: mcpVM, updater: updater)
+        .background(ManagedRelayWindow(presence: presence))
         .onOpenURL { url in
           mcpVM.handleIncomingURL(url)
-          #if os(macOS)
-            NSApp.activate(ignoringOtherApps: true)
-          #endif
+          presence.prepareToOpen()
           openWindow(id: "settings")
         }
     }
@@ -223,6 +223,7 @@ struct IMsgRelayApp: App {
 
     Window("Mac Relay — README & Guide", id: "readme") {
       ReadmeGuideView(vm: vm)
+        .background(ManagedRelayWindow(presence: presence))
     }
     .defaultSize(width: 760, height: 640)
   }
