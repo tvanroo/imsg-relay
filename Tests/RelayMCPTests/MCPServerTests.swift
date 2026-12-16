@@ -159,7 +159,7 @@ struct MCPServerTests {
       request: ["jsonrpc": .string("2.0"), "id": .int(3), "method": .string("tools/list")]
     )
     #expect(listResp["result"]?["resultType"] == nil)
-    #expect(listResp["result"]?["tools"]?.arrayValue?.count == 5)
+    #expect(listResp["result"]?["tools"]?.arrayValue?.count == 6)
   }
 
   @Test(
@@ -174,7 +174,10 @@ struct MCPServerTests {
     )
     let toolNames = listResp["result"]?["tools"]?.arrayValue?.compactMap { $0["name"]?.stringValue }
     #expect(
-      toolNames == ["sources_list", "items_list", "items_search", "item_read", "photo_preview"])
+      toolNames == [
+        "sources_list", "items_list", "items_search", "item_read", "photo_preview",
+        "photos_contact_sheet",
+      ])
 
     let sourcesResp = try await MCPTestFixtures.callServer(
       env.server,

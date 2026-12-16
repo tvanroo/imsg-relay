@@ -29,6 +29,21 @@ public protocol ReadModelServiceProtocol: Sendable {
     id: String,
     caller: MCPCallerKind
   ) async throws -> MCPPhotoPreview
+  func contactSheetPhotos(
+    ids: [String]?,
+    limit: Int,
+    caller: MCPCallerKind
+  ) async throws -> MCPPhotoContactSheet
+}
+
+extension ReadModelServiceProtocol {
+  public func contactSheetPhotos(
+    ids: [String]?,
+    limit: Int,
+    caller: MCPCallerKind
+  ) async throws -> MCPPhotoContactSheet {
+    throw MCPErrorPayload.itemUnavailable()
+  }
 }
 
 public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Sendable {
@@ -260,6 +275,85 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
       height: sanitized.height,
       bytes: sanitized.data.count,
       base64Data: sanitized.data.base64EncodedString()
+    )
+  }
+
+  public func contactSheetPhotos(
+    ids: [String]?,
+    limit: Int,
+    caller: MCPCallerKind
+  ) async throws -> MCPPhotoContactSheet {
+    let policy = try await enforcePreviewAccess(caller: caller)
+    let clampedLimit = max(1, min(limit, 9))
+
+    var selected: [(id: String, keyMatch: MCPRecordKeyMatch, record: NormalizedSourceRecord)] = []
+    if let ids, !ids.isEmpty {
+      for rawID in ids.prefix(9) {
+        let decoded = try decodeItemID(
+          rawID,
+          expectedSource: .photos,
+          caller: caller,
+          policyVersion: policy.policyVersion
+        )
+        if let rec = try await photos.readPhoto(matching: decoded.keyMatch) {
+          selected.append((id: rawID, keyMatch: decoded.keyMatch, record: rec))
+        }
+      }
+    } else {
+      let recent = try await photos.listPhotos()
+      for rec in recent where selected.count < clampedLimit {
+        guard case .photo(let mediaType, _, _, _) = rec.payload,
+          mediaType == .image || mediaType == .live
+        else { continue }
+        let encodedID = try tokenCodec.encodeItemID(
+          source: .photos,
+          rawRecordKey: rec.rawRecordKey,
+          caller: caller,
+          policyVersion: policy.policyVersion
+        )
+        selected.append((id: encodedID, keyMatch: .exact(rec.rawRecordKey), record: rec))
+      }
+    }
+
+    guard !selected.isEmpty else {
+      throw MCPErrorPayload.itemUnavailable()
+    }
+
+    var tileImages: [(index: Int, data: Data)] = []
+    var tilesMeta: [MCPContactSheetTile] = []
+    for item in selected {
+      if let data = try? await photos.loadLocalStillImageData(matching: item.keyMatch),
+        !data.isEmpty
+      {
+        let idx = tileImages.count + 1
+        tileImages.append((index: idx, data: data))
+        tilesMeta.append(
+          MCPContactSheetTile(
+            index: idx,
+            id: item.id,
+            when: item.record.timestamp.map(MCPDateFormatting.iso8601UTC),
+            title: item.record.title,
+            snippet: item.record.snippet
+          )
+        )
+      }
+    }
+
+    guard !tileImages.isEmpty else {
+      throw MCPErrorPayload.itemUnavailable()
+    }
+
+    let composed = try PhotoPreviewSanitizer.composeContactSheet(tiles: tileImages)
+    try await reverifyAccess(
+      source: .photos, caller: caller, expectedVersion: policy.policyVersion, requirePreview: true)
+
+    return MCPPhotoContactSheet(
+      mimeType: "image/jpeg",
+      width: composed.width,
+      height: composed.height,
+      bytes: composed.data.count,
+      tiles: tilesMeta,
+      base64Data: composed.data.base64EncodedString()
     )
   }
 }

@@ -163,12 +163,26 @@ extension PhotosLibraryProviding {
       options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
       options.fetchLimit = max(1, min(limit, 1000))
       let result = PHAsset.fetchAssets(with: options)
-      var descriptors: [PhotosAssetDescriptor] = []
-      descriptors.reserveCapacity(result.count)
+      var phAssets: [PHAsset] = []
+      phAssets.reserveCapacity(result.count)
       result.enumerateObjects { phAsset, _, _ in
-        descriptors.append(Self.buildFastDescriptor(for: phAsset))
+        phAssets.append(phAsset)
       }
-      return descriptors
+      let uuids = phAssets.map {
+        ($0.localIdentifier.split(separator: "/").first.map(String.init) ?? $0.localIdentifier)
+          .uppercased()
+      }
+      let enrichment = await metadataEnricher.metadataByUUID(for: uuids)
+      return phAssets.map { phAsset in
+        let uuidKey =
+          (phAsset.localIdentifier.split(separator: "/").first.map(String.init)
+          ?? phAsset.localIdentifier).uppercased()
+        return Self.buildFastDescriptor(
+          for: phAsset,
+          extra: enrichment.records[uuidKey],
+          overallStatus: enrichment.overallStatus
+        )
+      }
     }
 
     public func fetchAsset(localIdentifier: String) async throws -> PhotosAssetDescriptor? {
@@ -180,10 +194,22 @@ extension PhotosLibraryProviding {
       guard let phAsset = result.firstObject else {
         return nil
       }
-      return Self.buildFastDescriptor(for: phAsset)
+      let uuidKey =
+        (phAsset.localIdentifier.split(separator: "/").first.map(String.init)
+        ?? phAsset.localIdentifier).uppercased()
+      let enrichment = await metadataEnricher.metadataByUUID(for: [uuidKey])
+      return Self.buildFastDescriptor(
+        for: phAsset,
+        extra: enrichment.records[uuidKey],
+        overallStatus: enrichment.overallStatus
+      )
     }
 
-    private static func buildFastDescriptor(for phAsset: PHAsset) -> PhotosAssetDescriptor {
+    private static func buildFastDescriptor(
+      for phAsset: PHAsset,
+      extra: PhotosMetadataRecord? = nil,
+      overallStatus: MetadataEnrichmentStatus = .notRequested
+    ) -> PhotosAssetDescriptor {
       let phResources = PHAssetResource.assetResources(for: phAsset)
       let resourceDescriptors = Self.mapResources(phResources)
       let loc = phAsset.location
@@ -203,11 +229,12 @@ extension PhotosLibraryProviding {
         pixelWidth: phAsset.pixelWidth > 0 ? phAsset.pixelWidth : nil,
         pixelHeight: phAsset.pixelHeight > 0 ? phAsset.pixelHeight : nil,
         albumNames: [],
-        caption: nil,
-        title: nil,
-        keywords: [],
-        faceRegions: [],
-        metadataEnrichmentStatus: .notRequested,
+        caption: extra?.caption,
+        title: extra?.title,
+        keywords: extra?.keywords ?? [],
+        faceRegions: extra?.faceRegions ?? [],
+        searchTokens: extra?.searchTokens ?? [],
+        metadataEnrichmentStatus: extra?.status ?? overallStatus,
         resources: resourceDescriptors
       )
     }

@@ -56,6 +56,36 @@ enum MCPToolValidator {
       }
       let id = try requireID(in: dict)
       return .photoPreview(id: id)
+
+    case .photosContactSheet:
+      try rejectUnexpectedKeys(in: dict, allowed: ["source", "ids", "limit"])
+      let source = try requireSource(in: dict)
+      guard source == .photos else {
+        throw MCPToolValidationError.invalidArguments(
+          "photos_contact_sheet requires source=photos")
+      }
+      var parsedIDs: [String]? = nil
+      if let idsVal = dict["ids"] {
+        guard let arr = idsVal.arrayValue, (1...9).contains(arr.count) else {
+          throw MCPToolValidationError.invalidArguments("ids must be an array of 1..9 item IDs")
+        }
+        var out: [String] = []
+        for elem in arr {
+          guard let raw = elem.stringValue, isValidToken(raw, min: 22, max: 160) else {
+            throw MCPToolValidationError.invalidArguments("invalid photo item id in ids")
+          }
+          out.append(raw)
+        }
+        parsedIDs = out
+      }
+      var limit = 9
+      if let limitVal = dict["limit"] {
+        guard let n = limitVal.intValue, (1...9).contains(n) else {
+          throw MCPToolValidationError.invalidArguments("limit must be an integer 1..9")
+        }
+        limit = Int(n)
+      }
+      return .photosContactSheet(ids: parsedIDs, limit: limit)
     }
   }
 
@@ -124,6 +154,31 @@ enum MCPToolValidator {
         let bytes = dict["bytes"]?.intValue, (1...500_000).contains(bytes)
       else {
         throw MCPToolValidationError.invalidOutput("invalid photo preview metadata")
+      }
+
+    case .photosContactSheet:
+      try requireExactKeys(dict, keys: ["mimeType", "width", "height", "bytes", "tiles"])
+      guard dict["mimeType"]?.stringValue == "image/jpeg",
+        let width = dict["width"]?.intValue, (1...1024).contains(width),
+        let height = dict["height"]?.intValue, (1...1024).contains(height),
+        let bytes = dict["bytes"]?.intValue, (1...500_000).contains(bytes),
+        let tiles = dict["tiles"]?.arrayValue, (1...9).contains(tiles.count)
+      else {
+        throw MCPToolValidationError.invalidOutput("invalid contact sheet metadata")
+      }
+      for tile in tiles {
+        guard let tObj = tile.objectValue else {
+          throw MCPToolValidationError.invalidOutput("tile must be an object")
+        }
+        try requireExactKeys(tObj, keys: ["index", "id", "when", "title", "snippet"])
+        guard let idx = tObj["index"]?.intValue, (1...9).contains(idx),
+          let id = tObj["id"]?.stringValue, isValidToken(id, min: 22, max: 160),
+          let when = tObj["when"], isValidWhen(when),
+          let title = tObj["title"]?.stringValue, title.count <= 160,
+          let snippet = tObj["snippet"]?.stringValue, snippet.count <= 320
+        else {
+          throw MCPToolValidationError.invalidOutput("invalid contact sheet tile")
+        }
       }
     }
   }

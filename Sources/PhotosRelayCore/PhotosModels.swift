@@ -109,6 +109,7 @@ public struct PhotosAssetDescriptor: Codable, Sendable, Equatable {
   public var title: String?
   public var keywords: [String]
   public var faceRegions: [FaceRegion]
+  public var searchTokens: [String]
   public var metadataEnrichmentStatus: MetadataEnrichmentStatus
   public let resources: [PhotosResourceDescriptor]
 
@@ -131,6 +132,7 @@ public struct PhotosAssetDescriptor: Codable, Sendable, Equatable {
     title: String? = nil,
     keywords: [String] = [],
     faceRegions: [FaceRegion] = [],
+    searchTokens: [String] = [],
     metadataEnrichmentStatus: MetadataEnrichmentStatus = .enriched,
     resources: [PhotosResourceDescriptor]
   ) {
@@ -155,6 +157,7 @@ public struct PhotosAssetDescriptor: Codable, Sendable, Equatable {
     self.title = title
     self.keywords = keywords
     self.faceRegions = faceRegions
+    self.searchTokens = searchTokens
     self.metadataEnrichmentStatus = metadataEnrichmentStatus
     self.resources = resources
   }

@@ -1,6 +1,7 @@
 import Foundation
 
 #if os(macOS)
+  import AppKit
   import CoreGraphics
   import ImageIO
   import UniformTypeIdentifiers
@@ -117,10 +118,146 @@ public enum PhotoPreviewSanitizer {
         }
       }
 
-      // Fail closed if iterative quality step-down cannot fit within 500,000 bytes.
+      // Fail closed if iterative quality step-down cannot fit within maxByteCount.
       throw MCPErrorPayload.previewBlocked()
     #else
       throw MCPErrorPayload.previewBlocked()
+    #endif
+  }
+
+  /// Composes up to 9 still-image previews into a single numbered JPEG contact sheet (<= 960px, <= 300 KB).
+  public static func composeContactSheet(
+    tiles: [(index: Int, data: Data)]
+  ) throws -> SanitizedJPEGPreview {
+    #if os(macOS)
+      guard !tiles.isEmpty, tiles.count <= 9 else {
+        throw MCPErrorPayload.itemUnavailable()
+      }
+      let cols = tiles.count <= 1 ? 1 : (tiles.count <= 4 ? 2 : 3)
+      let rows = Int(ceil(Double(tiles.count) / Double(cols)))
+      let cellSize = 312
+      let gap = 8
+      let canvasW = cols * cellSize + (cols + 1) * gap
+      let canvasH = rows * cellSize + (rows + 1) * gap
+
+      let colorSpace = CGColorSpaceCreateDeviceRGB()
+      let bitmapInfo =
+        CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue
+      guard
+        let ctx = CGContext(
+          data: nil,
+          width: canvasW,
+          height: canvasH,
+          bitsPerComponent: 8,
+          bytesPerRow: 0,
+          space: colorSpace,
+          bitmapInfo: bitmapInfo
+        )
+      else {
+        throw MCPErrorPayload.previewBlocked()
+      }
+
+      ctx.setFillColor(red: 0.10, green: 0.11, blue: 0.13, alpha: 1.0)
+      ctx.fill(CGRect(x: 0, y: 0, width: canvasW, height: canvasH))
+      ctx.interpolationQuality = .high
+
+      let thumbOptions: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: cellSize * 2,
+        kCGImageSourceShouldCache: false,
+      ]
+
+      for (slotIdx, tile) in tiles.enumerated() {
+        let col = slotIdx % cols
+        let row = slotIdx / cols
+        let x = CGFloat(gap + col * (cellSize + gap))
+        let y = CGFloat(canvasH - gap - (row + 1) * cellSize - row * gap)
+        let tileRect = CGRect(x: x, y: y, width: CGFloat(cellSize), height: CGFloat(cellSize))
+
+        if let src = CGImageSourceCreateWithData(tile.data as CFData, nil),
+          let cgImg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOptions as CFDictionary)
+        {
+          ctx.saveGState()
+          ctx.clip(to: tileRect)
+          let imgW = CGFloat(cgImg.width)
+          let imgH = CGFloat(cgImg.height)
+          let scale = max(tileRect.width / max(1, imgW), tileRect.height / max(1, imgH))
+          let drawW = imgW * scale
+          let drawH = imgH * scale
+          let drawRect = CGRect(
+            x: tileRect.midX - drawW / 2,
+            y: tileRect.midY - drawH / 2,
+            width: drawW,
+            height: drawH
+          )
+          ctx.draw(cgImg, in: drawRect)
+          ctx.restoreGState()
+        }
+
+        let badgeW: CGFloat = 52
+        let badgeH: CGFloat = 32
+        let badgeRect = CGRect(
+          x: tileRect.minX + 6,
+          y: tileRect.maxY - badgeH - 6,
+          width: badgeW,
+          height: badgeH
+        )
+        ctx.saveGState()
+        ctx.setFillColor(red: 0, green: 0, blue: 0, alpha: 0.78)
+        let path = CGPath(roundedRect: badgeRect, cornerWidth: 6, cornerHeight: 6, transform: nil)
+        ctx.addPath(path)
+        ctx.fillPath()
+        ctx.restoreGState()
+
+        let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = nsCtx
+        let label = "#\(tile.index)" as NSString
+        let attrs: [NSAttributedString.Key: Any] = [
+          .font: NSFont.boldSystemFont(ofSize: 20),
+          .foregroundColor: NSColor.white,
+        ]
+        let textSize = label.size(withAttributes: attrs)
+        let textPoint = NSPoint(
+          x: badgeRect.midX - textSize.width / 2,
+          y: badgeRect.midY - textSize.height / 2
+        )
+        label.draw(at: textPoint, withAttributes: attrs)
+        NSGraphicsContext.restoreGraphicsState()
+      }
+
+      guard let composed = ctx.makeImage() else {
+        throw MCPErrorPayload.previewBlocked()
+      }
+
+      for quality in qualitySteps {
+        let outData = NSMutableData()
+        guard
+          let destination = CGImageDestinationCreateWithData(
+            outData,
+            UTType.jpeg.identifier as CFString,
+            1,
+            nil
+          )
+        else {
+          throw MCPErrorPayload.previewBlocked()
+        }
+        let encodeProps: [CFString: Any] = [
+          kCGImageDestinationLossyCompressionQuality: quality,
+          kCGImagePropertyOrientation: 1,
+        ]
+        CGImageDestinationAddImage(destination, composed, encodeProps as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { continue }
+        let jpegData = outData as Data
+        if jpegData.count >= 1, jpegData.count <= maxByteCount {
+          return SanitizedJPEGPreview(data: jpegData, width: canvasW, height: canvasH)
+        }
+      }
+
+      throw MCPErrorPayload.resultTooLarge()
+    #else
+      throw MCPErrorPayload.itemUnavailable()
     #endif
   }
 

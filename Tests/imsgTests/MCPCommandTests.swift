@@ -129,7 +129,7 @@ struct MCPCommandTests {
     #expect(discover["result"]?["resultType"] == .string("complete"))
 
     let toolsList = try MCPJSONValue.parse(lines[1])
-    #expect(toolsList["result"]?["tools"]?.arrayValue?.count == 5)
+    #expect(toolsList["result"]?["tools"]?.arrayValue?.count == 6)
 
     let sourcesCall = try MCPJSONValue.parse(lines[2])
     let approved = try #require(sourcesCall["result"]?["structuredContent"]?["sources"]?.arrayValue)

@@ -7,6 +7,7 @@ public enum MCPToolName: String, CaseIterable, Codable, Sendable {
   case itemsSearch = "items_search"
   case itemRead = "item_read"
   case photoPreview = "photo_preview"
+  case photosContactSheet = "photos_contact_sheet"
 }
 
 public struct MCPToolDescriptor: Sendable, Equatable {
@@ -33,6 +34,7 @@ public enum MCPValidatedToolArguments: Sendable, Equatable {
   case itemsSearch(source: MCPSource, query: String, limit: Int, cursor: String?)
   case itemRead(source: MCPSource, id: String)
   case photoPreview(id: String)
+  case photosContactSheet(ids: [String]?, limit: Int)
 }
 
 public enum MCPToolValidationError: Error, Equatable, Sendable {
@@ -80,9 +82,17 @@ public enum MCPToolCatalog {
     MCPToolDescriptor(
       name: .photoPreview,
       description:
-        "Read an explicitly requested, metadata-stripped JPEG preview of an eligible still photo.",
+        "Read an explicitly requested, downscaled JPEG preview (<= 1024px, EXIF & GPS preserved) of an eligible still or Live Photo.",
       inputSchema: MCPToolSchemaBuilder.photoPreviewInputSchema,
       outputSchema: MCPToolSchemaBuilder.photoPreviewOutputSchema,
+      annotations: MCPToolSchemaBuilder.readOnlyAnnotations
+    ),
+    MCPToolDescriptor(
+      name: .photosContactSheet,
+      description:
+        "Return a single numbered 960x960 JPEG contact sheet grid (up to 9 photos at once) plus tile metadata (index, id, when, title, GPS/tags snippet) so you can visually scan multiple photos in one call before opening a full photo_preview.",
+      inputSchema: MCPToolSchemaBuilder.photosContactSheetInputSchema,
+      outputSchema: MCPToolSchemaBuilder.photosContactSheetOutputSchema,
       annotations: MCPToolSchemaBuilder.readOnlyAnnotations
     ),
   ]
@@ -366,6 +376,60 @@ private enum MCPToolSchemaBuilder {
       "required": .array((baseRequired + extraRequired).map { .string($0) }),
     ])
   }
+
+  static let photosContactSheetInputSchema: MCPJSONValue = .object([
+    "type": .string("object"),
+    "additionalProperties": .bool(false),
+    "properties": .object([
+      "source": .object(["const": .string("photos")]),
+      "ids": .object([
+        "type": .string("array"),
+        "items": idSchema,
+        "minItems": .int(1),
+        "maxItems": .int(9),
+      ]),
+      "limit": .object([
+        "type": .string("integer"),
+        "minimum": .int(1),
+        "maximum": .int(9),
+        "default": .int(9),
+      ]),
+    ]),
+    "required": .array([.string("source")]),
+  ])
+
+  static let photosContactSheetOutputSchema: MCPJSONValue = .object([
+    "type": .string("object"),
+    "additionalProperties": .bool(false),
+    "properties": .object([
+      "mimeType": .object(["const": .string("image/jpeg")]),
+      "width": intSchema(min: 1, max: 1024),
+      "height": intSchema(min: 1, max: 1024),
+      "bytes": intSchema(min: 1, max: 500_000),
+      "tiles": .object([
+        "type": .string("array"),
+        "minItems": .int(1),
+        "maxItems": .int(9),
+        "items": .object([
+          "type": .string("object"),
+          "additionalProperties": .bool(false),
+          "properties": .object([
+            "index": intSchema(min: 1, max: 9),
+            "id": idSchema,
+            "when": whenSchema,
+            "title": stringSchema(min: 0, max: 160),
+            "snippet": stringSchema(min: 0, max: 320),
+          ]),
+          "required": .array([
+            .string("index"), .string("id"), .string("when"), .string("title"), .string("snippet"),
+          ]),
+        ]),
+      ]),
+    ]),
+    "required": .array([
+      .string("mimeType"), .string("width"), .string("height"), .string("bytes"), .string("tiles"),
+    ]),
+  ])
 
   private static func stringSchema(min: Int64, max: Int64) -> MCPJSONValue {
     .object([

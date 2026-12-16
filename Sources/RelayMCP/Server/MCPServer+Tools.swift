@@ -124,6 +124,25 @@ extension MCPServer {
         base64Data: preview.base64Data,
         protocolVersion: protocolVersion
       )
+
+    case .photosContactSheet(let ids, let limit):
+      let sheet = try await service.contactSheetPhotos(ids: ids, limit: limit, caller: caller)
+      guard sheet.mimeType == "image/jpeg",
+        (1...1024).contains(sheet.width),
+        (1...1024).contains(sheet.height),
+        (1...Self.maxPreviewImageBytes).contains(sheet.bytes),
+        (1...9).contains(sheet.tiles.count)
+      else {
+        throw MCPErrorPayload.previewBlocked()
+      }
+      let structured = try MCPJSONValue.fromEncodable(sheet.metadata)
+      try MCPToolCatalog.validateOutput(structured, for: .photosContactSheet)
+      return try makePhotoPreviewSuccessEnvelope(
+        id: id,
+        structuredContent: structured,
+        base64Data: sheet.base64Data,
+        protocolVersion: protocolVersion
+      )
     }
   }
 

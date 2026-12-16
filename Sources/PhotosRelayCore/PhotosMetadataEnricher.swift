@@ -7,6 +7,7 @@ public struct PhotosMetadataRecord: Sendable, Equatable {
   public let caption: String?
   public let keywords: [String]
   public let faceRegions: [FaceRegion]
+  public let searchTokens: [String]
   public let status: MetadataEnrichmentStatus
 
   public init(
@@ -14,12 +15,14 @@ public struct PhotosMetadataRecord: Sendable, Equatable {
     caption: String?,
     keywords: [String],
     faceRegions: [FaceRegion] = [],
+    searchTokens: [String] = [],
     status: MetadataEnrichmentStatus
   ) {
     self.title = title
     self.caption = caption
     self.keywords = keywords
     self.faceRegions = faceRegions
+    self.searchTokens = searchTokens
     self.status = status
   }
 }
@@ -114,16 +117,30 @@ public final class LivePhotosSQLiteEnricher: PhotosMetadataProviding, @unchecked
       let keywordMap = try loadKeywordsByAttrPK(db: db, tables: tables)
       let facesMap = try loadFaceRegionsByAssetPK(
         db: db, tables: tables, assetTable: assetTable, assetCols: assetCols)
-
       let normalizedTargetUUIDs = Set(uuids.map { $0.uppercased() })
+      let psiMap = loadPSISearchTokens(
+        photosSQLitePath: databasePath,
+        targetUUIDs: normalizedTargetUUIDs
+      )
       var results: [String: PhotosMetadataRecord] = [:]
+
+      let whereClause: String
+      if !normalizedTargetUUIDs.isEmpty && normalizedTargetUUIDs.count <= 500 {
+        let quoted = normalizedTargetUUIDs
+          .filter { $0.allSatisfy { $0.isHexDigit || $0 == "-" } }
+          .map { "'\($0)'" }
+          .joined(separator: ",")
+        whereClause = quoted.isEmpty ? "WHERE a.ZUUID IS NOT NULL" : "WHERE UPPER(a.ZUUID) IN (\(quoted))"
+      } else {
+        whereClause = "WHERE a.ZUUID IS NOT NULL"
+      }
 
       let query = """
         SELECT a.Z_PK, a.ZUUID, attr.Z_PK, \(titleSelect), \(captionSelect)
         FROM \(assetTable) a
         LEFT JOIN ZADDITIONALASSETATTRIBUTES attr ON \(joinClause)
         \(descJoinClause)
-        WHERE a.ZUUID IS NOT NULL
+        \(whereClause)
         """
 
       for row in try db.prepare(query) {
@@ -137,6 +154,7 @@ public final class LivePhotosSQLiteEnricher: PhotosMetadataProviding, @unchecked
         let caption = (row[4] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let keywords = attrPK.flatMap { keywordMap[$0] } ?? []
         let faces = facesMap[assetPK] ?? []
+        let searchTokens = psiMap[uuid] ?? []
 
         results[uuid] = PhotosMetadataRecord(
           title: (title?.isEmpty == false) ? title : nil,
@@ -145,6 +163,7 @@ public final class LivePhotosSQLiteEnricher: PhotosMetadataProviding, @unchecked
           faceRegions: faces.sorted {
             ($0.personName, $0.centerX, $0.centerY) < ($1.personName, $1.centerX, $1.centerY)
           },
+          searchTokens: searchTokens,
           status: .enriched
         )
       }
@@ -301,6 +320,106 @@ public final class LivePhotosSQLiteEnricher: PhotosMetadataProviding, @unchecked
     if let d = val as? Double { return d }
     if let i = val as? Int64 { return Double(i) }
     return nil
+  }
+
+  /// Reads Apple Photos' on-device Vision/ML scene, place, and Live Text OCR search tokens
+  /// from `database/search/psi.sqlite` (read-only) when available.
+  private static func loadPSISearchTokens(
+    photosSQLitePath: String,
+    targetUUIDs: Set<String>
+  ) -> [String: [String]] {
+    let dbDir = URL(fileURLWithPath: photosSQLitePath).deletingLastPathComponent()
+    let psiPath = dbDir.appendingPathComponent("search/psi.sqlite").path
+    guard FileManager.default.fileExists(atPath: psiPath) else { return [:] }
+    guard let db = try? Connection(psiPath, readonly: true) else { return [:] }
+    db.busyTimeout = 2
+    guard (try? db.execute("PRAGMA query_only = ON;")) != nil else { return [:] }
+    guard let tables = try? listTables(db: db),
+      tables.contains("assets"),
+      tables.contains("groups"),
+      tables.contains("ga")
+    else { return [:] }
+    guard let assetCols = try? tableColumns(db: db, table: "assets"),
+      let groupCols = try? tableColumns(db: db, table: "groups")
+    else { return [:] }
+
+    let contentCol = groupCols.contains("content_string")
+      ? "content_string"
+      : (groupCols.contains("normalized_string") ? "normalized_string" : nil)
+    guard let contentCol else { return [:] }
+
+    var assetIdToUUID: [Int64: String] = [:]
+    if assetCols.contains("uuid_0") && assetCols.contains("uuid_1") {
+      guard let rows = try? db.prepare("SELECT rowid, uuid_0, uuid_1 FROM assets") else {
+        return [:]
+      }
+      for row in rows {
+        guard let rowid = row[0] as? Int64,
+          let u0 = row[1] as? Int64,
+          let u1 = row[2] as? Int64
+        else { continue }
+        let uuid = Self.uuidString(u0: u0, u1: u1)
+        if targetUUIDs.isEmpty || targetUUIDs.contains(uuid) {
+          assetIdToUUID[rowid] = uuid
+        }
+      }
+    } else if assetCols.contains("uuid") {
+      guard let rows = try? db.prepare("SELECT rowid, uuid FROM assets WHERE uuid IS NOT NULL")
+      else { return [:] }
+      for row in rows {
+        guard let rowid = row[0] as? Int64, let raw = row[1] as? String else { continue }
+        let uuid = raw.uppercased()
+        if targetUUIDs.isEmpty || targetUUIDs.contains(uuid) {
+          assetIdToUUID[rowid] = uuid
+        }
+      }
+    }
+    guard !assetIdToUUID.isEmpty else { return [:] }
+
+    let idList = assetIdToUUID.keys.map(String.init).joined(separator: ",")
+    let sql = """
+      SELECT ga.assetid, g.\(contentCol)
+      FROM ga
+      JOIN groups g ON g.rowid = ga.groupid
+      WHERE ga.assetid IN (\(idList)) AND g.\(contentCol) IS NOT NULL
+      """
+    guard let tokenRows = try? db.prepare(sql) else { return [:] }
+    var buckets: [String: [String]] = [:]
+    var seen: [String: Set<String>] = [:]
+    for row in tokenRows {
+      guard let assetId = row[0] as? Int64,
+        let uuid = assetIdToUUID[assetId],
+        let rawToken = row[1] as? String
+      else { continue }
+      let cleaned = rawToken
+        .replacingOccurrences(of: "\u{0000}", with: " ")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      guard cleaned.count >= 2, cleaned.count <= 80 else { continue }
+      let lower = cleaned.lowercased()
+      if seen[uuid, default: []].contains(lower) { continue }
+      if buckets[uuid, default: []].count >= 24 { continue }
+      seen[uuid, default: []].insert(lower)
+      buckets[uuid, default: []].append(cleaned)
+    }
+    return buckets
+  }
+
+  private static func uuidString(u0: Int64, u1: Int64) -> String {
+    var b0 = UInt64(bitPattern: u0).littleEndian
+    var b1 = UInt64(bitPattern: u1).littleEndian
+    var bytes = [UInt8](repeating: 0, count: 16)
+    withUnsafeBytes(of: &b0) { src in
+      for i in 0..<8 { bytes[i] = src[i] }
+    }
+    withUnsafeBytes(of: &b1) { src in
+      for i in 0..<8 { bytes[8 + i] = src[i] }
+    }
+    let hex = bytes.map { String(format: "%02X", $0) }.joined()
+    let i1 = hex.index(hex.startIndex, offsetBy: 8)
+    let i2 = hex.index(i1, offsetBy: 4)
+    let i3 = hex.index(i2, offsetBy: 4)
+    let i4 = hex.index(i3, offsetBy: 4)
+    return "\(hex[..<i1])-\(hex[i1..<i2])-\(hex[i2..<i3])-\(hex[i3..<i4])-\(hex[i4...])"
   }
 }
 

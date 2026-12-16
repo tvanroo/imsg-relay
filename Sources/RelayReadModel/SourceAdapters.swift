@@ -341,12 +341,35 @@ public enum PhotosProjectionHelper {
     let albumSummary = asset.albumNames.filter {
       !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
-    let snippet =
-      (asset.caption?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
-        $0.isEmpty ? nil : $0
-      }
-      ?? (albumSummary.isEmpty
-        ? "\(mediaType.rawValue) (\(width)x\(height))" : albumSummary.joined(separator: ", "))
+    let peopleSummary = Array(
+      Set(
+        asset.faceRegions.map { $0.personName.trimmingCharacters(in: .whitespacesAndNewlines) }
+          .filter { !$0.isEmpty }
+      )
+    ).sorted()
+    let mlTokens = asset.searchTokens.prefix(12).map { $0 }
+
+    var snippetParts: [String] = []
+    if let cap = asset.caption?.trimmingCharacters(in: .whitespacesAndNewlines), !cap.isEmpty {
+      snippetParts.append(cap)
+    }
+    snippetParts.append("\(mediaType.rawValue) (\(width)x\(height))")
+    if asset.isFavorite {
+      snippetParts.append("favorite")
+    }
+    if let lat = asset.latitude, let lon = asset.longitude {
+      snippetParts.append(String(format: "GPS: %.5f, %.5f", lat, lon))
+    }
+    if !peopleSummary.isEmpty {
+      snippetParts.append("People: \(peopleSummary.joined(separator: ", "))")
+    }
+    if !albumSummary.isEmpty {
+      snippetParts.append("Albums: \(albumSummary.joined(separator: ", "))")
+    }
+    if !mlTokens.isEmpty {
+      snippetParts.append("Tags: \(mlTokens.joined(separator: ", "))")
+    }
+    let snippet = snippetParts.joined(separator: " • ")
 
     let stillResource = primaryStillResource(for: asset)
     let isPreviewableStill = (mediaType == .image || mediaType == .live)
@@ -355,6 +378,8 @@ public enum PhotosProjectionHelper {
     var searchFields = [cleanTitle, snippet]
     searchFields.append(contentsOf: albumSummary)
     searchFields.append(contentsOf: asset.keywords)
+    searchFields.append(contentsOf: peopleSummary)
+    searchFields.append(contentsOf: asset.searchTokens)
 
     return NormalizedSourceRecord(
       source: .photos,
