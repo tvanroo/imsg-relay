@@ -710,7 +710,8 @@ enum RelayCommand {
           albumName: multiConfig.photos.pilotAlbumName.isEmpty
             ? nil : multiConfig.photos.pilotAlbumName)
         StdoutWriter.writeLine("Captured baseline inventory: \(baseline) asset(s)")
-        let report = try await pipeline.runBoundedBackfill(batchSize: multiConfig.photos.batchSize)
+        let report = try await pipeline.runBoundedBackfill(
+          batchSize: multiConfig.photos.batchSize, start: .userInitiated)
         if let activeSummary = await describeActiveEndpoint(primaryDest) {
           StdoutWriter.writeLine("Published via: \(activeSummary)")
         }

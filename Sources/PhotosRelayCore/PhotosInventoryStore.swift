@@ -619,6 +619,16 @@ public final class PhotosInventoryStore: @unchecked Sendable {
     }
   }
 
+  public func markBackfillInterruptedCleanly() throws {
+    _ = try queue.sync {
+      try db.run(
+        """
+        UPDATE backfill_checkpoint SET cleanly_interrupted = 1, consecutive_unclean_starts = 0,
+          updated_at = ? WHERE id = 1
+        """, Date().timeIntervalSince1970)
+    }
+  }
+
   public func clearBackfillCheckpoint() throws {
     _ = try queue.sync {
       try db.run("DELETE FROM backfill_checkpoint WHERE id = 1")

@@ -245,7 +245,9 @@ struct ConnectionHub: View {
           HubRow(
             id: "storage/" + dest.id + "/" + source.rawValue, scope: .archive,
             icon: dest.kind.systemImage, tint: dest.kind.tintColor, title: source.rawValue,
-            detail: role + " · " + dest.kind.displayName, status: state,
+            detail: state == "Paused"
+              ? "Open to resume the photo backup" : role + " · " + dest.kind.displayName,
+            status: state,
             target: EditorTarget(.archiveFlows), destination: dest.name))
       }
       if reverse {
@@ -282,7 +284,9 @@ struct ConnectionHub: View {
     if !vm.multiConfig.isEnabled(source) { return "Off" }
     if vm.multiConfig.activePrimary(for: source) == nil { return "Primary unavailable" }
     if source != .photos { return "Manual" }
-    if vm.isPhotosPaused { return "Paused" }
+    if vm.photosBackupPaused { return "Paused" }
+    if vm.isRunningPhotosBackup { return "Backing up" }
+    if vm.photosBackupFailure != nil { return "Check Photos" }
     if !vm.photosAuthorization.canReadAssets { return "Needs access" }
     if vm.photosPipelineState == .error { return "Check Photos" }
     return vm.multiConfig.photos.liveWatchEnabled ? "Watch enabled" : "Manual"

@@ -88,7 +88,23 @@ final class RelayViewModel: ObservableObject {
   @Published var photosTaskMessage: String = ""
   @Published var photosProgress: PhotosProgressUpdate? = nil
   @Published var photosPipelineState: PipelineState = .idle
-  @Published var isPhotosPaused: Bool = false
+  @Published var isPhotosPaused = UserDefaults.standard.bool(forKey: "photosBackfillUserPaused")
+  @Published private(set) var isRunningPhotosBackup = false
+  @Published private(set) var photosBackupFailure: String?
+  @Published private(set) var photosRecoveryRequired = false
+
+  var photosBackupPaused: Bool {
+    isPhotosPaused || photosRecoveryRequired || photosPipelineState == .paused
+      || UserDefaults.standard.bool(forKey: "photosBackfillUserPaused")
+  }
+
+  var photosPauseReason: String {
+    if photosRecoveryRequired {
+      return PhotosBackfillError.recoveryRequired.localizedDescription
+    }
+    return "Backup paused. Resume to catch up on changes since the last backup."
+  }
+
   @Published var photosErrorMessage: String? = nil
   @Published var restoreSnapshotPathInput: String = ""
   @Published var restoreIndependentCopyPathInput: String = ""
@@ -217,12 +233,11 @@ final class RelayViewModel: ObservableObject {
     if let rStore = try? RelayStore() {
       try? rStore.markActiveBackfillCleanlyInterrupted()
     }
-    if let pStore = try? PhotosInventoryStore(),
-      var cp = try? pStore.loadBackfillCheckpoint()
+    if isRunningPhotosBackup && !photosRecoveryRequired,
+      let store = try? PhotosInventoryStore(),
+      let checkpoint = try? store.loadBackfillCheckpoint(), checkpoint.shouldAutoResume
     {
-      cp.cleanlyInterrupted = true
-      cp.updatedAt = Date()
-      try? pStore.saveBackfillCheckpoint(cp)
+      try? store.markBackfillInterruptedCleanly()
     }
   }
 
@@ -299,7 +314,7 @@ final class RelayViewModel: ObservableObject {
     let needsBaseline = (counts?.totalBaseline ?? 0) == 0
     if hasCheckpoint || shouldResume || hasPending || needsBaseline {
       appendEvent(.info, "Auto-resuming Photos baseline/backfill after launch.")
-      runPhotosBackfill()
+      runPhotosBackfill(start: .automatic)
     }
   }
 
@@ -314,7 +329,7 @@ final class RelayViewModel: ObservableObject {
       let obs = PhotosLiveObserver { [weak self] changedIDs in
         Task { @MainActor in
           guard let self, self.photosObserverToken == token, self.photosObserver != nil,
-            !self.isRunningPhotosTask, !self.isPhotosPaused, self.multiConfig.photos.enabled,
+            !self.isRunningPhotosTask, !self.photosBackupPaused, self.multiConfig.photos.enabled,
             self.multiConfig.photos.liveWatchEnabled
           else { return }
           _ = try? await pipeline.processLiveChanges(localIdentifiers: changedIDs)
@@ -920,6 +935,8 @@ final class RelayViewModel: ObservableObject {
   }
 
   private func applyPhotosProgress(_ update: PhotosProgressUpdate) {
+    guard !photosRecoveryRequired, !UserDefaults.standard.bool(forKey: "photosBackfillUserPaused")
+    else { return }
     photosProgress = update
     photosPipelineState = update.state
     photosTaskMessage = update.phase
@@ -957,32 +974,15 @@ final class RelayViewModel: ObservableObject {
       }
     }
     photosTask?.cancel()
-    photosTask = nil
-    isRunningPhotosTask = false
+    // Keep the task busy until its cancellation handler has finished writing the checkpoint.
   }
 
   func resumePhotosPipeline() {
-    isPhotosPaused = false
-    multiConfig.photos.enabled = true
-    if let pipe = photosPipeline {
-      Task {
-        await pipe.setUserPaused(false)
-        await supervisor?.startPipeline(id: pipe.id)
-        await refreshPipelineSnapshots()
-      }
-    }
-    let hasPending = (photosCounts?.pendingCount ?? 0) + (photosCounts?.discoveredCount ?? 0) > 0
-    let hasCheckpoint = (try? PhotosInventoryStore().loadBackfillCheckpoint()) != nil
-    if hasCheckpoint || hasPending {
-      runPhotosBackfill()
-    } else {
-      photosPipelineState = .running
-      photosTaskMessage = "Live watching active"
-    }
+    runPhotosBackfill()
   }
 
   func togglePhotosPause() {
-    if isPhotosPaused || photosPipelineState == .paused {
+    if photosBackupPaused {
       resumePhotosPipeline()
     } else {
       pausePhotosPipeline()
@@ -992,9 +992,10 @@ final class RelayViewModel: ObservableObject {
   func cancelPhotosTask() {
     isPhotosPaused = false
     photosTask?.cancel()
-    photosTask = nil
-    isRunningPhotosTask = false
-    try? PhotosInventoryStore().clearBackfillCheckpoint()
+    if isRunningPhotosBackup {
+      UserDefaults.standard.set(false, forKey: "photosBackfillShouldResume")
+      try? PhotosInventoryStore().clearBackfillCheckpoint()
+    }
     photosProgress = nil
     photosPipelineState = multiConfig.photos.enabled ? .running : .idle
     photosTaskMessage = "Stopped"
@@ -1057,33 +1058,41 @@ final class RelayViewModel: ObservableObject {
     }
   }
 
-  func runPhotosBackfill() {
-    guard !isRunningPhotosTask else { return }
+  func runPhotosBackfill(start: PhotosBackfillStart = .userInitiated) {
+    guard !isRunningPhotosTask, multiConfig.photos.enabled,
+      multiConfig.activePrimary(for: .photos) != nil
+    else { return }
     isRunningPhotosTask = true
+    isRunningPhotosBackup = true
+    photosRecoveryRequired = false
+    photosBackupFailure = nil
+    photosProgress = nil
     isPhotosPaused = false
     UserDefaults.standard.set(false, forKey: "photosBackfillUserPaused")
     UserDefaults.standard.set(true, forKey: "photosBackfillShouldResume")
     photosPipelineState = .syncing
     photosErrorMessage = nil
     photosTaskMessage = "Scanning Apple Photos library & running backfill…"
-    lastError = nil
 
     photosTask = Task {
       defer {
+        isRunningPhotosBackup = false
         isRunningPhotosTask = false
         photosTask = nil
       }
       await refreshPipelineSnapshots()
       guard let pipe = await rebuildPhotosPipelineIfConfigured() else {
-        lastError = "Configure and select a Primary Destination first."
-        photosErrorMessage = lastError
+        photosBackupFailure = "Check that your primary storage is set up and available."
+        photosTaskMessage = "Couldn’t open the archive."
         photosPipelineState = .idle
         await refreshPipelineSnapshots()
         return
       }
       do {
+        try Task.checkCancellation()
         await pipe.setUserPaused(false)
-        let report = try await pipe.runBoundedBackfill(batchSize: multiConfig.photos.batchSize)
+        let report = try await pipe.runBoundedBackfill(
+          batchSize: multiConfig.photos.batchSize, start: start)
         lastPilotReport = report
         lastReconciliationReport = try await pipe.generateReconciliationReport(
           writeReportFile: true)
@@ -1101,6 +1110,15 @@ final class RelayViewModel: ObservableObject {
         }
         await refreshPhotosMetricsOnly()
         await refreshPipelineSnapshots()
+      } catch PhotosBackfillError.recoveryRequired {
+        photosRecoveryRequired = true
+        isPhotosPaused = true
+        photosPipelineState = .paused
+        photosTaskMessage = photosPauseReason
+        photosProgress = nil
+        appendEvent(.warning, photosPauseReason)
+        await refreshPhotosMetricsOnly()
+        await refreshPipelineSnapshots()
       } catch is CancellationError {
         photosPipelineState = isPhotosPaused ? .paused : .idle
         photosTaskMessage =
@@ -1108,11 +1126,12 @@ final class RelayViewModel: ObservableObject {
         await refreshPhotosMetricsOnly()
         await refreshPipelineSnapshots()
       } catch {
-        lastError = error.localizedDescription
-        photosErrorMessage = error.localizedDescription
-        let snap = await pipe.healthSnapshot()
-        photosPipelineState = snap.state
-        photosTaskMessage = "Backfill failed: \(error.localizedDescription)"
+        photosBackupFailure = error.localizedDescription
+        photosProgress = nil
+        photosPipelineState = .error
+        photosTaskMessage =
+          "Check Photos access and your archive connection, then retry the backup."
+        appendEvent(.warning, photosTaskMessage)
         await refreshPhotosMetricsOnly()
         await refreshPipelineSnapshots()
       }
@@ -2115,7 +2134,7 @@ final class RelayViewModel: ObservableObject {
         if isRunningPhotosTask {
           photosPipelineState == .idle || photosPipelineState == .running
             ? .syncing : photosPipelineState
-        } else if isPhotosPaused {
+        } else if photosBackupPaused {
           .paused
         } else if !photosAuthorization.canReadAssets {
           .permissionDenied
@@ -2173,8 +2192,10 @@ final class RelayViewModel: ObservableObject {
           tint: primaryDest?.kind.tintColor ?? .indigo,
           destinationSummary: destTitle,
           state: effectiveState,
-          activeOperation: photosProgress?.phase
-            ?? (photosTaskMessage.isEmpty ? nil : photosTaskMessage),
+          activeOperation: photosBackupPaused
+            ? photosPauseReason
+            : photosProgress?.phase
+              ?? (photosTaskMessage.isEmpty ? nil : photosTaskMessage),
           progressFraction: fraction,
           progressSummary: progressText,
           throughputSummary: throughputParts.isEmpty

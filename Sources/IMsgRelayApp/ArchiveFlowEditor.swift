@@ -57,6 +57,10 @@ struct ArchiveFlowEditor: View {
             Text("Choose an enabled destination or turn this flow off.").foregroundStyle(.orange)
           }
           if source == .photos {
+            PhotosBackupStatus(
+              vm: vm,
+              hasUnsavedChanges: draft.photos != vm.multiConfig.photos
+                || draft.destinations != vm.multiConfig.destinations)
             let others = draft.destinations.filter { $0.id != draft.photos.primaryDestinationID }
             if !others.isEmpty {
               Text("Additional copies").font(.subheadline.bold())
@@ -71,10 +75,6 @@ struct ArchiveFlowEditor: View {
                     }))
               }
             }
-            Text(
-              "Additional copies require an enabled primary archive. Use Apple Photos settings to run a backfill."
-            )
-            .foregroundStyle(.secondary)
           }
         }
       }
@@ -90,5 +90,66 @@ struct ArchiveFlowEditor: View {
     ArchiveSource.allCases.allSatisfy {
       !draft.isEnabled($0) || draft.activePrimary(for: $0) != nil
     }
+  }
+}
+
+/// The draft only edits routing. Backup actions always use the saved configuration.
+struct PhotosBackupStatus: View {
+  @ObservedObject var vm: RelayViewModel
+  var hasUnsavedChanges = false
+  var showCounts = true
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      if hasUnsavedChanges {
+        Text("Save your changes or cancel before managing the photo backup.")
+          .foregroundStyle(.secondary)
+      } else if vm.isRunningPhotosBackup {
+        HStack {
+          ProgressView().controlSize(.small)
+          Text(vm.photosBackupPaused ? "Pausing backup…" : "Backing up photos…")
+          Spacer()
+          Button("Pause backup") { vm.pausePhotosPipeline() }
+            .disabled(vm.photosBackupPaused)
+        }
+      } else if vm.multiConfig.photos.enabled && vm.multiConfig.activePrimary(for: .photos) != nil {
+        if !vm.photosAuthorization.canReadAssets {
+          Text("Allow Mac Relay to read Apple Photos to continue the backup.")
+          Button("Grant Photos Access") { vm.requestPhotosPermission() }
+          Button("Open Photos Settings") { vm.openPhotosSettings() }
+        } else if vm.photosBackupPaused || vm.photosBackupFailure != nil {
+          Label(
+            vm.photosBackupPaused ? "Backup paused" : "Backup couldn’t finish",
+            systemImage: vm.photosBackupPaused
+              ? "pause.circle.fill" : "exclamationmark.triangle.fill"
+          )
+          .font(.headline).foregroundStyle(.orange)
+          Text(vm.photosBackupPaused ? vm.photosPauseReason : vm.photosTaskMessage)
+            .fixedSize(horizontal: false, vertical: true)
+          if let failure = vm.photosBackupFailure {
+            DisclosureGroup("Technical details") {
+              Text(failure).font(.caption).textSelection(.enabled)
+            }
+          }
+          Button(vm.photosBackupPaused ? "Resume backup" : "Retry backup") {
+            vm.resumePhotosPipeline()
+          }
+          .buttonStyle(.borderedProminent)
+          .disabled(vm.isRunningPhotosTask)
+        } else if vm.photosPipelineState == .pausedPower
+          || vm.photosPipelineState == .pausedSchedule
+        {
+          Text(vm.photosPipelineState.displayLabel)
+          Button("Retry backup") { vm.resumePhotosPipeline() }.disabled(vm.isRunningPhotosTask)
+        } else {
+          Button("Back up now") { vm.runPhotosBackfill() }.disabled(vm.isRunningPhotosTask)
+        }
+        if showCounts, let counts = vm.photosCounts, counts.totalBaseline > 0 {
+          Text("\(counts.verifiedCount) of \(counts.totalBaseline) photos and videos verified")
+            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 }

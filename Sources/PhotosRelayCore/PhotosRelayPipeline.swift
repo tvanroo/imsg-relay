@@ -1,6 +1,19 @@
 import Foundation
 import RelayCore
 
+public enum PhotosBackfillStart: Sendable {
+  case automatic
+  case userInitiated
+}
+
+public enum PhotosBackfillError: LocalizedError, Equatable {
+  case recoveryRequired
+
+  public var errorDescription: String? {
+    "Several interruptions stopped the backup. Resume to check the archive and skip verified copies."
+  }
+}
+
 public struct PilotRunReport: Codable, Sendable, Equatable {
   public let scannedAssets: Int
   public let revisionsCreated: Int
@@ -110,6 +123,7 @@ public actor PhotosRelayPipeline: ManagedPipeline {
   private var state: PipelineState = .idle
   private var lastActivityAt: Date?
   private var lastError: String?
+  private var trackingBackfill = false
   private var isRunning = false
   private var isPaused = false
   private var wasCloudDiskThrottled = false
@@ -235,23 +249,13 @@ public actor PhotosRelayPipeline: ManagedPipeline {
 
   public func stop() async {
     isRunning = false
-    if let cp = try? inventoryStore.loadBackfillCheckpoint() {
-      var updated = cp
-      updated.cleanlyInterrupted = true
-      updated.updatedAt = Date()
-      try? inventoryStore.saveBackfillCheckpoint(updated)
-    }
+    if trackingBackfill { try? inventoryStore.markBackfillInterruptedCleanly() }
     state = .idle
     emit(.info, "Photos archive pipeline stopped cleanly")
   }
 
   public func handleSystemSleep() async {
-    if let cp = try? inventoryStore.loadBackfillCheckpoint() {
-      var updated = cp
-      updated.cleanlyInterrupted = true
-      updated.updatedAt = Date()
-      try? inventoryStore.saveBackfillCheckpoint(updated)
-    }
+    if trackingBackfill { try? inventoryStore.markBackfillInterruptedCleanly() }
   }
 
   public func handleSystemWake() async {
@@ -420,21 +424,25 @@ public actor PhotosRelayPipeline: ManagedPipeline {
   public func runBoundedBackfill(
     albumName: String? = nil,
     batchSize: Int? = nil,
-    recordCheckpointCrashCheck: Bool = true
+    recordCheckpointCrashCheck: Bool = true,
+    start: PhotosBackfillStart = .automatic
   ) async throws -> PilotRunReport {
     if recordCheckpointCrashCheck,
       let existingCP = try inventoryStore.loadBackfillCheckpoint()
     {
-      if !existingCP.shouldAutoResume {
+      if start == .automatic && !existingCP.shouldAutoResume {
         state = .paused
-        activeOperation = "Auto-resume paused (crash-loop guard)"
-        lastError = "Backfill auto-resume paused after repeated unclean interruptions."
+        activeOperation = PhotosBackfillError.recoveryRequired.errorDescription
+        lastError = nil
         emitProgress(
           phase: activeOperation ?? "Paused", processedInRun: 0, bytesTransferredInRun: 0)
-        throw StagingError.writeFailed(lastError ?? "Backfill crash-loop guard triggered")
+        throw PhotosBackfillError.recoveryRequired
       }
+      // A manual attempt may proceed, but a crash before progress must leave the guard armed.
       var nextCP = existingCP
-      if !existingCP.cleanlyInterrupted {
+      if existingCP.cleanlyInterrupted {
+        nextCP.consecutiveUncleanStarts = 0
+      } else if existingCP.shouldAutoResume {
         nextCP.consecutiveUncleanStarts += 1
       }
       nextCP.cleanlyInterrupted = false
@@ -453,6 +461,23 @@ public actor PhotosRelayPipeline: ManagedPipeline {
       )
     }
 
+    trackingBackfill = recordCheckpointCrashCheck
+    defer { trackingBackfill = false }
+    do {
+      try Task.checkCancellation()
+      return try await performBackfill(
+        albumName: albumName, batchSize: batchSize,
+        recordCheckpointCrashCheck: recordCheckpointCrashCheck)
+    } catch {
+      // Permission, storage and other handled errors are not process crashes.
+      if recordCheckpointCrashCheck { try? inventoryStore.markBackfillInterruptedCleanly() }
+      throw error
+    }
+  }
+
+  private func performBackfill(
+    albumName: String?, batchSize: Int?, recordCheckpointCrashCheck: Bool
+  ) async throws -> PilotRunReport {
     state = .syncing
     activeOperation = "Checking Photos access & destination health..."
     emitProgress(
@@ -549,7 +574,7 @@ public actor PhotosRelayPipeline: ManagedPipeline {
     liveTotalCount = allAssets.count
 
     if candidates.isEmpty {
-      try? inventoryStore.clearBackfillCheckpoint()
+      if recordCheckpointCrashCheck { try inventoryStore.clearBackfillCheckpoint() }
       state = isRunning ? .running : .idle
       activeOperation = nil
       liveItemsPerMinute = nil
@@ -635,13 +660,15 @@ public actor PhotosRelayPipeline: ManagedPipeline {
           itemsPerMin = (Double(processedInRun) / elapsed) * 60.0
           bytesPerSec = nil
           eta = nil
-          phaseText = "Checking synced items · batch \(currentBatchNum) (\(index + 1)/\(totalToProcess))"
+          phaseText =
+            "Checking synced items · batch \(currentBatchNum) (\(index + 1)/\(totalToProcess))"
         } else {
           let transferElapsed = max(0.5, Date().timeIntervalSince(transferStart ?? runStart))
           itemsPerMin = (Double(created) / transferElapsed) * 60.0
           bytesPerSec = Double(bytesTransferred) / transferElapsed
           eta = itemsPerMin > 0 ? (Double(remaining) / itemsPerMin) * 60.0 : nil
-          phaseText = "Uploading batch \(currentBatchNum) (\(index + 1)/\(totalToProcess) · \(created) transferred)"
+          phaseText =
+            "Uploading batch \(currentBatchNum) (\(index + 1)/\(totalToProcess) · \(created) transferred)"
         }
 
         liveItemsPerMinute = itemsPerMin
@@ -687,11 +714,6 @@ public actor PhotosRelayPipeline: ManagedPipeline {
         }
       }
     } catch is CancellationError {
-      if recordCheckpointCrashCheck, var cp = try? inventoryStore.loadBackfillCheckpoint() {
-        cp.cleanlyInterrupted = true
-        cp.updatedAt = Date()
-        try? inventoryStore.saveBackfillCheckpoint(cp)
-      }
       state = isPaused ? .paused : (isRunning ? .running : .idle)
       activeOperation = isPaused ? "Paused by user" : nil
       liveItemsPerMinute = nil
@@ -706,13 +728,9 @@ public actor PhotosRelayPipeline: ManagedPipeline {
     }
 
     if wasInterruptedCleanly {
-      if recordCheckpointCrashCheck, var cp = try? inventoryStore.loadBackfillCheckpoint() {
-        cp.cleanlyInterrupted = true
-        cp.updatedAt = Date()
-        try? inventoryStore.saveBackfillCheckpoint(cp)
-      }
+      if recordCheckpointCrashCheck { try inventoryStore.markBackfillInterruptedCleanly() }
     } else {
-      try? inventoryStore.clearBackfillCheckpoint()
+      if recordCheckpointCrashCheck { try inventoryStore.clearBackfillCheckpoint() }
       state = isRunning ? .running : .idle
       activeOperation = nil
       liveItemsPerMinute = nil

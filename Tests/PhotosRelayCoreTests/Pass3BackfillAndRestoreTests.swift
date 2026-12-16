@@ -235,7 +235,8 @@ struct Pass3BackfillAndRestoreTests {
     #expect(try store.loadBackfillCheckpoint()?.shouldAutoResume == false)
   }
 
-  @Test("Bounded backfill runs O(N), emits live syncing progress, and skips unchanged verified assets")
+  @Test(
+    "Bounded backfill runs O(N), emits live syncing progress, and skips unchanged verified assets")
   func linearBackfillProgressAndVerifiedSkip() async throws {
     final class CountingPhotosLibraryProvider: PhotosLibraryProviding, @unchecked Sendable {
       private let inner: MockPhotosLibraryProvider
@@ -302,7 +303,8 @@ struct Pass3BackfillAndRestoreTests {
     let countingLib = CountingPhotosLibraryProvider(mockLib)
     let store = try PhotosInventoryStore(path: temp.appendingPathComponent("inv.sqlite").path)
     let journal = try PublicationJournal(path: temp.appendingPathComponent("journal.sqlite").path)
-    let staging = StagingManager(rootURL: stageRoot, minFreeBytes: 1_000_000, maxUsageBytes: 100_000_000)
+    let staging = StagingManager(
+      rootURL: stageRoot, minFreeBytes: 1_000_000, maxUsageBytes: 100_000_000)
     let dest = AtomicFilesystemDestination(id: "nas-test", name: "TestNAS", rootURL: archiveRoot)
     let box = ProgressBox()
 
@@ -326,8 +328,34 @@ struct Pass3BackfillAndRestoreTests {
     #expect(box.updates.contains { $0.state == .syncing })
     #expect(box.updates.last?.verifiedCount == 5)
 
-    // Pass 2 of backfill on identical unchanged library: must fetch ONCE, export 0 additional times
-    let secondRun = try await pipeline.runBoundedBackfill(batchSize: 2)
+    let checkpoint = PhotosBackfillCheckpoint(
+      cursorOffset: 4, startedAt: baseDate, updatedAt: baseDate, cleanlyInterrupted: false,
+      consecutiveUncleanStarts: 3, processedCount: 4)
+    try store.saveBackfillCheckpoint(checkpoint)
+    await #expect(throws: PhotosBackfillError.recoveryRequired) {
+      try await pipeline.runBoundedBackfill(batchSize: 2)
+    }
+    #expect(box.updates.last?.state == .paused)
+    await pipeline.handleSystemSleep()
+    await pipeline.stop()
+    #expect(try store.loadBackfillCheckpoint() == checkpoint)
+    #expect(countingLib.fetchCount == 1)
+
+    // An explicit retry revalidates access. A handled denial must not count as a crash.
+    mockLib.setAuthorizationState(.denied)
+    await #expect(throws: PhotosExtractionError.self) {
+      try await pipeline.runBoundedBackfill(batchSize: 2, start: .userInitiated)
+    }
+    let saved = try #require(try store.loadBackfillCheckpoint())
+    #expect(saved.cleanlyInterrupted)
+    #expect(saved.consecutiveUncleanStarts == 0)
+    #expect(saved.processedCount == 4)
+    #expect(saved.cursorOffset == 4)
+
+    mockLib.setAuthorizationState(.authorized)
+    try store.saveBackfillCheckpoint(checkpoint)
+    let secondRun = try await pipeline.runBoundedBackfill(batchSize: 2, start: .userInitiated)
+    #expect(try store.loadBackfillCheckpoint() == nil)
     #expect(secondRun.revisionsCreated == 0)
     #expect(secondRun.skippedIdentical == 5)
     #expect(countingLib.fetchCount == 2)

@@ -219,6 +219,8 @@ struct IMsgRelayApp: App {
           openWindow(id: "settings")
         }
     }
+    .windowToolbarStyle(.expanded)
+    .windowResizability(.contentMinSize)
     .defaultSize(width: 980, height: 680)
 
     Window("Mac Relay — README & Guide", id: "readme") {

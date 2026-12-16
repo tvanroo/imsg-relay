@@ -140,101 +140,109 @@ struct SettingsView: View {
       }
       .navigationSplitViewColumnWidth(min: 190, ideal: 215, max: 250)
     } detail: {
-      NavigationStack(path: $path) {
-        Group {
-          switch selection ?? .overview {
-          case .overview:
-            OverviewDashboardView(vm: vm) { editor in
-              selection = .connections
-              path = [EditorTarget(editor)]
+      VStack(spacing: 0) {
+        NavigationStack(path: $path) {
+          Group {
+            switch selection ?? .overview {
+            case .overview:
+              OverviewDashboardView(vm: vm) { editor in
+                selection = .connections
+                path = [EditorTarget(editor)]
+              }
+            case .connections, .flows:
+              let flows = selection == .flows
+              // Keep the list's ideal height from expanding the whole split view.
+              GeometryReader { size in
+                ConnectionHub(
+                  vm: vm, mcpVM: mcpVM, flows: flows,
+                  query: flows ? $flowSearch : $connectionSearch,
+                  scope: flows ? $flowScope : $connectionScope,
+                  open: { path.append($0) }
+                )
+                .frame(width: size.size.width, height: size.size.height)
+                .id(selection)
+              }
+            case .activityReports:
+              ActivityAndReportsView(vm: vm)
+            case .readme:
+              ReadmeGuideView(vm: vm)
             }
-          case .connections, .flows:
-            let flows = selection == .flows
-            ConnectionHub(
-              vm: vm, mcpVM: mcpVM, flows: flows,
-              query: flows ? $flowSearch : $connectionSearch,
-              scope: flows ? $flowScope : $connectionScope,
-              open: { path.append($0) }
-            )
-            .id(selection)
-          case .activityReports:
-            ActivityAndReportsView(vm: vm)
-          case .readme:
-            ReadmeGuideView(vm: vm)
+          }
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .navigationTitle((selection ?? .overview).rawValue)
+          .navigationDestination(for: EditorTarget.self) { target in
+            editor(target).navigationTitle(target.section.rawValue)
           }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .navigationTitle((selection ?? .overview).rawValue)
-        .navigationDestination(for: EditorTarget.self) { target in
-          editor(target).navigationTitle(target.section.rawValue)
-        }
+        errorFooter
       }
     }
-    .frame(minWidth: 920, minHeight: 640)
+    .frame(minWidth: 920, minHeight: 420)
     .sheet(isPresented: $mcpVM.shouldShowOnboarding) {
       OnboardingWizardView(vm: vm, mcpVM: mcpVM)
     }
     .sheet(item: $mcpVM.pendingDeepLinkActivation) { pending in
       CloudDeepLinkConfirmSheet(pending: pending, mcpVM: mcpVM)
     }
-    .overlay(alignment: .bottom) {
-      if let err = vm.lastError {
-        HStack(spacing: 10) {
-          Image(systemName: "exclamationmark.triangle.fill")
-            .foregroundStyle(.yellow)
-          Text(friendlyErrorText(err))
-            .font(.caption)
-            .lineLimit(3)
-          Spacer()
-          if err.contains("code: 23")
-            || err.localizedCaseInsensitiveContains("authorization denied")
-          {
-            Button("Open Full Disk Access") {
-              vm.openFullDiskAccessSettings()
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-          } else if err.localizedCaseInsensitiveContains("photos")
-            && (err.localizedCaseInsensitiveContains("denied")
-              || err.localizedCaseInsensitiveContains("not been granted")
-              || err.localizedCaseInsensitiveContains("not_determined"))
-          {
-            Button("Grant Photos Access") {
-              vm.requestPhotosPermission()
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            Button("Open Photos Settings") {
-              vm.openPhotosSettings()
-            }
-            .controlSize(.small)
-          } else if err.localizedCaseInsensitiveContains("local network") {
-            Button("Check LAN") {
-              vm.requestLocalNetworkPermission()
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            Button("Open LAN Settings") {
-              vm.openLocalNetworkSettings()
-            }
-            .controlSize(.small)
-          } else if let url = vm.extractActivationURL(from: err) {
-            Button("Enable API in Google Cloud") {
-              #if os(macOS)
-                NSWorkspace.shared.open(url)
-              #endif
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+  }
+
+  @ViewBuilder private var errorFooter: some View {
+    if let err = vm.lastError {
+      HStack(spacing: 10) {
+        Image(systemName: "exclamationmark.triangle.fill")
+          .foregroundStyle(.yellow)
+        Text(friendlyErrorText(err))
+          .font(.caption)
+          .lineLimit(3)
+        Spacer()
+        if err.contains("code: 23")
+          || err.localizedCaseInsensitiveContains("authorization denied")
+        {
+          Button("Open Full Disk Access") {
+            vm.openFullDiskAccessSettings()
           }
-          Button("Dismiss") { vm.lastError = nil }
-            .buttonStyle(.borderless)
-            .font(.caption)
+          .buttonStyle(.borderedProminent)
+          .controlSize(.small)
+        } else if err.localizedCaseInsensitiveContains("photos")
+          && (err.localizedCaseInsensitiveContains("denied")
+            || err.localizedCaseInsensitiveContains("not been granted")
+            || err.localizedCaseInsensitiveContains("not_determined"))
+        {
+          Button("Grant Photos Access") {
+            vm.requestPhotosPermission()
+          }
+          .buttonStyle(.borderedProminent)
+          .controlSize(.small)
+          Button("Open Photos Settings") {
+            vm.openPhotosSettings()
+          }
+          .controlSize(.small)
+        } else if err.localizedCaseInsensitiveContains("local network") {
+          Button("Check LAN") {
+            vm.requestLocalNetworkPermission()
+          }
+          .buttonStyle(.borderedProminent)
+          .controlSize(.small)
+          Button("Open LAN Settings") {
+            vm.openLocalNetworkSettings()
+          }
+          .controlSize(.small)
+        } else if let url = vm.extractActivationURL(from: err) {
+          Button("Enable API in Google Cloud") {
+            #if os(macOS)
+              NSWorkspace.shared.open(url)
+            #endif
+          }
+          .buttonStyle(.borderedProminent)
+          .controlSize(.small)
         }
-        .padding(10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-        .padding(12)
+        Button("Dismiss") { vm.lastError = nil }
+          .buttonStyle(.borderless)
+          .font(.caption)
       }
+      .padding(10)
+      .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+      .padding(12)
     }
   }
 
@@ -426,6 +434,7 @@ private struct OverviewDashboardView: View {
             ForEach(vm.relayProgressCards) { card in
               OverviewRelayProgressCard(
                 card: card,
+                vm: vm,
                 onTogglePause: { vm.toggleRelayCardPause(id: card.id) },
                 onRunOrStop: { vm.runRelayCardAction(id: card.id) },
                 onEdit: { edit(card.editSection) }
@@ -472,6 +481,7 @@ private struct OverviewDashboardView: View {
 
 private struct OverviewRelayProgressCard: View {
   let card: RelayCardSnapshot
+  @ObservedObject var vm: RelayViewModel
   let onTogglePause: () -> Void
   let onRunOrStop: () -> Void
   let onEdit: () -> Void
@@ -509,17 +519,19 @@ private struct OverviewRelayProgressCard: View {
         Spacer(minLength: 8)
 
         HStack(spacing: 6) {
-          if UUID(uuidString: card.id) == nil {
-            Button(card.isPaused ? "Resume" : "Pause") {
-              onTogglePause()
+          if card.id == "photos_archive" {
+            if card.isBusy {
+              Button("Stop") { onRunOrStop() }.controlSize(.small)
+            } else if !vm.photosBackupPaused && vm.multiConfig.photos.enabled
+              && vm.multiConfig.photos.liveWatchEnabled
+            {
+              Button("Pause") { onTogglePause() }.controlSize(.small)
             }
-            .controlSize(.small)
-
-            Button(card.isBusy ? "Stop" : (card.id == "photos_archive" ? "Backfill" : "Sync Now")) {
-              onRunOrStop()
-            }
-            .controlSize(.small)
-
+          } else if UUID(uuidString: card.id) == nil {
+            Button(card.isPaused ? "Resume" : "Pause") { onTogglePause() }
+              .controlSize(.small)
+            Button(card.isBusy ? "Stop" : "Sync Now") { onRunOrStop() }
+              .controlSize(.small)
           }
           Button("Edit") {
             onEdit()
@@ -547,7 +559,12 @@ private struct OverviewRelayProgressCard: View {
         }
       }
 
-      if let op = card.activeOperation, !op.isEmpty {
+      if card.id == "photos_archive" {
+        PhotosBackupStatus(vm: vm, showCounts: false)
+      }
+      if let op = card.activeOperation, !op.isEmpty,
+        card.id != "photos_archive" || (!card.isPaused && vm.photosBackupFailure == nil)
+      {
         Text(op)
           .font(.caption2)
           .foregroundStyle(.secondary)
@@ -654,9 +671,11 @@ private struct PhotosArchiveView: View {
       ) {
         HStack(spacing: 10) {
           RelayPill(
-            text: vm.photosPipelineState.displayLabel,
-            tint: vm.photosPipelineState == .syncing
-              ? .blue : (vm.photosPipelineState.isHealthy ? .green : .red)
+            text: vm.photosBackupPaused ? "Paused" : vm.photosPipelineState.displayLabel,
+            tint: vm.photosBackupPaused
+              ? .orange
+              : vm.photosPipelineState == .syncing
+                ? .blue : (vm.photosPipelineState.isHealthy ? .green : .red)
           )
           Button("Rate Limits…") {
             showThrottleSheet = true
@@ -669,7 +688,9 @@ private struct PhotosArchiveView: View {
         }
       }
 
-      if !vm.photosAuthorization.canReadAssets {
+      if vm.photosAuthorization.canReadAssets {
+        PhotosBackupStatus(vm: vm, showCounts: false)
+      } else {
         RelayCard(
           title: "Apple Photos Access Required",
           subtitle:
@@ -769,7 +790,7 @@ private struct PhotosArchiveView: View {
       }
 
       RelayCard(
-        title: "Pass 1 / Pass 3 Execution & Reconciliation",
+        title: "Backup tools",
         systemImage: "play.circle.fill",
         tint: .green
       ) {
@@ -781,9 +802,6 @@ private struct PhotosArchiveView: View {
           Button("Re-run Idempotency") { vm.runPhotosPilot() }
             .disabled(vm.isRunningPhotosTask || vm.multiConfig.photos.pilotAlbumName.isEmpty)
 
-          Button("Baseline & Backfill") { vm.runPhotosBackfill() }
-            .disabled(vm.isRunningPhotosTask)
-
           Button("Reconcile Now") { vm.runPhotosReconcile() }
             .disabled(vm.isRunningPhotosTask)
 
@@ -793,17 +811,10 @@ private struct PhotosArchiveView: View {
                 vm.isRunningPhotosTask || !ImmichTwoWaySyncOptions(from: primary).anyEnabled)
           }
 
-          if vm.isRunningPhotosTask {
-            ProgressView().controlSize(.small)
-            Button("Pause") { vm.pausePhotosPipeline() }
-              .controlSize(.small)
-            Button("Stop", role: .destructive) { vm.cancelPhotosTask() }
-              .controlSize(.small)
-          } else if vm.isPhotosPaused || vm.photosPipelineState == .paused {
-            Button("Resume") { vm.resumePhotosPipeline() }
-              .buttonStyle(.borderedProminent)
-              .controlSize(.small)
-          }
+        }
+        if vm.isRunningPhotosTask {
+          Button("Stop", role: .destructive) { vm.cancelPhotosTask() }
+            .controlSize(.small)
         }
 
         if let counts = vm.photosCounts, counts.totalBaseline > 0 {
@@ -839,7 +850,7 @@ private struct PhotosArchiveView: View {
           }
         }
 
-        if !vm.photosTaskMessage.isEmpty {
+        if !vm.photosTaskMessage.isEmpty && !vm.photosBackupPaused {
           Text(vm.photosTaskMessage)
             .font(.caption)
             .foregroundStyle(.secondary)
