@@ -91,8 +91,15 @@ struct PhotosCloudDownloadGovernorTests {
     )
     #expect(floor2TB == 50 * gib)
 
-    // Even when importantAvailableBytes == 209 GiB, effectiveCloudFreeBytes == 35 GiB < 50 GiB.
-    let space = StubVolumeSpaceProvider(snapshot: largeMac)
+    // Optimize Mac Storage profile: 2000 GiB drive, 236 GiB Finder/important space, 24 GiB raw non-purgeable.
+    // Should allow cloud downloads because important (236) >= 50 GiB and raw (24) >= 10 GiB emergency floor.
+    let optimizeStorageMac = VolumeSpaceSnapshot(
+      totalBytes: 2000 * gib,
+      rawAvailableBytes: 24 * gib,
+      opportunisticAvailableBytes: 12 * gib,
+      importantAvailableBytes: 236 * gib
+    )
+    let space = StubVolumeSpaceProvider(snapshot: optimizeStorageMac)
     let reclaimer = RecordingSpaceReclaimer()
     let governor = PhotosCloudDownloadGovernor(
       spaceProvider: space,
@@ -107,36 +114,50 @@ struct PhotosCloudDownloadGovernorTests {
       local: false,
       estimatedBytes: 10 * 1024 * 1024
     )
+    let decision0 = await governor.evaluateCloudAsset(
+      cloudAsset, configuredMinFreeBytes: configured5G)
+    #expect(decision0 == .allowCloudDownload)
+    #expect(await governor.isThrottledToLocalOnly == false)
+
+    // When raw non-purgeable space drops below the 10 GiB emergency floor (even with 200 GiB important),
+    // immediately throttle and nudge APFS reclamation.
+    space.update(
+      VolumeSpaceSnapshot(
+        totalBytes: 2000 * gib,
+        rawAvailableBytes: 8 * gib,
+        opportunisticAvailableBytes: 8 * gib,
+        importantAvailableBytes: 200 * gib
+      ))
     let decision1 = await governor.evaluateCloudAsset(
       cloudAsset, configuredMinFreeBytes: configured5G)
     if case .deferDiskHeadroom = decision1 {
     } else {
-      Issue.record("Expected deferDiskHeadroom when raw space is below 50 GiB floor")
+      Issue.record("Expected deferDiskHeadroom when raw space drops below 10 GiB emergency floor")
     }
     #expect(await governor.isThrottledToLocalOnly == true)
     #expect(await reclaimer.callCount() == 1)
 
-    // At 52 GiB (above 50 GiB floor, below 55 GiB hysteresis recovery), remain throttled.
+    // At 11 GiB raw (above 10 GiB emergency floor, below 12 GiB hysteresis recovery), remain throttled.
     space.update(
       VolumeSpaceSnapshot(
         totalBytes: 2000 * gib,
-        rawAvailableBytes: 52 * gib,
-        opportunisticAvailableBytes: 53 * gib,
+        rawAvailableBytes: 11 * gib,
+        opportunisticAvailableBytes: 11 * gib,
         importantAvailableBytes: 200 * gib
       ))
     let decision2 = await governor.evaluateCloudAsset(
       cloudAsset, configuredMinFreeBytes: configured5G)
     if case .deferDiskHeadroom = decision2 {
     } else {
-      Issue.record("Expected hysteresis hold until 55 GiB recovery margin")
+      Issue.record("Expected hysteresis hold until 12 GiB raw recovery margin")
     }
 
-    // At 56 GiB on both raw & opportunistic, resume cloud downloads.
+    // At 13 GiB raw and 200 GiB important, resume cloud downloads.
     space.update(
       VolumeSpaceSnapshot(
         totalBytes: 2000 * gib,
-        rawAvailableBytes: 56 * gib,
-        opportunisticAvailableBytes: 57 * gib,
+        rawAvailableBytes: 13 * gib,
+        opportunisticAvailableBytes: 13 * gib,
         importantAvailableBytes: 200 * gib
       ))
     let decision3 = await governor.evaluateCloudAsset(
@@ -188,8 +209,8 @@ struct PhotosCloudDownloadGovernorTests {
       snapshot: VolumeSpaceSnapshot(
         totalBytes: 1000 * gib,
         rawAvailableBytes: 58 * gib,
-        opportunisticAvailableBytes: 59 * gib,
-        importantAvailableBytes: 120 * gib
+        opportunisticAvailableBytes: 58 * gib,
+        importantAvailableBytes: 58 * gib
       ))
     let governor = PhotosCloudDownloadGovernor(
       spaceProvider: space, reclaimer: RecordingSpaceReclaimer())

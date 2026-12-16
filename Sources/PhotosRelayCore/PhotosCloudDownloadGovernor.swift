@@ -22,9 +22,12 @@ public struct VolumeSpaceSnapshot: Sendable, Equatable {
     self.importantAvailableBytes = max(0, importantAvailableBytes)
   }
 
-  /// Never lets APFS purgeable caches mask shrinking raw disk space.
+  /// Effective reclaimable free space reported by macOS APFS (matches Finder / System Settings).
+  /// Always paired with `rawAvailableBytes` emergency floor in `PhotosCloudDownloadGovernor` so
+  /// macOS "Optimize Mac Storage" purgeable caches don't deadlock syncing while still preventing
+  /// physical SSD exhaustion.
   public var effectiveCloudFreeBytes: Int64 {
-    min(rawAvailableBytes, opportunisticAvailableBytes)
+    max(rawAvailableBytes, importantAvailableBytes)
   }
 }
 
@@ -172,6 +175,12 @@ public actor PhotosCloudDownloadGovernor {
     return max(baseConfigured, scaled)
   }
 
+  /// Minimum strict non-purgeable (`volumeAvailableCapacityKey`) emergency buffer so the
+  /// physical SSD never runs out of real blocks even if APFS cache eviction lags behind.
+  public static func rawEmergencyFloorBytes(for adaptiveFloor: Int64) -> Int64 {
+    min(10 * gib, max(4 * gib, adaptiveFloor / 5))
+  }
+
   public func evaluateCloudAsset(
     _ asset: PhotosAssetDescriptor,
     configuredMinFreeBytes: Int64
@@ -186,29 +195,48 @@ public actor PhotosCloudDownloadGovernor {
 
     let floor = Self.adaptiveFloorBytes(
       for: snapshot, configuredMinFreeBytes: configuredMinFreeBytes)
+    let rawFloor = Self.rawEmergencyFloorBytes(for: floor)
     let recoveryMargin = min(hysteresisBytes, max(1024 * 1024, floor / 5))
+    let rawRecoveryMargin = min(2 * Self.gib, max(512 * 1024 * 1024, rawFloor / 5))
+
     let freeBytes = snapshot.effectiveCloudFreeBytes
+    let rawBytes = snapshot.rawAvailableBytes
+
+    let belowFloor = freeBytes < floor || rawBytes < rawFloor
+    let recovered = freeBytes >= (floor + recoveryMargin) && rawBytes >= (rawFloor + rawRecoveryMargin)
 
     if isThrottledToLocalOnly {
-      if freeBytes >= floor + recoveryMargin {
+      if recovered {
         isThrottledToLocalOnly = false
       } else {
-        return .deferDiskHeadroom(reason: Self.formatHeadroomReason(free: freeBytes, floor: floor))
+        return .deferDiskHeadroom(
+          reason: Self.formatHeadroomReason(
+            free: freeBytes, floor: floor, rawFree: rawBytes, rawFloor: rawFloor
+          )
+        )
       }
-    } else if freeBytes < floor {
+    } else if belowFloor {
       isThrottledToLocalOnly = true
       await reclaimer.nudgeReclamation(targetBytes: recoveryMargin)
       if let refreshed = try? spaceProvider.snapshot(for: volumeURL) {
         lastObservedSnapshot = refreshed
-        if refreshed.effectiveCloudFreeBytes >= floor + recoveryMargin {
+        let rFree = refreshed.effectiveCloudFreeBytes
+        let rRaw = refreshed.rawAvailableBytes
+        if rFree >= (floor + recoveryMargin) && rRaw >= (rawFloor + rawRecoveryMargin) {
           isThrottledToLocalOnly = false
         } else {
           return .deferDiskHeadroom(
-            reason: Self.formatHeadroomReason(free: refreshed.effectiveCloudFreeBytes, floor: floor)
+            reason: Self.formatHeadroomReason(
+              free: rFree, floor: floor, rawFree: rRaw, rawFloor: rawFloor
+            )
           )
         }
       } else {
-        return .deferDiskHeadroom(reason: Self.formatHeadroomReason(free: freeBytes, floor: floor))
+        return .deferDiskHeadroom(
+          reason: Self.formatHeadroomReason(
+            free: freeBytes, floor: floor, rawFree: rawBytes, rawFloor: rawFloor
+          )
+        )
       }
     }
 
@@ -235,8 +263,12 @@ public actor PhotosCloudDownloadGovernor {
 
     let floor = Self.adaptiveFloorBytes(
       for: snapshot, configuredMinFreeBytes: configuredMinFreeBytes)
+    let rawFloor = Self.rawEmergencyFloorBytes(for: floor)
     let recoveryMargin = min(hysteresisBytes, max(1024 * 1024, floor / 5))
-    let nearFloor = snapshot.effectiveCloudFreeBytes < (floor + recoveryMargin)
+    let rawRecoveryMargin = min(2 * Self.gib, max(512 * 1024 * 1024, rawFloor / 5))
+    let nearFloor =
+      snapshot.effectiveCloudFreeBytes < (floor + recoveryMargin)
+      || snapshot.rawAvailableBytes < (rawFloor + rawRecoveryMargin)
 
     if cloudBytesDownloadedInBurst >= burstBudgetBytes || nearFloor {
       let target = max(cloudBytesDownloadedInBurst / 2, 512 * 1024 * 1024)
@@ -244,16 +276,24 @@ public actor PhotosCloudDownloadGovernor {
       await reclaimer.nudgeReclamation(targetBytes: target)
       if let refreshed = try? spaceProvider.snapshot(for: volumeURL) {
         lastObservedSnapshot = refreshed
-        if refreshed.effectiveCloudFreeBytes < floor {
+        if refreshed.effectiveCloudFreeBytes < floor || refreshed.rawAvailableBytes < rawFloor {
           isThrottledToLocalOnly = true
         }
       }
     }
   }
 
-  private static func formatHeadroomReason(free: Int64, floor: Int64) -> String {
+  private static func formatHeadroomReason(
+    free: Int64, floor: Int64, rawFree: Int64, rawFloor: Int64
+  ) -> String {
     let freeGiB = String(format: "%.1f GiB", Double(free) / Double(gib))
     let floorGiB = String(format: "%.1f GiB", Double(floor) / Double(gib))
+    if rawFree < rawFloor {
+      let rawGiB = String(format: "%.1f GiB", Double(rawFree) / Double(gib))
+      let rawFloorGiB = String(format: "%.1f GiB", Double(rawFloor) / Double(gib))
+      return
+        "Physical non-purgeable disk space (\(rawGiB)) below emergency floor (\(rawFloorGiB)); waiting for APFS reclamation."
+    }
     return
       "Free disk headroom (\(freeGiB)) below adaptive cloud floor (\(floorGiB)); local-only mode active."
   }

@@ -718,8 +718,12 @@ public actor PhotosRelayPipeline: ManagedPipeline {
       liveItemsPerMinute = nil
       liveBytesPerSecond = nil
       liveETA = nil
+      let finalPhase =
+        pending > 0
+        ? "Backfill paused — \(pending) iCloud items deferred (disk headroom)"
+        : "Backfill complete"
       emitProgress(
-        phase: "Backfill complete",
+        phase: finalPhase,
         processedInRun: processedInRun,
         bytesTransferredInRun: bytesTransferred
       )
