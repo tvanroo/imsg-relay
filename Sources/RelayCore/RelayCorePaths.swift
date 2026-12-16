@@ -36,6 +36,10 @@ public enum RelayCorePaths {
     appSupportDirectory.appendingPathComponent("mcp-policy.json")
   }
 
+  public static var mcpLocalSocket: URL {
+    appSupportDirectory.appendingPathComponent("mcp.sock")
+  }
+
   public static var cloudStateFile: URL {
     appSupportDirectory.appendingPathComponent("cloud-state.json")
   }

@@ -525,6 +525,10 @@ extension LiveCloudBridgeClient {
     case (401, .bindTkt), (401, .actReq), (410, .bindTkt), (410, .actReq): return E.invalidTicket
     case (401, _): return E.invalidCredentials
     case (403, .actConfirm): return E.matchCodeMismatch
+    case (403, .bindTkt):
+      return LE.invalidResponse(
+        "Activation link requires browser confirmation — paste your MRLY license code from the checkout page instead."
+      )
     case (403, _): return E.licenseNotActive(identityStore.snapshot().entitlementState ?? .paused)
     case (404, .actConfirm): return E.challengeNotFound
     case (404, .pairConfirm): return E.pairingNotFound

@@ -195,6 +195,8 @@ extension RelayMCPViewModel {
 
   func teardownKeepAwake() {
     isTornDown = true
+    localMCPSocketServer?.stop()
+    localMCPSocketServer = nil
     pairingCountdownTask?.cancel()
     pairingCountdownTask = nil
     clearIncomingPairRequest()

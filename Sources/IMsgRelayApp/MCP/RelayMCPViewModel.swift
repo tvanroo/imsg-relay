@@ -173,6 +173,7 @@ final class RelayMCPViewModel: ObservableObject {
   var entitlementVerifier: EntitlementVerifier
 
   var cloudTunnel: CloudTunnelClient?
+  nonisolated(unsafe) var localMCPSocketServer: MCPLocalSocketServer?
   var activeTunnelID: UUID?
   var activeTunnelEndpointURL: URL?
   var tunnelLifecycleTask: Task<Void, Never>? = nil
@@ -253,6 +254,17 @@ final class RelayMCPViewModel: ObservableObject {
 
     setupObservers()
 
+    if policyStore.fileURL == RelayCorePaths.mcpPolicyFile {
+      let localService = LiveReadModelService.makeLive(policyStore: policyStore)
+      let socketServer = MCPLocalSocketServer(
+        socketURL: RelayCorePaths.mcpLocalSocket,
+        service: localService,
+        policyStore: policyStore
+      )
+      socketServer.start()
+      self.localMCPSocketServer = socketServer
+    }
+
     if snapshot.deviceId != nil && snapshot.cloudBridgeEnabled && initialEnvironment.isLive {
       Task { [weak self] in
         await self?.refreshCloudStatus()
@@ -261,6 +273,7 @@ final class RelayMCPViewModel: ObservableObject {
   }
 
   deinit {
+    localMCPSocketServer?.stop()
     let wsCenter = NSWorkspace.shared.notificationCenter
     for token in observerTokens {
       wsCenter.removeObserver(token)

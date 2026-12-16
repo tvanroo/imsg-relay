@@ -53,6 +53,22 @@ enum MCPCommand {
     outputHandle: FileHandle = .standardOutput,
     errorHandle: FileHandle = .standardError
   ) async throws {
+    let hasCustomPolicy = values.option("policyPath") != nil
+    let hasFixtureDir = values.option("fixtureDir") != nil
+
+    // When running live against the default Mac Relay policy, proxy through the running
+    // Mac Relay.app's owner-only (0600) Unix socket if available so local harnesses inherit
+    // Mac Relay.app's macOS Keychain ACLs (Immich API key), Local Network permission, and TCC grants.
+    if !hasCustomPolicy && !hasFixtureDir {
+      if await MCPLocalSocketClientProxy.tryRunProxy(
+        socketURL: RelayCorePaths.mcpLocalSocket,
+        inputHandle: inputHandle,
+        outputHandle: outputHandle
+      ) {
+        return
+      }
+    }
+
     let policyURL: URL
     if let rawPolicyPath = values.option("policyPath") {
       let trimmed = rawPolicyPath.trimmingCharacters(in: .whitespacesAndNewlines)
