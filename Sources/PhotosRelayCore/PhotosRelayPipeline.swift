@@ -570,6 +570,7 @@ public actor PhotosRelayPipeline: ManagedPipeline {
     }
 
     var wasInterruptedCleanly = false
+    var transferStart: Date? = nil
 
     do {
       for (index, asset) in candidates.enumerated() {
@@ -607,6 +608,9 @@ public actor PhotosRelayPipeline: ManagedPipeline {
         activeOperation = "Batch \(currentBatchNum) · \(index + 1)/\(totalToProcess) (\(filename))"
 
         let (single, itemBytes) = try await exportOrSkipSingleAssetMeasured(asset)
+        if single.revisionsCreated > 0 && transferStart == nil {
+          transferStart = Date()
+        }
         created += single.revisionsCreated
         combinedSkipped += single.skippedIdentical
         pending += single.pendingAssets
@@ -618,10 +622,27 @@ public actor PhotosRelayPipeline: ManagedPipeline {
         batchCount += 1
 
         let elapsed = max(0.2, Date().timeIntervalSince(runStart))
-        let itemsPerMin = (Double(processedInRun) / elapsed) * 60.0
-        let bytesPerSec = Double(bytesTransferred) / elapsed
         let remaining = max(0, totalToProcess - (index + 1))
-        let eta = itemsPerMin > 0 ? (Double(remaining) / itemsPerMin) * 60.0 : nil
+
+        let itemsPerMin: Double
+        let bytesPerSec: Double?
+        let eta: TimeInterval?
+        let phaseText: String
+
+        if created == 0 && bytesTransferred == 0 {
+          // Purely scanning/verifying already-synced or iCloud-deferred items;
+          // avoid showing a misleading transfer ETA based on skip speed.
+          itemsPerMin = (Double(processedInRun) / elapsed) * 60.0
+          bytesPerSec = nil
+          eta = nil
+          phaseText = "Checking synced items · batch \(currentBatchNum) (\(index + 1)/\(totalToProcess))"
+        } else {
+          let transferElapsed = max(0.5, Date().timeIntervalSince(transferStart ?? runStart))
+          itemsPerMin = (Double(created) / transferElapsed) * 60.0
+          bytesPerSec = Double(bytesTransferred) / transferElapsed
+          eta = itemsPerMin > 0 ? (Double(remaining) / itemsPerMin) * 60.0 : nil
+          phaseText = "Uploading batch \(currentBatchNum) (\(index + 1)/\(totalToProcess) · \(created) transferred)"
+        }
 
         liveItemsPerMinute = itemsPerMin
         liveBytesPerSecond = bytesPerSec
@@ -630,7 +651,7 @@ public actor PhotosRelayPipeline: ManagedPipeline {
         try await rateLimiter.paceItem(config: throttleConfig, bytesTransferred: itemBytes)
 
         emitProgress(
-          phase: "Backfilling batch \(currentBatchNum) (\(index + 1)/\(totalToProcess))",
+          phase: phaseText,
           processedInRun: processedInRun,
           bytesTransferredInRun: bytesTransferred,
           itemsPerMinute: itemsPerMin,

@@ -1966,13 +1966,18 @@ final class RelayViewModel: ObservableObject {
         : (photosTaskMessage.isEmpty ? "Ready — capture baseline or run backfill" : photosTaskMessage)
 
       var throughputParts: [String] = []
+      let isCheckingOnly = (photosProgress?.bytesTransferredInRun ?? 0) == 0
       if let ipm = photosProgress?.itemsPerMinute, ipm > 0 {
-        throughputParts.append(String(format: "%.1f items/min", ipm))
+        if isCheckingOnly {
+          throughputParts.append(String(format: "Checking %.0f/min", ipm))
+        } else {
+          throughputParts.append(String(format: "%.1f uploaded/min", ipm))
+        }
       }
-      if let bps = photosProgress?.bytesPerSecond, bps > 0 {
+      if !isCheckingOnly, let bps = photosProgress?.bytesPerSecond, bps > 0 {
         throughputParts.append(String(format: "%.1f MB/s", bps / 1_048_576.0))
       }
-      if let eta = photosProgress?.estimatedSecondsRemaining, eta > 1, isRunningPhotosTask {
+      if !isCheckingOnly, let eta = photosProgress?.estimatedSecondsRemaining, eta > 1, isRunningPhotosTask {
         let mins = Int(eta / 60)
         let secs = Int(eta) % 60
         throughputParts.append(mins > 0 ? "ETA ~\(mins)m \(secs)s" : "ETA ~\(secs)s")

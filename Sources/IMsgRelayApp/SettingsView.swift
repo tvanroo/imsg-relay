@@ -736,12 +736,17 @@ private struct PhotosArchiveView: View {
               .foregroundStyle(.secondary)
               Spacer()
               if let prog = vm.photosProgress {
+                let isCheckingOnly = prog.bytesTransferredInRun == 0
                 if let ipm = prog.itemsPerMinute, ipm > 0 {
-                  Text(String(format: "%.1f items/min", ipm))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                  Text(
+                    isCheckingOnly
+                      ? String(format: "Checking %.0f/min", ipm)
+                      : String(format: "%.1f uploaded/min", ipm)
+                  )
+                  .font(.caption.monospacedDigit())
+                  .foregroundStyle(.secondary)
                 }
-                if let bps = prog.bytesPerSecond, bps > 0 {
+                if !isCheckingOnly, let bps = prog.bytesPerSecond, bps > 0 {
                   Text(String(format: "%.1f MB/s", bps / 1_048_576.0))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
