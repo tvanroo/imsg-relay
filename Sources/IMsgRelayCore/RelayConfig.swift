@@ -1,5 +1,17 @@
 import Foundation
 
+public enum GmailTransportMode: String, Codable, Sendable, CaseIterable {
+  case gmailAPI
+  case imapAppPassword
+
+  public var displayName: String {
+    switch self {
+    case .gmailAPI: return "Google OAuth (Gmail API)"
+    case .imapAppPassword: return "IMAP + App Password (No Google Cloud setup)"
+    }
+  }
+}
+
 public enum GoogleAccountType: String, Codable, Sendable, CaseIterable {
   case workspace
   case personal
@@ -31,6 +43,9 @@ public struct RelayConfig: Codable, Sendable, Equatable {
   public var myHandles: [String]
   public var oauthClientID: String
   public var accountType: GoogleAccountType
+  public var gmailTransport: GmailTransportMode
+  public var imapHost: String
+  public var imapPort: Int
 
   // Older configurations relayed every service present in Messages.
   public var relayIMessages: Bool
@@ -86,6 +101,9 @@ public struct RelayConfig: Codable, Sendable, Equatable {
     myHandles: [String] = [],
     oauthClientID: String = "",
     accountType: GoogleAccountType = .workspace,
+    gmailTransport: GmailTransportMode = .gmailAPI,
+    imapHost: String = IMAPGmailClient.defaultGmailHost,
+    imapPort: Int = IMAPGmailClient.defaultIMAPPort,
     relayIMessages: Bool = true,
     relaySMS: Bool = true,
     restrictToSelectedServices: Bool = false,
@@ -125,6 +143,9 @@ public struct RelayConfig: Codable, Sendable, Equatable {
     self.myHandles = myHandles
     self.oauthClientID = oauthClientID
     self.accountType = accountType
+    self.gmailTransport = gmailTransport
+    self.imapHost = imapHost
+    self.imapPort = imapPort
     self.relayIMessages = relayIMessages
     self.relaySMS = relaySMS
     self.restrictToSelectedServices = restrictToSelectedServices
@@ -175,6 +196,11 @@ public struct RelayConfig: Codable, Sendable, Equatable {
       try c.decodeIfPresent(String.self, forKey: .oauthClientID) ?? defaults.oauthClientID
     self.accountType =
       try c.decodeIfPresent(GoogleAccountType.self, forKey: .accountType) ?? defaults.accountType
+    self.gmailTransport =
+      try c.decodeIfPresent(GmailTransportMode.self, forKey: .gmailTransport)
+      ?? defaults.gmailTransport
+    self.imapHost = try c.decodeIfPresent(String.self, forKey: .imapHost) ?? defaults.imapHost
+    self.imapPort = try c.decodeIfPresent(Int.self, forKey: .imapPort) ?? defaults.imapPort
     self.relayIMessages =
       try c.decodeIfPresent(Bool.self, forKey: .relayIMessages) ?? defaults.relayIMessages
     self.relaySMS = try c.decodeIfPresent(Bool.self, forKey: .relaySMS) ?? defaults.relaySMS

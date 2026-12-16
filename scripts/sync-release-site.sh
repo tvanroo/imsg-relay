@@ -62,7 +62,7 @@ codex-bws run MacRelay -- bash -lc '
   export CLOUDFLARE_API_TOKEN="$CLOUDFLARE_MAC_RELAY_API_TOKEN"
   export PUBLIC_TURNSTILE_SITE_KEY="$PROD_TURNSTILE_SITE_KEY"
   npm run build
-  npx wrangler pages deploy dist --project-name mac-relay-site --branch main --commit-dirty=true
+  npx --yes wrangler pages deploy dist --project-name mac-relay-site --branch main --commit-dirty=true
 '
 
 cd "$PLATFORM_DIR"

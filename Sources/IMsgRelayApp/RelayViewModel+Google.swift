@@ -7,8 +7,36 @@ extension RelayViewModel {
   private func googleClient(for account: GoogleDestination) -> GoogleOAuthClient {
     GoogleOAuthClient(
       namespace: account.keychainService, expectedEmail: account.config.userEmail,
-      messages: account.hasMessages, contacts: account.hasContacts,
+      messages: account.hasMessages && !account.usesIMAPForMessages, contacts: account.hasContacts,
       usePrimaryClientSecret: account.reusePrimaryClient, primaryClientID: config.oauthClientID)
+  }
+
+  private func imapCredentialStore(for account: GoogleDestination) -> IMAPCredentialStore {
+    IMAPCredentialStore(namespace: account.keychainService)
+  }
+
+  private func imapClient(for account: GoogleDestination) -> IMAPGmailClient {
+    IMAPGmailClient(
+      host: account.config.imapHost,
+      port: account.config.imapPort,
+      email: account.config.userEmail,
+      credentialStore: imapCredentialStore(for: account),
+      markAsRead: account.config.markAsRead
+    )
+  }
+
+  private func isAccountAuthenticated(_ account: GoogleDestination) async -> Bool {
+    if account.usesIMAPForMessages && !imapCredentialStore(for: account).hasAppPassword() {
+      return false
+    }
+    if account.requiresGoogleOAuth {
+      return await googleClient(for: account).isSignedIn(clientID: account.config.oauthClientID)
+    }
+    return account.usesIMAPForMessages
+  }
+
+  func hasSavedIMAPPassword(for account: GoogleDestination) -> Bool {
+    imapCredentialStore(for: account).hasAppPassword()
   }
 
   func loadAdditionalAccounts() async {
@@ -56,9 +84,11 @@ extension RelayViewModel {
     let generation = UUID()
     googleGenerations[id] = generation
     let auth = googleClient(for: account)
-    guard await auth.isSignedIn(clientID: account.config.oauthClientID) else {
+    guard await isAccountAuthenticated(account) else {
       googleConnected.remove(id)
-      googleStatuses[id] = "Reconnect this account."
+      googleStatuses[id] =
+        account.usesIMAPForMessages && !account.requiresGoogleOAuth
+        ? "Enter your IMAP App Password." : "Reconnect this account."
       return
     }
     googleConnected.insert(id)
@@ -75,8 +105,10 @@ extension RelayViewModel {
         // Never infer consent to historical delivery from a missing state file.
         try ledger.setLastProcessedRowID(messages.maxRowID())
       }
+      let gmailTransportClient: any GmailAPIClient =
+        account.usesIMAPForMessages ? imapClient(for: account) : LiveGmailClient(oauth: auth)
       let service = RelayService(
-        messageStore: messages, relayStore: ledger, gmailClient: LiveGmailClient(oauth: auth),
+        messageStore: messages, relayStore: ledger, gmailClient: gmailTransportClient,
         peopleClient: LivePeopleClient(oauth: auth), contactsDirectory: contactsDirectory,
         config: account.config
       ) { [weak self] event in
@@ -130,9 +162,9 @@ extension RelayViewModel {
     googleDestinations = next
   }
 
-  func saveGoogleDestination(_ draft: GoogleDestination, secret: String, authorize: Bool) async
-    -> Bool
-  {
+  func saveGoogleDestination(
+    _ draft: GoogleDestination, secret: String, imapAppPassword: String = "", authorize: Bool
+  ) async -> Bool {
     guard !googleBusy, !isAuthenticating, !googleStopping, googleStoreAvailable else {
       googleError = "Account settings are unavailable. Try reopening Mac Relay."
       return false
@@ -147,6 +179,10 @@ extension RelayViewModel {
       in: .whitespacesAndNewlines)
     account.config.oauthClientID = (draft.reusePrimaryClient ? config : draft.config)
       .oauthClientID.trimmingCharacters(in: .whitespacesAndNewlines)
+    account.config.imapHost = draft.config.imapHost.trimmingCharacters(in: .whitespacesAndNewlines)
+    if account.config.imapHost.isEmpty {
+      account.config.imapHost = IMAPGmailClient.defaultGmailHost
+    }
     account.config.restrictToSelectedServices = true
     let others = googleDestinations.filter { $0.id != id }
     do {
@@ -158,17 +194,36 @@ extension RelayViewModel {
       account.isEnabled = false
       let auth = googleClient(for: account)
       if let old, old.isEnabled { try await pauseBeforeChanging(old) }
-      if authorize {
-        _ = try await auth.authorizeInteractive(
-          clientID: account.config.oauthClientID,
-          clientSecret: account.reusePrimaryClient || secret.isEmpty ? nil : secret)
-      } else {
-        guard let old, old.config.oauthClientID == account.config.oauthClientID,
-          old.reusePrimaryClient == account.reusePrimaryClient,
-          old.hasMessages == account.hasMessages, old.hasContacts == account.hasContacts,
-          await auth.isSignedIn(clientID: account.config.oauthClientID)
-        else { throw GoogleSettingsError.reconnect }
+
+      if account.usesIMAPForMessages {
+        let store = imapCredentialStore(for: account)
+        let cleanedPassword = IMAPGmailClient.normalizeAppPassword(imapAppPassword)
+        if !cleanedPassword.isEmpty {
+          try await imapClient(for: account).testConnection(overridePassword: cleanedPassword)
+          try store.saveAppPassword(cleanedPassword)
+        } else if authorize || !store.hasAppPassword() {
+          guard store.hasAppPassword() else {
+            throw IMAPRelayError.missingCredentials
+          }
+          try await imapClient(for: account).testConnection()
+        }
       }
+
+      if account.requiresGoogleOAuth {
+        let alreadySignedIn = await auth.isSignedIn(clientID: account.config.oauthClientID)
+        let oauthNeeded =
+          authorize || old == nil || old?.config.oauthClientID != account.config.oauthClientID
+          || old?.reusePrimaryClient != account.reusePrimaryClient
+          || old?.usesIMAPForMessages != account.usesIMAPForMessages
+          || old?.hasMessages != account.hasMessages || old?.hasContacts != account.hasContacts
+          || !alreadySignedIn
+        if oauthNeeded {
+          _ = try await auth.authorizeInteractive(
+            clientID: account.config.oauthClientID,
+            clientSecret: account.reusePrimaryClient || secret.isEmpty ? nil : secret)
+        }
+      }
+
       var next = googleDestinations
       if let i = next.firstIndex(where: { $0.id == id }) {
         next[i] = account
@@ -200,7 +255,7 @@ extension RelayViewModel {
       var updated = account
       updated.isEnabled = true
       guard multiConfig.messagesGmailEnabled else { throw GoogleSettingsError.globalOff }
-      guard await googleClient(for: updated).isSignedIn(clientID: updated.config.oauthClientID)
+      guard await isAccountAuthenticated(updated)
       else {
         googleConnected.remove(account.id)
         throw GoogleSettingsError.reconnect
@@ -222,6 +277,7 @@ extension RelayViewModel {
       // Keep a disabled row if local Keychain cleanup fails, so removal can be retried.
       try await pauseBeforeChanging(account)
       try await googleClient(for: account).removeDestinationCredentials()
+      imapCredentialStore(for: account).deleteAppPassword()
       googleConnected.remove(account.id)
       try persistGoogle(googleDestinations.filter { $0.id != account.id })
       googleStatuses[account.id] = nil

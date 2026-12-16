@@ -46,6 +46,16 @@ public struct GoogleDestination: Identifiable, Codable, Equatable, Sendable {
   public var hasMessages: Bool { config.relayIMessages || config.relaySMS }
   public var hasContacts: Bool { config.enableContactEnrichmentSync }
 
+  public var usesIMAPForMessages: Bool {
+    hasMessages && config.gmailTransport == .imapAppPassword
+  }
+
+  /// Whether this account requires a Google OAuth client (either Gmail API for messages,
+  /// or non-restricted Contacts-only OAuth for contact enrichment).
+  public var requiresGoogleOAuth: Bool {
+    (hasMessages && config.gmailTransport == .gmailAPI) || hasContacts
+  }
+
   /// Editing the display name must preserve access. Changing the recipient must
   /// never reuse another account's OAuth grants, thread IDs or delivery cursor.
   private var storageID: String {
@@ -188,8 +198,10 @@ public struct GoogleDestinationsStore: Sendable {
       guard parts.count == 2, !parts.contains(""), !email.contains(where: \.isWhitespace) else {
         throw GoogleDestinationError.missingAccount
       }
-      guard !config.oauthClientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-        throw GoogleDestinationError.missingClient
+      if destination.requiresGoogleOAuth {
+        guard !config.oauthClientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+          throw GoogleDestinationError.missingClient
+        }
       }
       guard destination.hasMessages || destination.hasContacts else {
         throw GoogleDestinationError.missingSources

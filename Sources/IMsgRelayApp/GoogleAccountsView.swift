@@ -250,13 +250,20 @@ private struct GoogleAccountEditor: View {
   private let original: GoogleDestination?
   @State private var draft: GoogleDestination
   @State private var secret = ""
+  @State private var imapPassword = ""
+  @State private var showAdvancedIMAP = false
   @State private var reconnect = false
   @State private var signInTask: Task<Void, Never>?
 
   init(vm: RelayViewModel, account: GoogleDestination) {
     self.vm = vm
-    original = vm.googleDestinations.first { $0.id == account.id }
-    _draft = State(initialValue: account)
+    let existing = vm.googleDestinations.first { $0.id == account.id }
+    original = existing
+    var initial = account
+    if existing == nil && initial.config.accountType == .personal {
+      initial.config.gmailTransport = .imapAppPassword
+    }
+    _draft = State(initialValue: initial)
   }
 
   private var clientID: String {
@@ -266,7 +273,11 @@ private struct GoogleAccountEditor: View {
 
   private var needsSignIn: Bool {
     guard let original, vm.googleConnected.contains(draft.id) else { return true }
-    return reconnect || !secret.isEmpty || draft.reusePrimaryClient != original.reusePrimaryClient
+    return reconnect || !secret.isEmpty || !imapPassword.isEmpty
+      || draft.reusePrimaryClient != original.reusePrimaryClient
+      || draft.config.gmailTransport != original.config.gmailTransport
+      || draft.config.imapHost != original.config.imapHost
+      || draft.config.imapPort != original.config.imapPort
       || clientID != original.config.oauthClientID || draft.hasMessages != original.hasMessages
       || draft.hasContacts != original.hasContacts
   }
@@ -290,6 +301,12 @@ private struct GoogleAccountEditor: View {
     let others = vm.googleDestinations.filter { $0.id != candidate.id }
     do {
       try GoogleDestinationsStore.validate(others + [candidate], primaryEmail: vm.config.userEmail)
+      if candidate.usesIMAPForMessages
+        && IMAPGmailClient.normalizeAppPassword(imapPassword).isEmpty
+        && !vm.hasSavedIMAPPassword(for: candidate)
+      {
+        return "Enter your 16-character Google App Password (or IMAP password)."
+      }
       return nil
     } catch {
       return error.localizedDescription
@@ -365,38 +382,91 @@ private struct GoogleAccountEditor: View {
         Text("Workspace").tag(GoogleAccountType.workspace)
       }
       .pickerStyle(.segmented)
+      .onChange(of: draft.config.accountType) { _, newType in
+        if original == nil {
+          draft.config.gmailTransport = newType == .personal ? .imapAppPassword : .gmailAPI
+        }
+      }
     }
   }
 
   private var authenticationFields: some View {
-    Section("Google sign-in") {
-      Link(
-        "How to set up Google sign-in",
-        destination: URL(
-          string:
-            "https://github.com/tvanroo/imsg-relay/blob/main/docs/OAUTH_SETUP.md")!)
-      Toggle("Use the same sign-in setup as my primary account", isOn: $draft.reusePrimaryClient)
-        .disabled(!draft.reusePrimaryClient && vm.config.oauthClientID.isEmpty)
-        .onChange(of: draft.reusePrimaryClient) { _, _ in
-          secret = ""
-          draft.config.oauthClientID = ""
+    Group {
+      if draft.hasMessages {
+        Section("Mail delivery method") {
+          Picker("Delivery", selection: $draft.config.gmailTransport) {
+            Text("IMAP + App Password (No Google Cloud)").tag(GmailTransportMode.imapAppPassword)
+            Text("Google OAuth (Gmail API)").tag(GmailTransportMode.gmailAPI)
+          }
+
+          if draft.usesIMAPForMessages {
+            SecureField(
+              "App password",
+              text: $imapPassword,
+              prompt: Text(
+                vm.hasSavedIMAPPassword(for: prepared)
+                  ? "Saved in Keychain (enter to replace)"
+                  : "16-character Google App Password"
+              )
+            )
+            Link(
+              "Create a Google App Password →",
+              destination: URL(string: "https://myaccount.google.com/apppasswords")!
+            )
+            Text(
+              "Archives messages directly into your Gmail labels over TLS IMAP (imap.gmail.com:993). No Google Cloud project, no OAuth verification, and no 7-day token expiry. Requires 2-Step Verification on your Google account."
+            )
+            .font(.callout)
+            .foregroundStyle(.secondary)
+
+            DisclosureGroup("Custom IMAP server (optional)", isExpanded: $showAdvancedIMAP) {
+              TextField(
+                "IMAP host", text: $draft.config.imapHost, prompt: Text("imap.gmail.com"))
+                .autocorrectionDisabled()
+              TextField("IMAP port", value: $draft.config.imapPort, format: .number)
+            }
+          }
         }
-      if !draft.reusePrimaryClient {
-        TextField(
-          "Desktop client ID", text: $draft.config.oauthClientID,
-          prompt: Text("…apps.googleusercontent.com"))
-        SecureField(
-          "Client secret", text: $secret, prompt: Text("If required by your OAuth client"))
       }
-      if draft.config.accountType == .personal {
-        Text(
-          "Personal Gmail needs an external OAuth client. An internal Workspace client can only sign in members of its organization."
-        )
-        .font(.callout).foregroundStyle(.secondary)
-      }
-      if original != nil && vm.googleConnected.contains(draft.id) {
-        Toggle("Sign in again", isOn: $reconnect)
-          .disabled(!reconnect && needsSignIn)
+
+      if draft.requiresGoogleOAuth {
+        Section(draft.usesIMAPForMessages ? "Google Contacts sign-in (non-restricted)" : "Google sign-in") {
+          if draft.usesIMAPForMessages {
+            Text(
+              "Because messages are delivered via IMAP, Google sign-in here only requests non-restricted Google Contacts access (no Gmail API scopes)."
+            )
+            .font(.callout)
+            .foregroundStyle(.secondary)
+          }
+          Link(
+            "How to set up Google sign-in",
+            destination: URL(
+              string:
+                "https://github.com/tvanroo/imsg-relay/blob/main/docs/OAUTH_SETUP.md")!)
+          Toggle("Use the same sign-in setup as my primary account", isOn: $draft.reusePrimaryClient)
+            .disabled(!draft.reusePrimaryClient && vm.config.oauthClientID.isEmpty)
+            .onChange(of: draft.reusePrimaryClient) { _, _ in
+              secret = ""
+              draft.config.oauthClientID = ""
+            }
+          if !draft.reusePrimaryClient {
+            TextField(
+              "Desktop client ID", text: $draft.config.oauthClientID,
+              prompt: Text("…apps.googleusercontent.com"))
+            SecureField(
+              "Client secret", text: $secret, prompt: Text("If required by your OAuth client"))
+          }
+          if draft.config.accountType == .personal && !draft.usesIMAPForMessages {
+            Text(
+              "Personal Gmail with Gmail API needs an external OAuth client. Switch to IMAP + App Password above to skip Google Cloud setup."
+            )
+            .font(.callout).foregroundStyle(.secondary)
+          }
+          if original != nil && vm.googleConnected.contains(draft.id) {
+            Toggle("Sign in again", isOn: $reconnect)
+              .disabled(!reconnect && needsSignIn)
+          }
+        }
       }
     }
   }
@@ -427,14 +497,24 @@ private struct GoogleAccountEditor: View {
         }
         .keyboardShortcut(.cancelAction)
         .disabled(vm.googleBusy && signInTask == nil)
-        Button(needsSignIn ? "Sign in with Google…" : "Save") {
+        Button(
+          !needsSignIn
+            ? "Save"
+            : (draft.requiresGoogleOAuth ? "Sign in with Google…" : "Verify IMAP & Save")
+        ) {
           let account = prepared
           let authorize = needsSignIn
+          let passwordToSave = imapPassword
           signInTask = Task {
             defer { signInTask = nil }
             let saved = await vm.saveGoogleDestination(
-              account, secret: account.reusePrimaryClient ? "" : secret, authorize: authorize)
+              account,
+              secret: account.reusePrimaryClient ? "" : secret,
+              imapAppPassword: passwordToSave,
+              authorize: authorize
+            )
             secret = ""
+            imapPassword = ""
             if saved { dismiss() }
           }
         }
