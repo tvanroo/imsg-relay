@@ -2,7 +2,9 @@ import Foundation
 import RelayCore
 
 #if os(macOS)
+  import AppKit
   import CoreLocation
+  import ImageIO
   import Photos
   import UniformTypeIdentifiers
 #endif
@@ -11,12 +13,37 @@ public protocol PhotosLibraryProviding: Sendable {
   func authorizationStatus() async -> PhotosAuthorizationState
   func requestAuthorizationIfNeeded() async -> PhotosAuthorizationState
   func fetchAssets(albumName: String?) async throws -> [PhotosAssetDescriptor]
+  func fetchRecentAssets(limit: Int) async throws -> [PhotosAssetDescriptor]
+  func fetchAsset(localIdentifier: String) async throws -> PhotosAssetDescriptor?
   func exportResource(
     _ resource: PhotosResourceDescriptor,
     forAssetID assetID: String,
     to destinationURL: URL,
     allowNetworkAccess: Bool
   ) async throws
+  func loadLocalCachedPreviewData(
+    forAssetID assetID: String,
+    maxPixelDimension: Int
+  ) async throws -> Data?
+}
+
+extension PhotosLibraryProviding {
+  public func fetchRecentAssets(limit: Int) async throws -> [PhotosAssetDescriptor] {
+    let all = try await fetchAssets(albumName: nil)
+    return Array(all.sorted { $0.creationDate > $1.creationDate }.prefix(max(1, limit)))
+  }
+
+  public func fetchAsset(localIdentifier: String) async throws -> PhotosAssetDescriptor? {
+    let all = try await fetchAssets(albumName: nil)
+    return all.first(where: { $0.localIdentifier == localIdentifier })
+  }
+
+  public func loadLocalCachedPreviewData(
+    forAssetID assetID: String,
+    maxPixelDimension: Int
+  ) async throws -> Data? {
+    nil
+  }
 }
 
 #if os(macOS)
@@ -126,6 +153,65 @@ public protocol PhotosLibraryProviding: Sendable {
       return descriptors
     }
 
+    public func fetchRecentAssets(limit: Int) async throws -> [PhotosAssetDescriptor] {
+      let auth = await authorizationStatus()
+      guard auth.canReadAssets else {
+        throw PhotosExtractionError.permissionDenied
+      }
+      let options = PHFetchOptions()
+      options.includeHiddenAssets = false
+      options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+      options.fetchLimit = max(1, min(limit, 1000))
+      let result = PHAsset.fetchAssets(with: options)
+      var descriptors: [PhotosAssetDescriptor] = []
+      descriptors.reserveCapacity(result.count)
+      result.enumerateObjects { phAsset, _, _ in
+        descriptors.append(Self.buildFastDescriptor(for: phAsset))
+      }
+      return descriptors
+    }
+
+    public func fetchAsset(localIdentifier: String) async throws -> PhotosAssetDescriptor? {
+      let auth = await authorizationStatus()
+      guard auth.canReadAssets else {
+        throw PhotosExtractionError.permissionDenied
+      }
+      let result = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
+      guard let phAsset = result.firstObject else {
+        return nil
+      }
+      return Self.buildFastDescriptor(for: phAsset)
+    }
+
+    private static func buildFastDescriptor(for phAsset: PHAsset) -> PhotosAssetDescriptor {
+      let phResources = PHAssetResource.assetResources(for: phAsset)
+      let resourceDescriptors = Self.mapResources(phResources)
+      let loc = phAsset.location
+      return PhotosAssetDescriptor(
+        localIdentifier: phAsset.localIdentifier,
+        creationDate: phAsset.creationDate ?? phAsset.modificationDate
+          ?? Date(timeIntervalSince1970: 0),
+        modificationDate: phAsset.modificationDate,
+        mediaType: Self.mapMediaType(phAsset.mediaType),
+        mediaSubtypes: Self.mapMediaSubtypes(phAsset.mediaSubtypes),
+        isFavorite: phAsset.isFavorite,
+        isHidden: phAsset.isHidden,
+        isTrashed: false,
+        latitude: loc?.coordinate.latitude,
+        longitude: loc?.coordinate.longitude,
+        altitude: loc?.altitude,
+        pixelWidth: phAsset.pixelWidth > 0 ? phAsset.pixelWidth : nil,
+        pixelHeight: phAsset.pixelHeight > 0 ? phAsset.pixelHeight : nil,
+        albumNames: [],
+        caption: nil,
+        title: nil,
+        keywords: [],
+        faceRegions: [],
+        metadataEnrichmentStatus: .notRequested,
+        resources: resourceDescriptors
+      )
+    }
+
     public func exportResource(
       _ resource: PhotosResourceDescriptor,
       forAssetID assetID: String,
@@ -187,6 +273,114 @@ public protocol PhotosLibraryProviding: Sendable {
           }
         }
       }
+    }
+
+    public func loadLocalCachedPreviewData(
+      forAssetID assetID: String,
+      maxPixelDimension: Int
+    ) async throws -> Data? {
+      let auth = await authorizationStatus()
+      guard auth.canReadAssets else {
+        throw PhotosExtractionError.permissionDenied
+      }
+      let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil)
+      guard let phAsset = fetchResult.firstObject else {
+        return nil
+      }
+      let clampedDim = max(64, min(maxPixelDimension, 2048))
+      let targetSize = CGSize(width: clampedDim, height: clampedDim)
+
+      // Try locally cached high-quality preview first, then fall back to fast local thumbnail.
+      // Strictly isNetworkAccessAllowed = false so we NEVER trigger iCloud downloads.
+      for deliveryMode in [PHImageRequestOptionsDeliveryMode.highQualityFormat, .fastFormat] {
+        if let cgImage = await Self.requestLocalCachedCGImage(
+          for: phAsset,
+          targetSize: targetSize,
+          deliveryMode: deliveryMode
+        ) {
+          if let data = Self.encodeJPEGWithAssetMetadata(cgImage: cgImage, asset: phAsset) {
+            return data
+          }
+        }
+      }
+      return nil
+    }
+
+    private static func requestLocalCachedCGImage(
+      for asset: PHAsset,
+      targetSize: CGSize,
+      deliveryMode: PHImageRequestOptionsDeliveryMode
+    ) async -> CGImage? {
+      let options = PHImageRequestOptions()
+      options.isNetworkAccessAllowed = false
+      options.deliveryMode = deliveryMode
+      options.resizeMode = .fast
+      options.isSynchronous = false
+
+      return await withCheckedContinuation { continuation in
+        let lock = NSLock()
+        var resumed = false
+        PHImageManager.default().requestImage(
+          for: asset,
+          targetSize: targetSize,
+          contentMode: .aspectFit,
+          options: options
+        ) { image, _ in
+          lock.lock()
+          defer { lock.unlock() }
+          guard !resumed else { return }
+          resumed = true
+          let cgImage = image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+          continuation.resume(returning: cgImage)
+        }
+      }
+    }
+
+    private static func encodeJPEGWithAssetMetadata(cgImage: CGImage, asset: PHAsset) -> Data? {
+      let outData = NSMutableData()
+      guard
+        let destination = CGImageDestinationCreateWithData(
+          outData,
+          UTType.jpeg.identifier as CFString,
+          1,
+          nil
+        )
+      else {
+        return nil
+      }
+      var props: [CFString: Any] = [
+        kCGImageDestinationLossyCompressionQuality: 0.85
+      ]
+      if let creationDate = asset.creationDate {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
+        let exifDate = formatter.string(from: creationDate)
+        props[kCGImagePropertyExifDictionary] = [
+          kCGImagePropertyExifDateTimeOriginal: exifDate,
+          kCGImagePropertyExifDateTimeDigitized: exifDate,
+        ]
+      }
+      if let location = asset.location {
+        let lat = location.coordinate.latitude
+        let lon = location.coordinate.longitude
+        var gps: [CFString: Any] = [
+          kCGImagePropertyGPSLatitude: abs(lat),
+          kCGImagePropertyGPSLatitudeRef: lat >= 0 ? "N" : "S",
+          kCGImagePropertyGPSLongitude: abs(lon),
+          kCGImagePropertyGPSLongitudeRef: lon >= 0 ? "E" : "W",
+        ]
+        if location.verticalAccuracy >= 0 {
+          gps[kCGImagePropertyGPSAltitude] = abs(location.altitude)
+          gps[kCGImagePropertyGPSAltitudeRef] = location.altitude >= 0 ? 0 : 1
+        }
+        props[kCGImagePropertyGPSDictionary] = gps
+      }
+      CGImageDestinationAddImage(destination, cgImage, props as CFDictionary)
+      guard CGImageDestinationFinalize(destination) else {
+        return nil
+      }
+      return outData as Data
     }
 
     private static func mapStatus(_ status: PHAuthorizationStatus) -> PhotosAuthorizationState {

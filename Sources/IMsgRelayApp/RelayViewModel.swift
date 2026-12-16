@@ -243,6 +243,24 @@ final class RelayViewModel: ObservableObject {
       if multiConfig.photos.enabled && multiConfig.photos.liveWatchEnabled {
         startPhotosObserverIfAuthorized(pipeline: pipe)
       }
+      await checkAndResumePhotosBackfillIfNeeded()
+    }
+  }
+
+  private func checkAndResumePhotosBackfillIfNeeded() async {
+    guard multiConfig.photos.enabled,
+      photosAuthorization.canReadAssets,
+      !isRunningPhotosTask,
+      !UserDefaults.standard.bool(forKey: "photosBackfillUserPaused")
+    else { return }
+    let hasCheckpoint = (try? PhotosInventoryStore().loadBackfillCheckpoint()) != nil
+    let shouldResume = UserDefaults.standard.bool(forKey: "photosBackfillShouldResume")
+    let counts = try? PhotosInventoryStore().countsSummary()
+    let hasPending = (counts?.pendingCount ?? 0) + (counts?.discoveredCount ?? 0) > 0
+    let needsBaseline = (counts?.totalBaseline ?? 0) == 0
+    if hasCheckpoint || shouldResume || hasPending || needsBaseline {
+      appendEvent(.info, "Auto-resuming Photos baseline/backfill after launch.")
+      runPhotosBackfill()
     }
   }
 
@@ -754,6 +772,8 @@ final class RelayViewModel: ObservableObject {
 
   func pausePhotosPipeline() {
     isPhotosPaused = true
+    UserDefaults.standard.set(true, forKey: "photosBackfillUserPaused")
+    UserDefaults.standard.set(false, forKey: "photosBackfillShouldResume")
     photosPipelineState = .paused
     photosTaskMessage = "Paused by user (checkpoint preserved)"
     if let pipe = photosPipeline {
@@ -867,6 +887,8 @@ final class RelayViewModel: ObservableObject {
     guard !isRunningPhotosTask else { return }
     isRunningPhotosTask = true
     isPhotosPaused = false
+    UserDefaults.standard.set(false, forKey: "photosBackfillUserPaused")
+    UserDefaults.standard.set(true, forKey: "photosBackfillShouldResume")
     photosPipelineState = .syncing
     photosErrorMessage = nil
     photosTaskMessage = "Scanning Apple Photos library & running backfill…"
@@ -897,6 +919,9 @@ final class RelayViewModel: ObservableObject {
           photosTaskMessage =
             "\(snap.state.displayLabel): created=\(report.revisionsCreated), remaining pending will auto-resume."
         } else {
+          if report.pendingAssets == 0 {
+            UserDefaults.standard.set(false, forKey: "photosBackfillShouldResume")
+          }
           photosTaskMessage =
             "Backfill finished: created=\(report.revisionsCreated), skipped=\(report.skippedIdentical), pending=\(report.pendingAssets)"
         }

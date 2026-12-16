@@ -381,11 +381,7 @@ public final class PhotosSourceAdapter: PhotosSourceReading, @unchecked Sendable
   }
 
   public func listPhotos() async throws -> [NormalizedSourceRecord] {
-    let auth = await provider.authorizationStatus()
-    guard auth.canReadAssets else {
-      throw MCPErrorPayload.tccRequired()
-    }
-    let assets = try await provider.fetchAssets(albumName: nil)
+    let assets = try await fetchRecentAuthorizedAssets(limit: 250)
     return assets.compactMap(PhotosProjectionHelper.normalize(asset:))
       .sorted(by: NormalizedSourceRecord.newestFirstOrder)
   }
@@ -393,16 +389,14 @@ public final class PhotosSourceAdapter: PhotosSourceReading, @unchecked Sendable
   public func readPhoto(matching keyMatch: MCPRecordKeyMatch) async throws
     -> NormalizedSourceRecord?
   {
-    let assets = try await fetchAuthorizedAssets()
-    guard let matched = assets.first(where: { keyMatch.matches($0.localIdentifier) }) else {
+    guard let matched = try await fetchAuthorizedAsset(matching: keyMatch) else {
       return nil
     }
     return PhotosProjectionHelper.normalize(asset: matched)
   }
 
   public func loadLocalStillImageData(matching keyMatch: MCPRecordKeyMatch) async throws -> Data {
-    let assets = try await fetchAuthorizedAssets()
-    guard let asset = assets.first(where: { keyMatch.matches($0.localIdentifier) }),
+    guard let asset = try await fetchAuthorizedAsset(matching: keyMatch),
       !asset.isHidden, !asset.isTrashed
     else {
       throw MCPErrorPayload.itemUnavailable()
@@ -420,38 +414,74 @@ public final class PhotosSourceAdapter: PhotosSourceReading, @unchecked Sendable
     guard !PhotosProjectionHelper.isRawResource(resource) else {
       throw MCPErrorPayload.previewBlocked()
     }
-    guard resource.isLocallyAvailable else {
-      throw MCPErrorPayload.itemUnavailable()
+
+    if resource.isLocallyAvailable {
+      let tempURL = FileManager.default.temporaryDirectory
+        .appendingPathComponent("mr-preview-\(UUID().uuidString)")
+      defer { try? FileManager.default.removeItem(at: tempURL) }
+
+      do {
+        try await provider.exportResource(
+          resource,
+          forAssetID: asset.localIdentifier,
+          to: tempURL,
+          allowNetworkAccess: false
+        )
+        return try Data(contentsOf: tempURL)
+      } catch PhotosExtractionError.permissionDenied {
+        throw MCPErrorPayload.tccRequired()
+      } catch PhotosExtractionError.cloudOriginalMissing {
+        // Fall through to locally cached preview thumbnail below.
+      } catch {
+        // Fall through to locally cached preview thumbnail below.
+      }
     }
 
-    let tempURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("mr-preview-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: tempURL) }
-
     do {
-      try await provider.exportResource(
-        resource,
+      if let cachedPreview = try await provider.loadLocalCachedPreviewData(
         forAssetID: asset.localIdentifier,
-        to: tempURL,
-        allowNetworkAccess: false
-      )
-      return try Data(contentsOf: tempURL)
+        maxPixelDimension: PhotoPreviewSanitizer.maxPixelDimension
+      ), !cachedPreview.isEmpty {
+        return cachedPreview
+      }
     } catch PhotosExtractionError.permissionDenied {
       throw MCPErrorPayload.tccRequired()
-    } catch PhotosExtractionError.cloudOriginalMissing {
-      throw MCPErrorPayload.itemUnavailable()
     } catch {
       throw MCPErrorPayload.itemUnavailable()
     }
+
+    throw MCPErrorPayload.itemUnavailable()
   }
 
-  private func fetchAuthorizedAssets() async throws -> [PhotosAssetDescriptor] {
+  private func fetchRecentAuthorizedAssets(limit: Int) async throws -> [PhotosAssetDescriptor] {
     let auth = await provider.authorizationStatus()
     guard auth.canReadAssets else {
       throw MCPErrorPayload.tccRequired()
     }
     do {
-      return try await provider.fetchAssets(albumName: nil)
+      return try await provider.fetchRecentAssets(limit: limit)
+    } catch PhotosExtractionError.permissionDenied {
+      throw MCPErrorPayload.tccRequired()
+    }
+  }
+
+  private func fetchAuthorizedAsset(matching keyMatch: MCPRecordKeyMatch) async throws
+    -> PhotosAssetDescriptor?
+  {
+    let auth = await provider.authorizationStatus()
+    guard auth.canReadAssets else {
+      throw MCPErrorPayload.tccRequired()
+    }
+    do {
+      if case .exact(let rawID) = keyMatch {
+        return try await provider.fetchAsset(localIdentifier: rawID)
+      }
+      let recent = try await provider.fetchRecentAssets(limit: 500)
+      if let found = recent.first(where: { keyMatch.matches($0.localIdentifier) }) {
+        return found
+      }
+      let all = try await provider.fetchAssets(albumName: nil)
+      return all.first(where: { keyMatch.matches($0.localIdentifier) })
     } catch PhotosExtractionError.permissionDenied {
       throw MCPErrorPayload.tccRequired()
     }
