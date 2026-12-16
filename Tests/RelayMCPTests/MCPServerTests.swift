@@ -190,7 +190,7 @@ struct MCPServerTests {
     )
     let sourcesStructured = try #require(sourcesResp["result"]?["structuredContent"])
     try MCPToolCatalog.validateOutput(sourcesStructured, for: .sourcesList)
-    #expect(sourcesStructured["sources"]?.arrayValue?.count == 5)
+    #expect(sourcesStructured["sources"]?.arrayValue?.count == 6)
     #expect(sourcesResp["result"]?["resultType"] == .string("complete"))
 
     let msgsResp = try await MCPTestFixtures.callServer(

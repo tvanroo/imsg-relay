@@ -274,7 +274,7 @@ struct MCPServerGuardsTests {
 
     let second = try MCPJSONValue.parse(lines[1])
     #expect(second["id"] == .int(2))
-    #expect(second["result"]?["structuredContent"]?["sources"]?.arrayValue?.count == 5)
+    #expect(second["result"]?["structuredContent"]?["sources"]?.arrayValue?.count == 6)
   }
 
   @Test("MCPStdioTransport exits promptly when cancelled while stdin remains open")

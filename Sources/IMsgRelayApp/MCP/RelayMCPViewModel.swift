@@ -33,16 +33,18 @@ extension MCPSource {
     case .notes: return "Notes"
     case .voiceMemos: return "Voice Memos"
     case .contacts: return "Contacts"
+    case .immich: return "Immich"
     }
   }
 
   var descriptionText: String {
     switch self {
     case .messages: return "Read-only iMessage & SMS text history from chat.db"
-    case .photos: return "Still photo metadata and optional EXIF-stripped JPEG previews"
+    case .photos: return "Apple Photos metadata, GPS, on-device ML/OCR tags, and JPEG previews"
     case .notes: return "Apple Notes text & folder metadata from NoteStore.sqlite"
     case .voiceMemos: return "Voice Memos metadata and available transcripts"
     case .contacts: return "Apple Contacts names, handles, and email addresses"
+    case .immich: return "Self-hosted Immich library with CLIP smart search, EXIF/GPS, and fast LAN thumbnails"
     }
   }
 
@@ -53,6 +55,7 @@ extension MCPSource {
     case .notes: return "note.text"
     case .voiceMemos: return "waveform"
     case .contacts: return "person.crop.circle"
+    case .immich: return "photo.stack"
     }
   }
 
@@ -63,6 +66,7 @@ extension MCPSource {
     case .notes: return .orange
     case .voiceMemos: return .red
     case .contacts: return .green
+    case .immich: return .indigo
     }
   }
 
@@ -74,6 +78,8 @@ extension MCPSource {
       return "Photos Access"
     case .contacts:
       return "Contacts Access"
+    case .immich:
+      return "Immich API Destination"
     }
   }
 }

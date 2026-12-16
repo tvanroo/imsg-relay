@@ -75,8 +75,11 @@ public struct MCPPolicySnapshot: Codable, Equatable, Sendable {
     return true
   }
 
-  public func isPhotoPreviewAllowed(for caller: MCPCallerKind) -> Bool {
-    guard isAllowed(source: .photos, for: caller), photoPreviewAllowed else {
+  public func isPhotoPreviewAllowed(
+    for caller: MCPCallerKind,
+    source: MCPSource = .photos
+  ) -> Bool {
+    guard isAllowed(source: source, for: caller), photoPreviewAllowed else {
       return false
     }
     return caller.allowsPreview

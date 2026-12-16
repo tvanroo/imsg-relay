@@ -33,8 +33,8 @@ public enum MCPValidatedToolArguments: Sendable, Equatable {
   case itemsList(source: MCPSource, limit: Int, cursor: String?)
   case itemsSearch(source: MCPSource, query: String, limit: Int, cursor: String?)
   case itemRead(source: MCPSource, id: String)
-  case photoPreview(id: String)
-  case photosContactSheet(ids: [String]?, limit: Int)
+  case photoPreview(source: MCPSource, id: String)
+  case photosContactSheet(source: MCPSource, ids: [String]?, limit: Int)
 }
 
 public enum MCPToolValidationError: Error, Equatable, Sendable {
@@ -235,7 +235,7 @@ private enum MCPToolSchemaBuilder {
     "type": .string("object"),
     "additionalProperties": .bool(false),
     "properties": .object([
-      "source": .object(["const": .string("photos")]),
+      "source": enumSchema(["photos", "immich"]),
       "id": idSchema,
     ]),
     "required": .array([.string("source"), .string("id")]),
@@ -296,6 +296,17 @@ private enum MCPToolSchemaBuilder {
           ),
           detailSchema(
             source: "photos",
+            extraProperties: [
+              "mediaType": enumSchema(["image", "video", "live", "raw"]),
+              "width": intSchema(min: 1, max: MCPToolCatalog.maxIntegerValue),
+              "height": intSchema(min: 1, max: MCPToolCatalog.maxIntegerValue),
+              "albumNames": arrayOfStrings(minItems: 0, maxItems: 10, minLength: 1, maxLength: 100),
+              "truncated": .object(["type": .string("boolean")]),
+            ],
+            extraRequired: ["mediaType", "width", "height", "albumNames", "truncated"]
+          ),
+          detailSchema(
+            source: "immich",
             extraProperties: [
               "mediaType": enumSchema(["image", "video", "live", "raw"]),
               "width": intSchema(min: 1, max: MCPToolCatalog.maxIntegerValue),
@@ -381,7 +392,7 @@ private enum MCPToolSchemaBuilder {
     "type": .string("object"),
     "additionalProperties": .bool(false),
     "properties": .object([
-      "source": .object(["const": .string("photos")]),
+      "source": enumSchema(["photos", "immich"]),
       "ids": .object([
         "type": .string("array"),
         "items": idSchema,

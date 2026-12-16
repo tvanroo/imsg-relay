@@ -222,6 +222,10 @@ private struct LocalSourceRow: View {
         }
         .controlSize(.small)
         .accessibilityLabel("Open Contacts Privacy Settings")
+      case .immich:
+        Text("Configure in Destinations")
+          .font(.caption2)
+          .foregroundStyle(.secondary)
       case .messages, .notes, .voiceMemos:
         Button("System Settings") {
           vm.openFullDiskAccessSettings()

@@ -109,6 +109,7 @@ public struct MCPPhotoDetail: Codable, Equatable, Sendable {
   public let truncated: Bool
 
   public init(
+    source: MCPSource = .photos,
     id: String,
     when: String?,
     title: String,
@@ -120,7 +121,7 @@ public struct MCPPhotoDetail: Codable, Equatable, Sendable {
     albumNames: [String],
     truncated: Bool
   ) {
-    self.source = .photos
+    self.source = source
     self.id = id
     self.when = when
     let titleRes = truncateUTF8OrChars(title, maxCharacters: 160)
@@ -354,6 +355,7 @@ public enum MCPItemDetail: Codable, Equatable, Sendable {
   case notes(MCPNoteDetail)
   case voiceMemos(MCPVoiceMemoDetail)
   case contacts(MCPContactDetail)
+  case immich(MCPPhotoDetail)
 
   private enum SourceDiscriminatorKey: String, CodingKey {
     case source
@@ -373,6 +375,8 @@ public enum MCPItemDetail: Codable, Equatable, Sendable {
       self = .voiceMemos(try MCPVoiceMemoDetail(from: decoder))
     case .contacts:
       self = .contacts(try MCPContactDetail(from: decoder))
+    case .immich:
+      self = .immich(try MCPPhotoDetail(from: decoder))
     }
   }
 
@@ -388,6 +392,8 @@ public enum MCPItemDetail: Codable, Equatable, Sendable {
       try detail.encode(to: encoder)
     case .contacts(let detail):
       try detail.encode(to: encoder)
+    case .immich(let detail):
+      try detail.encode(to: encoder)
     }
   }
 
@@ -398,6 +404,7 @@ public enum MCPItemDetail: Codable, Equatable, Sendable {
     case .notes: return .notes
     case .voiceMemos: return .voiceMemos
     case .contacts: return .contacts
+    case .immich: return .immich
     }
   }
 
@@ -408,6 +415,7 @@ public enum MCPItemDetail: Codable, Equatable, Sendable {
     case .notes(let d): return d.id
     case .voiceMemos(let d): return d.id
     case .contacts(let d): return d.id
+    case .immich(let d): return d.id
     }
   }
 }

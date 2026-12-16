@@ -51,18 +51,19 @@ enum MCPToolValidator {
     case .photoPreview:
       try rejectUnexpectedKeys(in: dict, allowed: ["source", "id"])
       let source = try requireSource(in: dict)
-      guard source == .photos else {
-        throw MCPToolValidationError.invalidArguments("photo_preview requires source=photos")
+      guard source == .photos || source == .immich else {
+        throw MCPToolValidationError.invalidArguments(
+          "photo_preview requires source=photos or source=immich")
       }
       let id = try requireID(in: dict)
-      return .photoPreview(id: id)
+      return .photoPreview(source: source, id: id)
 
     case .photosContactSheet:
       try rejectUnexpectedKeys(in: dict, allowed: ["source", "ids", "limit"])
       let source = try requireSource(in: dict)
-      guard source == .photos else {
+      guard source == .photos || source == .immich else {
         throw MCPToolValidationError.invalidArguments(
-          "photos_contact_sheet requires source=photos")
+          "photos_contact_sheet requires source=photos or source=immich")
       }
       var parsedIDs: [String]? = nil
       if let idsVal = dict["ids"] {
@@ -85,7 +86,7 @@ enum MCPToolValidator {
         }
         limit = Int(n)
       }
-      return .photosContactSheet(ids: parsedIDs, limit: limit)
+      return .photosContactSheet(source: source, ids: parsedIDs, limit: limit)
     }
   }
 
@@ -96,7 +97,7 @@ enum MCPToolValidator {
     switch tool {
     case .sourcesList:
       try requireExactKeys(dict, keys: ["sources"])
-      guard let sources = dict["sources"]?.arrayValue, sources.count <= 5 else {
+      guard let sources = dict["sources"]?.arrayValue, sources.count <= 6 else {
         throw MCPToolValidationError.invalidOutput("invalid sources array")
       }
       var seen = Set<MCPSource>()
@@ -218,7 +219,7 @@ enum MCPToolValidator {
         throw MCPToolValidationError.invalidOutput("invalid message detail")
       }
 
-    case .photos:
+    case .photos, .immich:
       let keys: Set<String> = [
         "source", "id", "when", "title", "snippet", "hasPreview",
         "mediaType", "width", "height", "albumNames", "truncated",

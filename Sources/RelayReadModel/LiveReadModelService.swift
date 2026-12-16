@@ -29,7 +29,13 @@ public protocol ReadModelServiceProtocol: Sendable {
     id: String,
     caller: MCPCallerKind
   ) async throws -> MCPPhotoPreview
+  func previewPhoto(
+    source: MCPSource,
+    id: String,
+    caller: MCPCallerKind
+  ) async throws -> MCPPhotoPreview
   func contactSheetPhotos(
+    source: MCPSource,
     ids: [String]?,
     limit: Int,
     caller: MCPCallerKind
@@ -37,7 +43,16 @@ public protocol ReadModelServiceProtocol: Sendable {
 }
 
 extension ReadModelServiceProtocol {
+  public func previewPhoto(
+    source: MCPSource,
+    id: String,
+    caller: MCPCallerKind
+  ) async throws -> MCPPhotoPreview {
+    try await previewPhoto(id: id, caller: caller)
+  }
+
   public func contactSheetPhotos(
+    source: MCPSource = .photos,
     ids: [String]?,
     limit: Int,
     caller: MCPCallerKind
@@ -60,6 +75,7 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
   private let notes: any NotesSourceReading
   private let voiceMemos: any VoiceMemosSourceReading
   private let contacts: any ContactsSourceReading
+  private let immich: any ImmichSourceReading
   private let now: @Sendable () -> Date
 
   public init(
@@ -71,6 +87,7 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
     notes: any NotesSourceReading,
     voiceMemos: any VoiceMemosSourceReading,
     contacts: any ContactsSourceReading,
+    immich: any ImmichSourceReading = DisabledImmichSourceAdapter(),
     now: @escaping @Sendable () -> Date = Date.init
   ) {
     self.policyStore = policyStore
@@ -81,6 +98,7 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
     self.notes = notes
     self.voiceMemos = voiceMemos
     self.contacts = contacts
+    self.immich = immich
     self.now = now
   }
 
@@ -186,17 +204,24 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
 
     let records = try await fetchRecords(source: source, query: query, limitHint: limitHint)
     let normalizedQuery = query.precomposedStringWithCanonicalMapping
-    var matched = records.filter { $0.matchesLiteralQuery(normalizedQuery) }
-    if source == .photos, matched.isEmpty {
-      let words = normalizedQuery
-        .lowercased()
-        .split(whereSeparator: { $0.isWhitespace })
-        .map(String.init)
-        .filter { $0.count >= 2 }
-      if words.count > 1 {
-        matched = records.filter { record in
-          let haystack = record.searchableFields.joined(separator: " ").lowercased()
-          return words.allSatisfy { haystack.contains($0) }
+    var matched: [NormalizedSourceRecord]
+    if source == .immich {
+      // Immich CLIP Smart Search returns semantically matched photos even when the query words
+      // do not appear literally in the filename/EXIF.
+      matched = records
+    } else {
+      matched = records.filter { $0.matchesLiteralQuery(normalizedQuery) }
+      if source == .photos, matched.isEmpty {
+        let words = normalizedQuery
+          .lowercased()
+          .split(whereSeparator: { $0.isWhitespace })
+          .map(String.init)
+          .filter { $0.count >= 2 }
+        if words.count > 1 {
+          matched = records.filter { record in
+            let haystack = record.searchableFields.joined(separator: " ").lowercased()
+            return words.allSatisfy { haystack.contains($0) }
+          }
         }
       }
     }
@@ -243,6 +268,8 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
       record = try await voiceMemos.readVoiceMemo(matching: decodedID.keyMatch)
     case .contacts:
       record = try await contacts.readContact(matching: decodedID.keyMatch)
+    case .immich:
+      record = try await immich.readImmich(matching: decodedID.keyMatch)
     }
 
     guard let record else {
@@ -251,7 +278,10 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
 
     let detail = record.toItemDetail(
       id: id,
-      previewPermitted: policy.isPhotoPreviewAllowed(for: caller)
+      previewPermitted: policy.isPhotoPreviewAllowed(
+        for: caller,
+        source: source == .immich ? .immich : .photos
+      )
     )
     let encodedSize = (try? JSONEncoder().encode(MCPItemReadResponse(item: detail)).count) ?? 0
     if encodedSize > Self.maxSerializedReadBytes {
@@ -267,19 +297,34 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
     id: String,
     caller: MCPCallerKind
   ) async throws -> MCPPhotoPreview {
-    let policy = try await enforcePreviewAccess(caller: caller)
+    try await previewPhoto(source: .photos, id: id, caller: caller)
+  }
+
+  public func previewPhoto(
+    source: MCPSource,
+    id: String,
+    caller: MCPCallerKind
+  ) async throws -> MCPPhotoPreview {
+    let targetSource: MCPSource = (source == .immich) ? .immich : .photos
+    let policy = try await enforcePreviewAccess(caller: caller, source: targetSource)
     let decodedID = try decodeItemID(
       id,
-      expectedSource: .photos,
+      expectedSource: targetSource,
       caller: caller,
       policyVersion: policy.policyVersion
     )
 
-    let rawImageData = try await photos.loadLocalStillImageData(matching: decodedID.keyMatch)
+    let rawImageData: Data
+    if targetSource == .immich {
+      rawImageData = try await immich.loadImmichPreviewData(matching: decodedID.keyMatch)
+    } else {
+      rawImageData = try await photos.loadLocalStillImageData(matching: decodedID.keyMatch)
+    }
     let sanitized = try PhotoPreviewSanitizer.sanitizeStillImage(data: rawImageData)
 
     try await reverifyAccess(
-      source: .photos, caller: caller, expectedVersion: policy.policyVersion, requirePreview: true)
+      source: targetSource, caller: caller, expectedVersion: policy.policyVersion,
+      requirePreview: true)
 
     return MCPPhotoPreview(
       id: id,
@@ -292,11 +337,13 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
   }
 
   public func contactSheetPhotos(
+    source: MCPSource = .photos,
     ids: [String]?,
     limit: Int,
     caller: MCPCallerKind
   ) async throws -> MCPPhotoContactSheet {
-    let policy = try await enforcePreviewAccess(caller: caller)
+    let targetSource: MCPSource = (source == .immich) ? .immich : .photos
+    let policy = try await enforcePreviewAccess(caller: caller, source: targetSource)
     let clampedLimit = max(1, min(limit, 9))
 
     var selected: [(id: String, keyMatch: MCPRecordKeyMatch, record: NormalizedSourceRecord)] = []
@@ -304,22 +351,33 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
       for rawID in ids.prefix(9) {
         let decoded = try decodeItemID(
           rawID,
-          expectedSource: .photos,
+          expectedSource: targetSource,
           caller: caller,
           policyVersion: policy.policyVersion
         )
-        if let rec = try await photos.readPhoto(matching: decoded.keyMatch) {
+        let rec: NormalizedSourceRecord?
+        if targetSource == .immich {
+          rec = try await immich.readImmich(matching: decoded.keyMatch)
+        } else {
+          rec = try await photos.readPhoto(matching: decoded.keyMatch)
+        }
+        if let rec {
           selected.append((id: rawID, keyMatch: decoded.keyMatch, record: rec))
         }
       }
     } else {
-      let recent = try await photos.listPhotos()
+      let recent: [NormalizedSourceRecord]
+      if targetSource == .immich {
+        recent = try await immich.listImmich(limit: clampedLimit * 2)
+      } else {
+        recent = try await photos.listPhotos()
+      }
       for rec in recent where selected.count < clampedLimit {
         guard case .photo(let mediaType, _, _, _) = rec.payload,
           mediaType == .image || mediaType == .live
         else { continue }
         let encodedID = try tokenCodec.encodeItemID(
-          source: .photos,
+          source: targetSource,
           rawRecordKey: rec.rawRecordKey,
           caller: caller,
           policyVersion: policy.policyVersion
@@ -335,9 +393,13 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
     var tileImages: [(index: Int, data: Data)] = []
     var tilesMeta: [MCPContactSheetTile] = []
     for item in selected {
-      if let data = try? await photos.loadLocalStillImageData(matching: item.keyMatch),
-        !data.isEmpty
-      {
+      let data: Data?
+      if targetSource == .immich {
+        data = try? await immich.loadImmichPreviewData(matching: item.keyMatch)
+      } else {
+        data = try? await photos.loadLocalStillImageData(matching: item.keyMatch)
+      }
+      if let data, !data.isEmpty {
         let idx = tileImages.count + 1
         tileImages.append((index: idx, data: data))
         tilesMeta.append(
@@ -358,7 +420,8 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
 
     let composed = try PhotoPreviewSanitizer.composeContactSheet(tiles: tileImages)
     try await reverifyAccess(
-      source: .photos, caller: caller, expectedVersion: policy.policyVersion, requirePreview: true)
+      source: targetSource, caller: caller, expectedVersion: policy.policyVersion,
+      requirePreview: true)
 
     return MCPPhotoContactSheet(
       mimeType: "image/jpeg",
@@ -387,9 +450,12 @@ extension LiveReadModelService {
     return policy
   }
 
-  private func enforcePreviewAccess(caller: MCPCallerKind) async throws -> MCPPolicySnapshot {
-    let policy = try await enforceSourceAccess(source: .photos, caller: caller)
-    guard policy.isPhotoPreviewAllowed(for: caller) else {
+  private func enforcePreviewAccess(
+    caller: MCPCallerKind,
+    source: MCPSource = .photos
+  ) async throws -> MCPPolicySnapshot {
+    let policy = try await enforceSourceAccess(source: source, caller: caller)
+    guard policy.isPhotoPreviewAllowed(for: caller, source: source) else {
       throw MCPErrorPayload.previewBlocked()
     }
     return policy
@@ -480,6 +546,11 @@ extension LiveReadModelService {
       return try await voiceMemos.listVoiceMemos()
     case .contacts:
       return try await contacts.listContacts()
+    case .immich:
+      if let query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        return try await immich.searchImmich(query: query, limit: limitHint)
+      }
+      return try await immich.listImmich(limit: limitHint)
     }
   }
 

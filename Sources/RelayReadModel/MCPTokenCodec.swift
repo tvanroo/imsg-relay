@@ -99,6 +99,7 @@ public struct MCPTokenCodec: Sendable {
     case .notes: return 2
     case .voiceMemos: return 3
     case .contacts: return 4
+    case .immich: return 5
     }
   }
 
@@ -109,6 +110,7 @@ public struct MCPTokenCodec: Sendable {
     case 2: return .notes
     case 3: return .voiceMemos
     case 4: return .contacts
+    case 5: return .immich
     default: return nil
     }
   }

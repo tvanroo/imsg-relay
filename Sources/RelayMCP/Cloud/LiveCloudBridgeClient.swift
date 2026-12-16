@@ -303,7 +303,7 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
   public func syncRemotePolicy(deviceId: String, policy: MCPPolicySnapshot) async throws -> Int {
     let auth = try deviceAuth(deviceId)
     guard policy.remote.isSubset(of: policy.local),
-      !policy.photoPreviewAllowed || policy.local.contains(.photos)
+      !policy.photoPreviewAllowed || policy.local.contains(.photos) || policy.local.contains(.immich)
     else { throw CloudBridgeError.invalidPolicy("Invalid remote/preview policy.") }
     let body: [String: Any] = [
       "policyVersion": policy.policyVersion, "local": policy.local.map(\.rawValue).sorted(),

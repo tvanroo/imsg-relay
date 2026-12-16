@@ -59,7 +59,8 @@ extension LiveReadModelService {
       voiceMemos: VoiceMemosSourceAdapter(
         recordingsDirectory: URL(fileURLWithPath: additionalConfig.voiceMemosSourcePath)
       ),
-      contacts: ContactsSourceAdapter(provider: contactsProvider)
+      contacts: ContactsSourceAdapter(provider: contactsProvider),
+      immich: LiveImmichSourceAdapter()
     )
   }
 }

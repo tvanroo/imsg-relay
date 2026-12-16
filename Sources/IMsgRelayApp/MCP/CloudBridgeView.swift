@@ -412,7 +412,8 @@ private struct CloudRemoteConsentCard: View {
   }
 
   private var canTogglePhotoPreview: Bool {
-    mcpVM.policy.local.contains(.photos) && mcpVM.policy.remote.contains(.photos)
+    (mcpVM.policy.local.contains(.photos) && mcpVM.policy.remote.contains(.photos))
+      || (mcpVM.policy.local.contains(.immich) && mcpVM.policy.remote.contains(.immich))
   }
 
   var body: some View {
@@ -541,7 +542,8 @@ private struct CloudPairingAndGrantsCard: View {
     }
 
     let photoPreviewLine =
-      (mcpVM.policy.remote.contains(.photos) && mcpVM.policy.photoPreviewAllowed)
+      ((mcpVM.policy.remote.contains(.photos) || mcpVM.policy.remote.contains(.immich))
+        && mcpVM.policy.photoPreviewAllowed)
       ? "Enabled (EXIF & GPS preserved)"
       : "Disabled"
 

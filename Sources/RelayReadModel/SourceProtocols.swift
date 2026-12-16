@@ -99,6 +99,16 @@ public struct LiveTCCAuthorizationChecker: TCCAuthorizationChecking {
       #else
         return .denied
       #endif
+    case .immich:
+      if let cfg = try? MultiRelayConfigStore().load(),
+        let dest = cfg.destinations.first(where: {
+          $0.kind == .immich && $0.enabled && !$0.immichEndpoints.isEmpty
+        }),
+        DestinationSecretStore().hasSecret(account: dest.keychainAccount)
+      {
+        return .authorized
+      }
+      return .notDetermined
     }
   }
 
@@ -218,20 +228,20 @@ public struct NormalizedSourceRecord: Sendable, Equatable {
         )
       )
     case .photo(let mediaType, let width, let height, let albumNames):
-      return .photos(
-        MCPPhotoDetail(
-          id: id,
-          when: whenString,
-          title: title,
-          snippet: snippet,
-          hasPreview: hasPreview && previewPermitted,
-          mediaType: mediaType,
-          width: width,
-          height: height,
-          albumNames: albumNames,
-          truncated: false
-        )
+      let detail = MCPPhotoDetail(
+        source: source == .immich ? .immich : .photos,
+        id: id,
+        when: whenString,
+        title: title,
+        snippet: snippet,
+        hasPreview: hasPreview && previewPermitted,
+        mediaType: mediaType,
+        width: width,
+        height: height,
+        albumNames: albumNames,
+        truncated: false
       )
+      return source == .immich ? .immich(detail) : .photos(detail)
     case .note(let text, let folder):
       return .notes(
         MCPNoteDetail(

@@ -107,8 +107,8 @@ extension MCPServer {
         protocolVersion: protocolVersion
       )
 
-    case .photoPreview(let itemID):
-      let preview = try await service.previewPhoto(id: itemID, caller: caller)
+    case .photoPreview(let source, let itemID):
+      let preview = try await service.previewPhoto(source: source, id: itemID, caller: caller)
       guard preview.mimeType == "image/jpeg",
         (1...1024).contains(preview.width),
         (1...1024).contains(preview.height),
@@ -125,8 +125,9 @@ extension MCPServer {
         protocolVersion: protocolVersion
       )
 
-    case .photosContactSheet(let ids, let limit):
-      let sheet = try await service.contactSheetPhotos(ids: ids, limit: limit, caller: caller)
+    case .photosContactSheet(let source, let ids, let limit):
+      let sheet = try await service.contactSheetPhotos(
+        source: source, ids: ids, limit: limit, caller: caller)
       guard sheet.mimeType == "image/jpeg",
         (1...1024).contains(sheet.width),
         (1...1024).contains(sheet.height),

@@ -6,6 +6,7 @@ public enum MCPSource: String, Codable, CaseIterable, Hashable, Sendable {
   case notes
   case voiceMemos = "voice_memos"
   case contacts
+  case immich
 }
 
 public enum MCPCallerKind: Hashable, Sendable {
