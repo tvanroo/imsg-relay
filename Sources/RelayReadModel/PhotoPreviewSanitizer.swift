@@ -20,8 +20,8 @@ public struct SanitizedJPEGPreview: Equatable, Sendable {
 
 public enum PhotoPreviewSanitizer {
   public static let maxPixelDimension = 1024
-  public static let maxByteCount = 500_000
-  private static let qualitySteps: [CGFloat] = [0.85, 0.75, 0.65, 0.55, 0.45, 0.35, 0.25, 0.15]
+  public static let maxByteCount = 300_000
+  private static let qualitySteps: [CGFloat] = [0.75, 0.60, 0.45, 0.30, 0.18]
 
   public static func sanitizeStillImage(data: Data) throws -> SanitizedJPEGPreview {
     #if os(macOS)

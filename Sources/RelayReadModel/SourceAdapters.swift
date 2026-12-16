@@ -416,6 +416,21 @@ public final class PhotosSourceAdapter: PhotosSourceReading, @unchecked Sendable
       throw MCPErrorPayload.previewBlocked()
     }
 
+    // Fast path (~40ms): use PhotoKit's locally cached 1024px preview with EXIF date & GPS
+    // (never triggers iCloud downloads and avoids exporting/decoding 48MP HEIC originals).
+    do {
+      if let cachedPreview = try await provider.loadLocalCachedPreviewData(
+        forAssetID: asset.localIdentifier,
+        maxPixelDimension: PhotoPreviewSanitizer.maxPixelDimension
+      ), !cachedPreview.isEmpty {
+        return cachedPreview
+      }
+    } catch PhotosExtractionError.permissionDenied {
+      throw MCPErrorPayload.tccRequired()
+    } catch {
+      // Fall back to exporting the local original resource below.
+    }
+
     if resource.isLocallyAvailable {
       let tempURL = FileManager.default.temporaryDirectory
         .appendingPathComponent("mr-preview-\(UUID().uuidString)")
@@ -431,24 +446,9 @@ public final class PhotosSourceAdapter: PhotosSourceReading, @unchecked Sendable
         return try Data(contentsOf: tempURL)
       } catch PhotosExtractionError.permissionDenied {
         throw MCPErrorPayload.tccRequired()
-      } catch PhotosExtractionError.cloudOriginalMissing {
-        // Fall through to locally cached preview thumbnail below.
       } catch {
-        // Fall through to locally cached preview thumbnail below.
+        throw MCPErrorPayload.itemUnavailable()
       }
-    }
-
-    do {
-      if let cachedPreview = try await provider.loadLocalCachedPreviewData(
-        forAssetID: asset.localIdentifier,
-        maxPixelDimension: PhotoPreviewSanitizer.maxPixelDimension
-      ), !cachedPreview.isEmpty {
-        return cachedPreview
-      }
-    } catch PhotosExtractionError.permissionDenied {
-      throw MCPErrorPayload.tccRequired()
-    } catch {
-      throw MCPErrorPayload.itemUnavailable()
     }
 
     throw MCPErrorPayload.itemUnavailable()
