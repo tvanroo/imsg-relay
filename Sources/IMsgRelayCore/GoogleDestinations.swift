@@ -10,8 +10,10 @@ public struct GoogleDestination: Identifiable, Codable, Equatable, Sendable {
   public var isEnabled: Bool
   public var reusePrimaryClient: Bool
   public var config: RelayConfig
-  /// Configures access to Gmail for voicemail. Turning on copying is a separate action.
   public var hasVoicemail = false
+  /// Older builds used hasVoicemail for permission alone. A legacy permission never
+  /// authorizes sending until the owner selects Voicemail or has existing consent.
+  public var sendVoicemail = false
 
   public static var defaultConfig: RelayConfig {
     RelayConfig(
@@ -112,6 +114,7 @@ public struct GoogleDestination: Identifiable, Codable, Equatable, Sendable {
     name = try fields.decode(String.self, forKey: .name)
     isEnabled = try fields.decode(Bool.self, forKey: .isEnabled)
     reusePrimaryClient = try fields.decode(Bool.self, forKey: .reusePrimaryClient)
+    sendVoicemail = try fields.decodeIfPresent(Bool.self, forKey: .sendVoicemail) ?? false
     hasVoicemail = try fields.decodeIfPresent(Bool.self, forKey: .hasVoicemail) ?? false
     config = try fields.decode(RelayConfig.self, forKey: .config)
     guard config.restrictToSelectedServices else { throw GoogleDestinationError.incompletePolicy }

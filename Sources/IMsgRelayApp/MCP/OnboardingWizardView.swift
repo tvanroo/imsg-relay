@@ -137,7 +137,7 @@ private struct OnboardingStepThreeView: View {
       RelayCard(
         title: "Detected Local AI Clients",
         subtitle:
-          "Install with shared sources only. In Local MCP, open a client to enable its expanded catalog and select what it can read.",
+          "Start with shared sources. Choose Review access on a connected assistant to select additional sources.",
         systemImage: "server.rack",
         tint: .indigo
       ) {

@@ -63,13 +63,11 @@ public final class MCPAuthorizationChecks: @unchecked Sendable {
     let pending = lock.withLock { Array(checks.values) }
     for check in pending {
       try Task.checkCancellation()
-      let status: TCCAuthorizationStatus
       if let selection = check.selection {
-        status = await check.checker.status(for: check.source, selection: selection)
-      } else {
-        status = await check.checker.status(for: check.source)
+        try await check.checker.requireAccess(for: check.source, selection: selection)
+      } else if await check.checker.status(for: check.source) != .authorized {
+        throw MCPErrorPayload.tccRequired()
       }
-      guard status == .authorized else { throw MCPErrorPayload.tccRequired() }
     }
   }
 }

@@ -11,6 +11,8 @@
       case delete(URL)
     }
     var copies = [Data]()
+    var requestedLabels = [String]()
+    func requested(_ names: [String]) { requestedLabels += names }
     func record(_ data: Data) { copies.append(data) }
 
     struct Client: GmailAPIClient {
@@ -18,12 +20,13 @@
       let mailbox: SyntheticMailbox
       let scenario: Scenario
       func ensureLabels(names: [String], clientID: String) async throws -> [String: String] {
-        #expect(names == ["Voicemail"])
+        #expect(names.count == 1)
+        await mailbox.requested(names)
         if case .offline = scenario { throw URLError(.notConnectedToInternet) }
         if case .delete(let db) = scenario {
           try ReaderFixture.database(db, "UPDATE ZSTOREDMESSAGE SET ZDATEDELETED=123")
         }
-        return ["Voicemail": "label"]
+        return [try #require(names.first): "label"]
       }
 
       func importMessage(rawMime: Data, labelIDs: [String], threadID: String?, clientID: String)
@@ -56,10 +59,10 @@
     private func process(
       _ archive: VoicemailGmailArchive, _ mailbox: SyntheticMailbox,
       _ consent: VoicemailCopyConsent,
-      scenario: SyntheticMailbox.Scenario = .normal
+      label: String = "Voicemail", scenario: SyntheticMailbox.Scenario = .normal
     ) async throws -> VoicemailCopyProgress {
       try await archive.reconcile(
-        consent: consent, clientID: "synthetic",
+        consent: consent, clientID: "synthetic", labelName: label,
         transport: { SyntheticMailbox.Client(check: $0, mailbox: mailbox, scenario: scenario) },
         allowed: { true })
     }
@@ -74,6 +77,40 @@
       return String(
         decoding: try #require(Data(base64Encoded: text, options: .ignoreUnknownCharacters)),
         as: UTF8.self)
+    }
+
+    @Test func customLabelPerAccountAndNoReplayAfterRename() async throws {
+      let fixture = try VoicemailFixture()
+      defer { fixture.cleanup() }
+      let consent = VoicemailCopyConsent(since: .distantPast, reviewAudio: false)
+      let mailbox = SyntheticMailbox()
+      let first = try archive(fixture)
+      let second = try archive(fixture, email: "other@example.test")
+      await #expect(throws: (any Error).self) {
+        _ = try await process(first, mailbox, consent, label: "INBOX")
+      }
+      _ = try await process(first, mailbox, consent, label: "Calls/Work")
+      let restarted = try archive(fixture, create: false)
+      _ = try await process(restarted, mailbox, consent, label: "Renamed")
+      _ = try await process(second, mailbox, consent)
+      #expect(await mailbox.requestedLabels == ["Calls/Work", "Voicemail"])
+      #expect(await mailbox.copies.count == 2)
+    }
+
+    @Test func separateLabelsAndLegacyDefaults() throws {
+      var config = try JSONDecoder().decode(
+        RelayConfig.self, from: Data(#"{"rootLabel":"Texts"}"#.utf8))
+      #expect(config.voicemailLabel == "Voicemail" && config.rootLabel == "Texts")
+      config.setMessagesEnabled(true)
+      for label in ["", " ", "line\r\nbreak", "Texts", "texts", "Spam", "[Gmail]/All Mail", "A//B"]
+      {
+        config.voicemailLabel = label
+        #expect(config.voicemailLabelIssue != nil)
+      }
+      config.voicemailLabel = "Calls/Home"
+      #expect(config.voicemailLabelIssue == nil)
+      let roundTrip = try JSONDecoder().decode(RelayConfig.self, from: JSONEncoder().encode(config))
+      #expect(roundTrip.voicemailLabel == "Calls/Home" && roundTrip.rootLabel == "Texts")
     }
 
     @Test func newOnlyBackfillAndMailboxIsolation() async throws {
@@ -214,6 +251,17 @@
       #expect(mime.contains("Content-Disposition: attachment; filename=\"voicemail.m4a\""))
     }
 
+    @Test func neverCreateReplacementKeyForAnyExistingMailbox() throws {
+      let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+        UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: directory) }
+      #expect(try VoicemailGmailArchive.canCreateKey(in: directory))
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      #expect(try VoicemailGmailArchive.canCreateKey(in: directory))
+      try Data([1]).write(to: directory.appendingPathComponent("unrelated.bin"))
+      #expect(try !VoicemailGmailArchive.canCreateKey(in: directory))
+    }
+
     @Test func destinationMigrationAndVoicemailOnlyAccount() throws {
       var account = GoogleDestination(isEnabled: true)
       account.config.userEmail = "one@example.test"
@@ -221,9 +269,12 @@
       var saved = try #require(
         JSONSerialization.jsonObject(with: JSONEncoder().encode(account)) as? [String: Any])
       saved.removeValue(forKey: "hasVoicemail")
+      var legacy = try #require(saved["config"] as? [String: Any])
+      legacy.removeValue(forKey: "voicemailLabel")
+      saved["config"] = legacy
       let old = try JSONDecoder().decode(
         GoogleDestination.self, from: JSONSerialization.data(withJSONObject: saved))
-      #expect(!old.hasVoicemail)
+      #expect(!old.hasVoicemail && old.config.voicemailLabel == "Voicemail")
       account.hasVoicemail = true
       try GoogleDestinationsStore.validate([account], primaryEmail: "")
       #expect(account.usesIMAPForMessages && !account.requiresGoogleOAuth && !account.hasMessages)

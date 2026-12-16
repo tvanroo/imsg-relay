@@ -41,6 +41,33 @@ struct ReaderRow {
   }
 }
 
+/// Discovery must hide a busy store. A scoped read must also distinguish a temporary
+/// lock from a denied permission, including during the final authorization recheck.
+protocol SQLiteAccessProbing: MCPScopedSourceReading {
+  func probeAccess(for selection: MCPResourceSelection?) async throws -> TCCAuthorizationStatus
+}
+
+extension SQLiteAccessProbing {
+  func status() async -> TCCAuthorizationStatus {
+    await discoveryStatus(for: nil)
+  }
+
+  func status(for selection: MCPResourceSelection) async -> TCCAuthorizationStatus {
+    await discoveryStatus(for: selection)
+  }
+
+  private func discoveryStatus(for selection: MCPResourceSelection?) async -> TCCAuthorizationStatus
+  {
+    do {
+      return try await probeAccess(for: selection)
+    } catch ReaderError.denied {
+      return .denied
+    } catch {
+      return .restricted
+    }
+  }
+}
+
 /// One short-lived, non-Sendable transaction per store. An adapter supplies
 /// only fixed query templates and binds all resource, cursor and item values.
 final class ReadOnlyStore {

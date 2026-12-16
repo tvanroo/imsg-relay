@@ -30,6 +30,11 @@ struct FolderChoice: Identifiable {
   }
 }
 
+struct FolderRefreshKey: Equatable {
+  let bookmarks: [String: Data]
+  let checkedAt: Date?
+}
+
 struct FolderAccessView: View {
   @ObservedObject var mcpVM: RelayMCPViewModel
   @State private var choices: [FolderChoice] = []
@@ -54,6 +59,7 @@ struct FolderAccessView: View {
           Spacer()
           if !folder.available {
             Button("Choose again…") { choose(replacing: folder.id) }
+              .accessibilityLabel("Choose \(folder.title) again")
           }
           Button("Remove…", role: .destructive) { pendingRemoval = folder }
             .accessibilityLabel("Remove \(folder.title)")
@@ -62,7 +68,11 @@ struct FolderAccessView: View {
       Button("Choose folders…") { choose() }
       if let error { Text(error).foregroundStyle(.orange) }
     }
-    .task(id: mcpVM.policy.folderBookmarks) {
+    .task(
+      id: FolderRefreshKey(
+        bookmarks: mcpVM.policy.folderBookmarks,
+        checkedAt: mcpVM.sourceReadiness[.folders]?.checkedAt)
+    ) {
       let result = await FolderChoice.choices(mcpVM.policy.folderBookmarks)
       guard !Task.isCancelled else { return }
       choices = result
@@ -81,6 +91,21 @@ struct FolderAccessView: View {
   }
 
   private func choose(replacing: String? = nil) {
+    do {
+      let additions = try Self.chooseFolders(excluding: choices, replacing: replacing)
+      guard !additions.isEmpty else { return }
+      commit(additions, removing: replacing)
+    } catch {
+      self.error = Self.choiceError
+    }
+  }
+
+  static let choiceError =
+    "Choose a readable local folder. Avoid hidden or linked folders, app data and folders already listed."
+
+  static func chooseFolders(excluding choices: [FolderChoice], replacing: String? = nil) throws
+    -> [String: Data]
+  {
     let panel = NSOpenPanel()
     panel.prompt = "Allow read access"
     panel.canChooseDirectories = true
@@ -88,41 +113,33 @@ struct FolderAccessView: View {
     panel.canCreateDirectories = false
     panel.resolvesAliases = false
     panel.allowsMultipleSelection = replacing == nil
-    guard panel.runModal() == .OK else { return }
-    do {
-      var additions: [String: Data] = [:]
-      for url in panel.urls {
-        let values = try url.resourceValues(forKeys: [
-          .isAliasFileKey, .isSymbolicLinkKey, .isHiddenKey, .isPackageKey, .isDirectoryKey,
-          .volumeIsLocalKey,
-        ])
-        guard values.volumeIsLocal == true, url.pathComponents.count > 1,
-          url.pathComponents.dropFirst().allSatisfy({
-            !$0.hasPrefix(".")
-              && $0.caseInsensitiveCompare("9K33E3U3T4.net.shinyfrog.bear") != .orderedSame
-          }),
-          url.resolvingSymlinksInPath().standardizedFileURL.path == url.standardizedFileURL.path,
-          values.isDirectory == true, values.isAliasFile != true, values.isSymbolicLink != true,
-          values.isHidden != true, values.isPackage != true,
-          !choices.contains(where: {
-            $0.id != replacing && $0.title == url.path(percentEncoded: false)
-          }),
-          FileManager.default.isReadableFile(atPath: url.path)
-        else {
-          error =
-            "Choose a readable local folder. Avoid hidden or linked folders, app data and folders already listed."
-          return
-        }
-        additions[UUID().uuidString.lowercased()] = try url.bookmarkData(
-          options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
-          includingResourceValuesForKeys: nil, relativeTo: nil)
+    guard panel.runModal() == .OK else { return [:] }
+    var additions: [String: Data] = [:]
+    for url in panel.urls {
+      let values = try url.resourceValues(forKeys: [
+        .isAliasFileKey, .isSymbolicLinkKey, .isHiddenKey, .isPackageKey, .isDirectoryKey,
+        .volumeIsLocalKey,
+      ])
+      guard values.volumeIsLocal == true, url.pathComponents.count > 1,
+        url.pathComponents.dropFirst().allSatisfy({
+          !$0.hasPrefix(".")
+            && $0.caseInsensitiveCompare("9K33E3U3T4.net.shinyfrog.bear") != .orderedSame
+        }),
+        url.resolvingSymlinksInPath().standardizedFileURL.path == url.standardizedFileURL.path,
+        values.isDirectory == true, values.isAliasFile != true, values.isSymbolicLink != true,
+        values.isHidden != true, values.isPackage != true,
+        !choices.contains(where: {
+          $0.id != replacing && $0.title == url.path(percentEncoded: false)
+        }),
+        FileManager.default.isReadableFile(atPath: url.path)
+      else {
+        throw ReaderError.invalid
       }
-      guard !additions.isEmpty else { return }
-      commit(additions, removing: replacing)
-    } catch {
-      self.error =
-        "macOS couldn’t authorize this folder. Check Finder permissions and choose it again."
+      additions[UUID().uuidString.lowercased()] = try url.bookmarkData(
+        options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+        includingResourceValuesForKeys: nil, relativeTo: nil)
     }
+    return additions
   }
 
   private func commit(_ additions: [String: Data], removing: String?) {

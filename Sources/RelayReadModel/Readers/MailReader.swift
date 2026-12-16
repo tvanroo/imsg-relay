@@ -6,7 +6,7 @@ import Foundation
 
 /// Only the V10 layout has a known date epoch and message path. Never fall back to a
 /// stale store from an older macOS installation when Mail's current index is absent.
-struct MailReader: MCPScopedSourceReading {
+struct MailReader: SQLiteAccessProbing {
   private let root: URL
   private var index: URL { root.appendingPathComponent("MailData/Envelope Index") }
 
@@ -17,31 +17,13 @@ struct MailReader: MCPScopedSourceReading {
     self.root = root
   }
 
-  func status() async -> TCCAuthorizationStatus {
+  func probeAccess(for selection: MCPResourceSelection?) async throws -> TCCAuthorizationStatus {
     let status = ReaderPrivacy.status([index])
     guard status == .authorized else { return status }
-    do {
-      _ = try EnvelopeIndex(index)
-      return .authorized
-    } catch ReaderError.denied {
-      return .denied
-    } catch {
-      return .restricted
-    }
-  }
-
-  func status(for selection: MCPResourceSelection) async -> TCCAuthorizationStatus {
-    let status = ReaderPrivacy.status([index])
-    guard status == .authorized else { return status }
-    do {
-      let available = try EnvelopeIndex(index).mailboxes
-      return available.contains(where: { selection.resourceIDs.contains($0.id) })
-        ? .authorized : .restricted
-    } catch ReaderError.denied {
-      return .denied
-    } catch {
-      return .restricted
-    }
+    let available = try EnvelopeIndex(index).mailboxes
+    guard let selection else { return .authorized }
+    return available.contains(where: { selection.resourceIDs.contains($0.id) })
+      ? .authorized : .restricted
   }
 
   func resources() async throws -> [MCPReaderResource] {

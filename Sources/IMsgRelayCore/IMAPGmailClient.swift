@@ -24,27 +24,49 @@ public enum IMAPRelayError: Error, LocalizedError, Sendable {
       return "Invalid IMAP configuration: \(detail)"
     case .connectionFailed(let detail):
       return "Could not connect to IMAP server: \(detail)"
-    case .authenticationFailed(let detail):
-      let reason = detail.lowercased()
-      if reason.contains("imap disabled") || reason.contains("imap is disabled")
-        || reason.contains("imap access is disabled") || reason.contains("imap access disabled")
-        || reason.contains("imap access is not allowed")
-      {
-        return
-          "The server blocked IMAP access. Check the account’s mail policy with your administrator or use the Gmail API."
-      }
-      if reason.contains("web login") || reason.contains("webloginrequired")
-        || reason.contains("log in via your web browser")
-      {
-        return
-          "Open Gmail in a browser for this account, complete the sign-in check, then check IMAP again."
-      }
-      return
-        "Sign-in failed. Use an app password from the same account as the email above. For Workspace, check with your admin."
+    case .authenticationFailed:
+      return signInGuidance(accountType: nil)
     case .commandFailed(let command, let response):
       return "IMAP \(command) failed: \(response)"
     case .timeout:
       return "IMAP server timed out. Check your internet connection and IMAP host/port."
+    }
+  }
+
+  /// Treat the server reply as private. Only recognized recovery actions reach the UI.
+  public func signInGuidance(accountType: GoogleAccountType?) -> String {
+    guard case .authenticationFailed(let detail) = self else { return localizedDescription }
+    let reason = detail.lowercased()
+    if reason.contains("imap disabled") || reason.contains("imap is disabled")
+      || reason.contains("imap access is disabled") || reason.contains("imap access disabled")
+      || reason.contains("imap access is not allowed")
+    {
+      switch accountType {
+      case .workspace:
+        return
+          "IMAP access is blocked. Ask your Workspace administrator to allow IMAP or switch to the Gmail API."
+      case .personal:
+        return
+          "Gmail blocked IMAP access. Sign in to Gmail in a browser to check your account, then try again."
+      case nil:
+        return "IMAP access is blocked. Check your mail provider’s settings."
+      }
+    }
+    if reason.contains("web login") || reason.contains("webloginrequired")
+      || reason.contains("log in via your web browser")
+    {
+      return
+        "Open Gmail in a browser for this account, complete the sign-in check, then check IMAP again."
+    }
+    switch accountType {
+    case .personal:
+      return
+        "Check the full Gmail address above for typos. Then verify the 16-character app password belongs to that account."
+    case .workspace:
+      return
+        "Check the full work or school email and app password. If sign-in still fails, ask your Workspace administrator about IMAP access."
+    case nil:
+      return "IMAP sign-in failed. Check the email address and password for this mail server."
     }
   }
 }
@@ -151,7 +173,7 @@ public actor IMAPGmailClient: GmailAPIClient {
       let password = try credentialStore.loadAppPassword()
       try await withAuthenticatedSession(password: password) { session in
         for name in missing {
-          let cmd = "CREATE \(Self.quoteIMAPString(name))"
+          let cmd = "CREATE \(Self.quotedMailbox(name))"
           let resp = try await session.sendCommand(cmd, allowFailureTokens: ["ALREADYEXISTS"])
           if !resp.ok && !resp.fullText.uppercased().contains("ALREADYEXISTS") {
             throw IMAPRelayError.commandFailed(command: "CREATE \(name)", response: resp.statusLine)
@@ -190,7 +212,7 @@ public actor IMAPGmailClient: GmailAPIClient {
       // Ensure target mailbox exists before APPEND if not yet cached.
       if !createdLabels.contains(primaryMailbox) {
         let createResp = try await session.sendCommand(
-          "CREATE \(Self.quoteIMAPString(primaryMailbox))",
+          "CREATE \(Self.quotedMailbox(primaryMailbox))",
           allowFailureTokens: ["ALREADYEXISTS"]
         )
         if createResp.ok || createResp.fullText.uppercased().contains("ALREADYEXISTS") {
@@ -199,7 +221,7 @@ public actor IMAPGmailClient: GmailAPIClient {
       }
 
       let appendCmd =
-        "APPEND \(Self.quoteIMAPString(primaryMailbox)) \(flags)\(dateClause) {\(crlfMime.count)}"
+        "APPEND \(Self.quotedMailbox(primaryMailbox)) \(flags)\(dateClause) {\(crlfMime.count)}"
       let appendResp = try await session.sendAppendCommand(
         appendCmd, literal: crlfMime, beforeInsert: beforeInsert)
       guard appendResp.ok else {
@@ -212,18 +234,18 @@ public actor IMAPGmailClient: GmailAPIClient {
       // so Gmail attaches all labels to the single message without duplicating it.
       if !extraLabels.isEmpty, let numericUID = Self.parseAppendUID(from: appendResp.fullText) {
         let selResp = try await session.sendCommand(
-          "SELECT \(Self.quoteIMAPString(primaryMailbox))")
+          "SELECT \(Self.quotedMailbox(primaryMailbox))")
         if selResp.ok {
           for sublabel in extraLabels {
             if !createdLabels.contains(sublabel) {
               _ = try? await session.sendCommand(
-                "CREATE \(Self.quoteIMAPString(sublabel))",
+                "CREATE \(Self.quotedMailbox(sublabel))",
                 allowFailureTokens: ["ALREADYEXISTS"]
               )
               createdLabels.insert(sublabel)
             }
             _ = try? await session.sendCommand(
-              "UID COPY \(numericUID) \(Self.quoteIMAPString(sublabel))")
+              "UID COPY \(numericUID) \(Self.quotedMailbox(sublabel))")
           }
         }
       }

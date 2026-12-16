@@ -16,6 +16,14 @@ enum IMAPSetup {
     return host.isEmpty || host == IMAPGmailClient.defaultGmailHost || host == "imap.googlemail.com"
   }
 
+  static func recovery(_ error: Error, for account: GoogleDestination) -> String {
+    guard let failure = error as? IMAPRelayError, case .authenticationFailed = failure else {
+      return error.localizedDescription
+    }
+    return failure.signInGuidance(
+      accountType: isGoogle(account.config) ? account.config.accountType : nil)
+  }
+
   static func issue(account: GoogleDestination, password: String, saved: Bool) -> String? {
     let config = account.config
     let parts = config.userEmail.split(separator: "@", omittingEmptySubsequences: false)
@@ -132,12 +140,16 @@ struct IMAPSetupView: View {
     }
     .font(.callout)
     .fixedSize(horizontal: false, vertical: true)
-    .onChange(of: password) { _, _ in result = nil }
-    .onChange(of: account) { _, _ in result = nil }
-    .onDisappear {
-      task?.cancel()
-      checking = false
-    }
+    .onChange(of: password) { _, _ in resetCheck() }
+    .onChange(of: account) { _, _ in resetCheck() }
+    .onDisappear { resetCheck() }
+  }
+
+  private func resetCheck() {
+    task?.cancel()
+    task = nil
+    result = nil
+    checking = false
   }
 
   private func runCheck() {
@@ -156,7 +168,7 @@ struct IMAPSetupView: View {
       } catch {
         guard !Task.isCancelled else { return }
         succeeded = false
-        result = error.localizedDescription
+        result = IMAPSetup.recovery(error, for: account)
       }
     }
   }

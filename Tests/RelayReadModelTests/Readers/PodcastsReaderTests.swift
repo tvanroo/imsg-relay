@@ -200,6 +200,76 @@ struct PodcastsReaderTests {
   }
 
   @Test
+  func skewedActivitiesStopAtTheSharedWindow() async throws {
+    let library = try Library()
+    defer { withExtendedLifetime(library) {} }
+    try ReaderFixture.database(
+      library.db,
+      """
+      WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 50000)
+      INSERT INTO ZMTEPISODE
+        SELECT i+100,'a','skew-'||i,'EpisodeN'||i,100+i,610000000+i,55,1,610000003+i,NULL,0
+        FROM n;
+      """)
+    let ids = try await library.show()
+    let fields: Set<String> = ["playback", "saved"]
+    let request = ReaderFixture.request(.podcasts, ids: ids, fields: fields, query: "EpisodeN49850")
+    let first = try await library.reader.page(request)
+    // The first 250 activities include older copies. A query that filters duplicates
+    // before LIMIT would walk the full playback index and match this title too early.
+    #expect(first.records.isEmpty)
+    let cursor = try #require(first.nextCursor)
+    let next = try await library.reader.page(
+      ReaderFixture.request(
+        .podcasts, ids: ids, fields: fields, query: request.query,
+        cursor: cursor, snapshot: first.snapshot))
+    #expect(next.records.map(\.title) == ["EpisodeN49850"])
+    #expect(next.records.first?.timestamp == Date(timeIntervalSinceReferenceDate: 610_049_853))
+  }
+
+  @Test
+  func duplicateOnlyWindowsAndTiesPreserveEveryEligibleEpisode() async throws {
+    let library = try Library()
+    defer { withExtendedLifetime(library) {} }
+    try ReaderFixture.database(
+      library.db,
+      """
+      WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 250)
+      INSERT INTO ZMTEPISODE
+        SELECT i+100,'a','overlap-'||i,'EpisodeN'||i,100+i,
+          CASE WHEN i%2=0 THEN 620000000 ELSE 610000000 END,4,1,
+          CASE WHEN i%2=0 THEN 610000000 ELSE 620000000 END,NULL,0
+        FROM n;
+      INSERT INTO ZMTEPISODE VALUES
+        (500,'a','tie','Tie',500,605000000,3,1,605000000,NULL,0);
+      """)
+    let ids = try await library.show()
+    let fields: Set<String> = ["playback", "saved"]
+    var cursor: String?
+    var snapshot: String?
+    var titles: [String] = []
+    var cursors: Set<String> = []
+    var emptyPages = 0
+    repeat {
+      let page = try await library.reader.page(
+        ReaderFixture.request(
+          .podcasts, ids: ids, fields: fields, cursor: cursor,
+          snapshot: snapshot, limit: 25))
+      if page.records.isEmpty { emptyPages += 1 }
+      titles += page.records.map(\.title)
+      cursor = page.nextCursor
+      snapshot = page.snapshot
+      if let cursor {
+        let advanced = cursors.insert(cursor).inserted
+        _ = try #require(advanced && cursors.count < 15)
+      }
+    } while cursor != nil
+    #expect(emptyPages == 1)
+    let expected = (1...250).reversed().map { "EpisodeN\($0)" }
+    #expect(titles == expected + ["Tie", "Clouds", "Breeze", "Waves"])
+  }
+
+  @Test
   func unsupportedLayoutsAreClosed() async throws {
     let library = try Library()
     defer { withExtendedLifetime(library) {} }

@@ -67,15 +67,40 @@ struct IMAPSetupTests {
     #expect(!edited.matchesIMAPServer(of: original))
   }
 
-  @Test func recoveryNeverEchoesLoginResponses() {
-    for (reason, expected) in [
-      ("IMAP access is disabled", "administrator"),
-      ("WEBLOGINREQUIRED", "browser"), ("AUTHENTICATIONFAILED", "same account"),
-    ] {
-      let message = IMAPRelayError.authenticationFailed(reason + " PRIVATE_MARKER")
-        .localizedDescription
-      #expect(message.contains(expected))
-      #expect(!message.contains("PRIVATE_MARKER"))
+  @Test func recoveryUsesSelectedTypeAndServerWithoutEchoingReplies() {
+    var account = fixture
+    for reason in ["AUTHENTICATIONFAILED", "IMAP access is disabled", "Invalid credentials"] {
+      let failure = IMAPRelayError.authenticationFailed(reason + " PRIVATE_MARKER")
+      account.config.imapHost = "imap.gmail.com"
+      account.config.accountType = .personal
+      let personal = IMAPSetup.recovery(failure, for: account)
+      #expect(personal.contains("Gmail"))
+      #expect(!personal.contains("Workspace") && !personal.contains("admin"))
+      if reason == "AUTHENTICATIONFAILED" {
+        #expect(personal.contains("16-character") && personal.contains("address"))
+      }
+      account.config.accountType = .workspace
+      let managed = IMAPSetup.recovery(failure, for: account)
+      #expect(managed.contains("Workspace administrator"))
+      account.config.imapHost = "custom.invalid"
+      let custom = IMAPSetup.recovery(failure, for: account)
+      #expect(
+        !custom.contains("Google") && !custom.contains("Workspace") && !custom.contains("Gmail"))
+      for message in [personal, managed, custom, failure.localizedDescription] {
+        #expect(!message.contains("PRIVATE_MARKER"))
+        #expect(!message.contains(account.config.userEmail))
+      }
+    }
+  }
+
+  @Test func browserChallengeAndTimeoutKeepTheirSpecificRecovery() {
+    var account = fixture
+    for kind in GoogleAccountType.allCases {
+      account.config.accountType = kind
+      let challenge = IMAPRelayError.authenticationFailed("WEBLOGINREQUIRED PRIVATE_MARKER")
+      let text = IMAPSetup.recovery(challenge, for: account)
+      #expect(text.contains("browser") && !text.contains("PRIVATE_MARKER"))
+      #expect(IMAPSetup.recovery(IMAPRelayError.timeout, for: account).contains("timed out"))
     }
   }
 }

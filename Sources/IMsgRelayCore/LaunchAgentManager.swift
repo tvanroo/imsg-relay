@@ -1,5 +1,8 @@
 import Foundation
 import RelayCore
+#if os(macOS)
+  import ServiceManagement
+#endif
 
 public struct LaunchAgentManager: Sendable {
   public static let legacyLabel = "com.imsg-relay.agent"
@@ -101,3 +104,35 @@ public struct LaunchAgentManager: Sendable {
     }
   #endif
 }
+
+#if os(macOS)
+  extension LaunchAgentManager {
+    public enum Registration: Equatable, Sendable {
+      case off, enabled, requiresApproval, unverified
+    }
+
+    /// Query the user's choice for our own launch agent without changing registration.
+    public func registration() -> Registration {
+      Self.registration(
+        plist: plistFileURL, legacy: RelayCorePaths.legacyLaunchAgentPlist,
+        exists: { FileManager.default.fileExists(atPath: $0.path) },
+        status: { SMAppService.statusForLegacyPlist(at: $0) })
+    }
+
+    static func registration(
+      plist: URL, legacy: URL, exists: (URL) -> Bool, status: (URL) -> SMAppService.Status
+    ) -> Registration {
+      let currentExists = exists(plist)
+      let legacyExists = exists(legacy)
+      guard currentExists || legacyExists else { return .off }
+      // Two files may point at different app builds. Avoid a false confirmation.
+      guard currentExists != legacyExists else { return .unverified }
+      switch status(currentExists ? plist : legacy) {
+      case .enabled: return .enabled
+      case .requiresApproval: return .requiresApproval
+      case .notRegistered, .notFound: return .unverified
+      @unknown default: return .unverified
+      }
+    }
+  }
+#endif

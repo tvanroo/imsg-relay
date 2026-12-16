@@ -161,10 +161,10 @@ extension RelayMCPViewModel {
     }
   }
 
-  func pushPolicyVersionToTunnel(_ version: Int) async {
+  func pushPolicyVersionToTunnel(_ version: Int, sessionEpoch: Int? = nil) async {
     cloudState = identityStore.snapshot()
     guard let tunnel = cloudTunnel else { return }
-    await tunnel.updatePolicyVersion(version, sessionEpoch: cloudState.serverEpoch)
+    await tunnel.updatePolicyVersion(version, sessionEpoch: sessionEpoch)
   }
 
   func handleWillSleep() {
@@ -196,6 +196,7 @@ extension RelayMCPViewModel {
 
   func teardownKeepAwake() {
     isTornDown = true
+    resetCloudAccessSync()
     localMCPSocketServer?.stop()
     localMCPSocketServer = nil
     pairingCountdownTask?.cancel()
@@ -362,6 +363,7 @@ extension RelayMCPViewModel {
   }
 
   private func rebuildClientStack() {
+    resetCloudAccessSync()
     let stack = Self.makeClientStack(
       environment: cloudBridgeEnvironment,
       customOverride: customEndpointURLInput,

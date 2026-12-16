@@ -264,6 +264,16 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
     deviceId: String, grantId: String, grantRevision: Int, catalogRevision: Int,
     sources: Set<MCPSource>, contentSources: Set<MCPSource>
   ) async throws -> CloudAuthorizedGrant {
+    try await updateGrant(
+      deviceId: deviceId, grantId: grantId, grantRevision: grantRevision,
+      catalogRevision: catalogRevision, sources: sources, contentSources: contentSources,
+      approveAdditionalSources: false)
+  }
+
+  public func updateGrant(
+    deviceId: String, grantId: String, grantRevision: Int, catalogRevision: Int,
+    sources: Set<MCPSource>, contentSources: Set<MCPSource>, approveAdditionalSources: Bool
+  ) async throws -> CloudAuthorizedGrant {
     try CloudGrantConsent.validate(
       grantRevision: grantRevision, catalogRevision: catalogRevision, sources: sources,
       contentSources: contentSources)
@@ -271,11 +281,12 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
     guard grantRevision < MCPToolCatalog.maxIntegerValue else {
       throw CloudBridgeError.staleGrantRevision
     }
-    let body: [String: Any] = [
+    var body: [String: Any] = [
       "grantRevision": grantRevision, "catalogRevision": catalogRevision,
       "sources": sources.map(\.rawValue).sorted(),
       "contentSources": contentSources.map(\.rawValue).sorted(),
     ]
+    if approveAdditionalSources { body["approveAdditionalSources"] = true }
     let reply = try await req(
       "PATCH", "/v1/grants/\(grantId)", body, try deviceAuth(deviceId), .updateGrant,
       idempotent: true)
@@ -296,6 +307,13 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
   }
 
   public func syncRemotePolicy(deviceId: String, policy: MCPPolicySnapshot) async throws -> Int {
+    try await syncRemotePolicyWithSession(deviceId: deviceId, policy: policy).version
+  }
+
+  /// The session epoch belongs to this device's tunnel, independent of the signed license epoch.
+  public func syncRemotePolicyWithSession(deviceId: String, policy: MCPPolicySnapshot)
+    async throws -> (version: Int, sessionEpoch: Int)
+  {
     let auth = try deviceAuth(deviceId)
     let body = try CloudDevicePolicy(policy).requestBody
     let ep = EndpointKind.policy(policy.policyVersion, lastKnownPolicyVersion)
@@ -304,8 +322,7 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
       let epoch = res["sessionEpoch"]?.intValue, epoch >= 0
     else { throw badRes("Missing policy fields.") }
     lastKnownPolicyVersion = max(lastKnownPolicyVersion, Int(ver))
-    try identityStore.updateSnapshot { $0.serverEpoch = max($0.serverEpoch, Int(epoch)) }
-    return Int(ver)
+    return (Int(ver), Int(epoch))
   }
 
   public func negotiateTunnel(

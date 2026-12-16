@@ -240,32 +240,27 @@ private struct HarnessDetectionRow: View {
   }
 
   private var localAccess: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      if let identity = mcpVM.localIdentity(for: detection.harness) {
-        let selected = mcpVM.policy.selections(for: identity).count
-        Text("Expanded catalog · \(selected) additional sources approved")
-          .font(.caption).foregroundStyle(.secondary)
-        HStack {
-          Button("Review access…") { editing = .local(detection.harness, identity) }
-          Button("Check access") { Task { await mcpVM.probeAssistant(detection.harness) } }
-          Button("Use legacy catalog…") {
+    HStack {
+      Button("Review access…") {
+        if let identity = mcpVM.beginLocalAccess(for: detection.harness) {
+          editing = .local(detection.harness, identity)
+        }
+      }
+      if mcpVM.localIdentity(for: detection.harness) != nil {
+        Button("Check access") { Task { await mcpVM.probeAssistant(detection.harness) } }
+        Menu("More") {
+          Button("Use shared sources only…") {
             Task { await mcpVM.previewInstall(for: detection.harness) }
           }
-        }
-      } else {
-        Text(
-          detection.assistantIdentity == nil
-            ? "Legacy catalog · Shared sources only"
-            : "Client identity has changed. Reconnect and choose sources again."
-        )
-        .font(.caption).foregroundStyle(.secondary)
-        Button("Set up expanded catalog…") {
-          Task { await mcpVM.previewInstall(for: detection.harness, expanded: true) }
-        }
+        }.fixedSize()
       }
     }
     .controlSize(.small).disabled(mcpVM.harnessBusyID != nil)
-    .sheet(item: $editing) { target in AssistantEditor(mcpVM: mcpVM, target: target) }
+    .sheet(
+      item: $editing, onDismiss: { mcpVM.localAccessDraft = nil },
+      content: { target in
+        AssistantEditor(mcpVM: mcpVM, target: target)
+      })
   }
 
   private var statusPill: some View {

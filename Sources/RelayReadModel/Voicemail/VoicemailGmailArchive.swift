@@ -9,7 +9,15 @@
     public let revision: UUID
     public let since: Date
     public let reviewAudio: Bool
-    public init(since: Date = Date(), reviewAudio: Bool) {
+    // Old consents already have a ledger. Never recreate it if it disappears.
+    public private(set) var needsSetup: Bool?
+    public func ready() -> Self {
+      var saved = self
+      saved.needsSetup = nil
+      return saved
+    }
+    public init(since: Date = Date(), reviewAudio: Bool, needsSetup: Bool = false) {
+      self.needsSetup = needsSetup ? true : nil
       self.revision = UUID()
       self.since = since
       self.reviewAudio = reviewAudio
@@ -55,7 +63,7 @@
       var receipts = [String: Receipt]()
       var history = [String: UUID]()
     }
-    private enum Failure: Error {
+    public enum Failure: Error {
       case expired, invalidLedger, excessiveHistory, unavailable
     }
 
@@ -69,10 +77,22 @@
     private var decisions = [String: (revision: UUID, fingerprint: String, allow: Bool)]()
     private let limit = 400  // 25 records per read, with an explicit upper bound on history.
 
+    static func canCreateKey(in directory: URL) throws -> Bool {
+      do {
+        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        return !files.contains { $0.hasSuffix(".bin") }
+      } catch CocoaError.fileReadNoSuchFile {
+        return true
+      }
+    }
+
     public static func open(email: String, creating: Bool) throws -> VoicemailGmailArchive {
-      try VoicemailGmailArchive(
-        email: email, source: .live, key: VoicemailKey.deviceKey(purpose: "gmail-receipts"),
-        directory: RelayCorePaths.appSupportDirectory.appendingPathComponent("Voicemail Gmail"),
+      let directory = RelayCorePaths.appSupportDirectory.appendingPathComponent(
+        "Voicemail Gmail", isDirectory: true)
+      let allowCreation = try creating && canCreateKey(in: directory)
+      let key = try VoicemailKey.deviceKey(purpose: "gmail-receipts", allowCreation: allowCreation)
+      return try VoicemailGmailArchive(
+        email: email, source: .live, key: key, directory: directory,
         creating: creating, lookup: { VoicemailTranscripts.shared.archiveLookup(for: $0) })
     }
 
@@ -238,10 +258,13 @@
     }
 
     public func reconcile(
-      consent: VoicemailCopyConsent, clientID: String, transport: Transport,
+      consent: VoicemailCopyConsent, clientID: String,
+      labelName: String = RelayConfig.defaultVoicemailLabel, transport: Transport,
       allowed: @escaping Recheck
     ) async throws -> VoicemailCopyProgress {
-      guard !active else { throw Failure.unavailable }
+      guard !active, RelayConfig.voicemailLabelIssue(labelName) == nil else {
+        throw Failure.unavailable
+      }
       active = true
       defer { active = false }
       var progress = VoicemailCopyProgress()
@@ -302,8 +325,8 @@
               consent: consent, allowed: allowed)
           }
           guard await allowed() else { throw Failure.expired }
-          let labels = try await client.ensureLabels(names: ["Voicemail"], clientID: clientID)
-          guard let label = labels["Voicemail"], !label.isEmpty else { throw Failure.unavailable }
+          let labels = try await client.ensureLabels(names: [labelName], clientID: clientID)
+          guard let label = labels[labelName], !label.isEmpty else { throw Failure.unavailable }
           do {
             let result = try await client.importMessage(
               rawMime: mime, labelIDs: [label], threadID: nil, clientID: clientID)

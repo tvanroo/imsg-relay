@@ -388,6 +388,19 @@ final class RelayViewModel: ObservableObject {
     config.limitedByRoutes(multiConfig, accountID: "primary")
   }
 
+  func saveVoicemailLabel(_ label: String) -> Bool {
+    var updated = config
+    updated.voicemailLabel = label
+    guard configReadable, updated.voicemailLabelIssue == nil else { return false }
+    do {
+      try configStore.save(updated)
+      config = updated
+      return true
+    } catch {
+      return false
+    }
+  }
+
   func saveConfig() {
     guard configReadable else { return }
     do {

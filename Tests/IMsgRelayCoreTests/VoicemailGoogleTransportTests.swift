@@ -28,7 +28,8 @@ private final class VoicemailInsertProtocol: URLProtocol, @unchecked Sendable {
     case ("GET", "/oauth2/v2/userinfo"):
       body = #"{"email":"synthetic@example.test","verified_email":true}"#
     case ("GET", "/gmail/v1/users/me/labels"):
-      body = #"{"labels":[{"id":"voice","name":"Voicemail"}]}"#
+      body =
+        #"{"labels":[{"id":"voice","name":"Voicemail"},{"id":"custom","name":"Calls/Personal"}]}"#
     case ("POST", "/upload/gmail/v1/users/me/messages"):
       Self.counter.increment()
       status = 503
@@ -81,6 +82,8 @@ struct VoicemailGoogleTransportTests {
       oauth: oauth, session: session, expectedMailbox: "synthetic@example.test", beforeInsert: {})
     let labels = try await client.ensureLabels(names: ["Voicemail"], clientID: "fixture")
     #expect(labels["Voicemail"] == "voice")
+    let chosen = try await client.ensureLabels(names: ["Calls/Personal"], clientID: "fixture")
+    #expect(chosen == ["Calls/Personal": "custom"])
     await #expect(throws: GmailClientError.self) {
       _ = try await client.importMessage(
         rawMime: Data(), labelIDs: ["voice"], threadID: nil, clientID: "fixture")

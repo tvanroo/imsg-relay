@@ -3,6 +3,7 @@ import Foundation
 /// Local snapshot of played and saved episodes. No network lookups or media playback.
 /// The saved flag and auto-suggested episodes are not evidence of Playing Next membership.
 struct PodcastsReader: MCPScopedSourceReading {
+  private static let windowSize = 250
   private let library: URL
   private let cache: URL
 
@@ -90,21 +91,27 @@ struct PodcastsReader: MCPScopedSourceReading {
       detailID: key.flatMap(Self.localID))
     var results: [NormalizedSourceRecord] = []
     var next: String?
+    var seen: Set<Int64> = []
     for (offset, row) in rows.enumerated() {
       try request.checkDeadline()
       let seek = try Seek(row)
-      guard let uuid = row.string("showUUID"), let show = shows[uuid],
+      // Both arms can emit the exact same key. Accept either copy, including when a
+      // window ends on the first one. The exclusive seek skips both on the next page.
+      guard row.int("latest") == 1, seen.insert(seek.id).inserted,
+        let uuid = row.string("showUUID"), let show = shows[uuid],
         let record = try record(row, show: show, key: key, db: db, request: request),
         request.query.map({ record.matchesLiteralQuery($0) }) ?? true
       else { continue }
       results.append(record)
       if key != nil { break }
       if results.count == request.limit {
-        if offset + 1 < rows.count || rows.count == 250 { next = seek.token }
+        if offset + 1 < rows.count || rows.count == Self.windowSize { next = seek.token }
         break
       }
     }
-    if key == nil, results.count < request.limit, rows.count == 250, let last = rows.last {
+    if key == nil, results.count < request.limit, rows.count == Self.windowSize,
+      let last = rows.last
+    {
       next = try Seek(last).token
     }
     try request.checkDeadline()
@@ -285,8 +292,10 @@ extension PodcastsReader {
       let showIDs = shows.indices.map { "?\($0 + bindings.count + 1)" }.joined(separator: ",")
       bindings += shows.map(ReaderValue.text)
       var queries: [String] = []
-      // Merge indexed activity windows. A saved, played episode appears once, under the
-      // later permitted date. A hidden category cannot affect ordering or pagination.
+      // Each index seeks to the same exclusive boundary. Keep permission and activity
+      // predicates inside each stream, but project the winner instead of filtering it:
+      // SQLite can then stop the merge at the shared candidate limit even if one index
+      // contains only older copies. Skipped candidates still advance the cursor.
       for date in [playback ? playedDate : nil, saved ? savedDate : nil].compactMap({ $0 }) {
         var conditions = [
           "e.ZPODCASTUUID IN (\(showIDs))", episodeVisibility,
@@ -294,23 +303,24 @@ extension PodcastsReader {
           "length(CAST(e.ZGUID AS BLOB)) BETWEEN 1 AND 4096",
           date == playedDate ? played : bookmarked,
         ]
+        var latest = "1"
         if playback && saved {
           let other = date == playedDate ? bookmarked : played
-          let comparison = date == playedDate ? ">=" : ">"
           let otherDate = date == playedDate ? savedDate : playedDate
-          conditions.append("(COALESCE(\(other), 0) = 0 OR \(date) \(comparison) \(otherDate))")
+          latest = "CASE WHEN \(other) AND \(date) < \(otherDate) THEN 0 ELSE 1 END"
         }
-        conditions.append(detailID == nil ? "(\(date), e.Z_PK) < (?3, ?2)" : "e.Z_PK = ?2")
+        conditions.insert(detailID == nil ? "(\(date), e.Z_PK) < (?3, ?2)" : "e.Z_PK = ?2", at: 0)
         queries.append(
           """
           SELECT e.Z_PK AS episode, e.ZPODCASTUUID AS showUUID, e.ZSTORETRACKID AS track,
             e.ZGUID AS guid, e.ZTITLE AS title, \(date) AS observed, \(playedField) AS played,
-            \(position) AS playhead, \(savedField) AS saved
+            \(position) AS playhead, \(savedField) AS saved, \(latest) AS latest
           FROM ZMTEPISODE e WHERE \(conditions.joined(separator: " AND "))
           """)
       }
       let sql =
-        queries.joined(separator: " UNION ALL ") + " ORDER BY observed DESC, episode DESC LIMIT 250"
+        queries.joined(separator: " UNION ALL ")
+        + " ORDER BY observed DESC, episode DESC LIMIT \(PodcastsReader.windowSize)"
       return try db.rows(sql, bindings)
     }
 

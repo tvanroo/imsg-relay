@@ -312,6 +312,16 @@ public actor MockCloudBridgeClient: CloudBridgeClientProtocol {
     deviceId: String, grantId: String, grantRevision: Int, catalogRevision: Int,
     sources: Set<MCPSource>, contentSources: Set<MCPSource>
   ) async throws -> CloudAuthorizedGrant {
+    try await updateGrant(
+      deviceId: deviceId, grantId: grantId, grantRevision: grantRevision,
+      catalogRevision: catalogRevision, sources: sources, contentSources: contentSources,
+      approveAdditionalSources: false)
+  }
+
+  public func updateGrant(
+    deviceId: String, grantId: String, grantRevision: Int, catalogRevision: Int,
+    sources: Set<MCPSource>, contentSources: Set<MCPSource>, approveAdditionalSources: Bool
+  ) async throws -> CloudAuthorizedGrant {
     let device = try requireBoundDevice(deviceId: deviceId)
     guard state.allowsBridgeExecution else { throw CloudBridgeError.licenseNotActive(state) }
     guard
@@ -324,10 +334,14 @@ public actor MockCloudBridgeClient: CloudBridgeClientProtocol {
     try CloudGrantConsent.validate(
       grantRevision: grantRevision, catalogRevision: catalogRevision, sources: sources,
       contentSources: contentSources)
-    guard catalogRevision <= device.catalogRevision,
-      sources.isSubset(of: previous.requestedSources),
+    let additional =
+      !sources.isSubset(of: previous.requestedSources)
+      || !contentSources.isSubset(of: previous.requestedContentSources)
+    guard catalogRevision <= device.catalogRevision, additional == approveAdditionalSources,
+      !additional
+        || (approveAdditionalSources && !previous.pendingApproval
+          && sources.subtracting(previous.requestedSources).allSatisfy(\.isExpanded)),
       sources.isSubset(of: device.remoteSources),
-      contentSources.isSubset(of: previous.requestedContentSources),
       contentSources.isSubset(of: device.remoteContentSources)
     else {
       throw CloudBridgeError.invalidPolicy("Access exceeds the assistant request or Mac settings.")
@@ -338,8 +352,8 @@ public actor MockCloudBridgeClient: CloudBridgeClientProtocol {
       allowsPhotoPreview: previous.allowsPhotoPreview, createdAt: previous.createdAt,
       expiresAt: previous.expiresAt, grantRevision: grantRevision + 1,
       catalogRevision: catalogRevision,
-      contentSources: contentSources, requestedSources: previous.requestedSources,
-      requestedContentSources: previous.requestedContentSources)
+      contentSources: contentSources, requestedSources: previous.requestedSources.union(sources),
+      requestedContentSources: previous.requestedContentSources.union(contentSources))
     grants[index] = updated
     return updated
   }

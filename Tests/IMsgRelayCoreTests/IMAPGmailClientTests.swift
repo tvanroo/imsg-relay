@@ -12,6 +12,13 @@ struct IMAPGmailClientTests {
     #expect(IMAPGmailClient.quoteIMAPString(#"a"b\c"#) == #""a\"b\\c""#)
   }
 
+  @Test func mailboxNamesUseModifiedUTF7WithoutChangingLoginQuoting() {
+    #expect(IMAPGmailClient.quotedMailbox("Voice & Mail") == #""Voice &- Mail""#)
+    #expect(IMAPGmailClient.quotedMailbox("台北/日本語") == #""&U,BTFw-/&ZeVnLIqe-""#)
+    #expect(IMAPGmailClient.quotedMailbox("Voicemail") == #""Voicemail""#)
+    #expect(IMAPGmailClient.quoteIMAPString("A&B") == #""A&B""#)
+  }
+
   @Test("Parses APPENDUID from Gmail IMAP APPEND OK responses")
   func appendUIDParsing() {
     let line = "A0003 OK [APPENDUID 623451234 98765] (Success)"

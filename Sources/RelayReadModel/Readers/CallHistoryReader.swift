@@ -1,6 +1,6 @@
 import Foundation
 
-struct CallHistoryReader: MCPScopedSourceReading {
+struct CallHistoryReader: SQLiteAccessProbing {
   private let url: URL
   private let supportsPlatform: Bool
   private let contacts: CallHistoryContacts
@@ -26,18 +26,12 @@ struct CallHistoryReader: MCPScopedSourceReading {
     self.voicemail = voicemail
   }
 
-  func status() async -> TCCAuthorizationStatus {
+  func probeAccess(for selection: MCPResourceSelection?) async throws -> TCCAuthorizationStatus {
     guard supportsPlatform else { return .restricted }
     let status = ReaderPrivacy.status([url])
     guard status == .authorized else { return status }
-    do {
-      _ = try await resources()
-      return .authorized
-    } catch ReaderError.denied {
-      return .denied
-    } catch {
-      return .restricted
-    }
+    _ = try await resources()
+    return .authorized
   }
 
   func resources() async throws -> [MCPReaderResource] {

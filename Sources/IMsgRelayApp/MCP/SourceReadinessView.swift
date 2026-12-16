@@ -65,22 +65,9 @@ struct SourceReadinessView: View {
         photosPath: relayVM.multiConfig.photos.resolvedPhotosDatabasePath,
         bookmarks: source == .folders ? mcpVM.policy.folderBookmarks : [:],
         checker: mcpVM.tccChecker)
-      let (status, result) = await probe.check()
+      let observation = await SourceSetupObservation.read(probe)
       guard !Task.isCancelled, self.request == request else { return }
-      mcpVM.tccStatuses[source] = status
-      mcpVM.sourceReadiness[source] = result
-      if source == .contacts {
-        relayVM.contactsAuthorized = status == .authorized
-        mcpVM.contactsAuthorized = relayVM.contactsAuthorized
-      } else if source == .photos {
-        let state = await LivePhotosLibraryProvider(
-          metadataEnricher: LivePhotosSQLiteEnricher(databasePath: probe.photosPath)
-        ).authorizationStatus()
-        guard !Task.isCancelled, self.request == request else { return }
-        relayVM.photosAuthorization = state
-        mcpVM.photosAuthorization = state
-      }
-      mcpVM.refreshKeepAwakeConditions()
+      observation.publish(for: source, to: mcpVM, relayVM: relayVM)
     }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
     { _ in
@@ -217,15 +204,7 @@ struct SourceReadinessView: View {
           mcpVM.isTunnelConnected
             ? "Cloud Bridge is connected."
             : "Cloud Bridge is offline. Check the connection in Cloud Bridge.")
-        Toggle(
-          "Launch Mac Relay at login",
-          isOn: Binding(
-            get: { relayVM.launchAgentInstalled }, set: { relayVM.setLaunchAtLogin($0) }))
-        if relayVM.launchAgentInstalled {
-          Text(
-            "Configured. At your next login, confirm Mac Relay starts. Review Login Items in System Settings if needed."
-          )
-        }
+        LaunchAtLoginControl(vm: relayVM)
         Text("Preventing idle sleep on power can use more energy. Battery sleep stays unchanged.")
         Toggle(
           "Keep awake on AC power",

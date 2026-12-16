@@ -270,7 +270,10 @@ struct CopyRouteEditor: View {
           issues: issues)
       }
     }
-    func google(_ id: String, _ settings: RelayConfig, enabled: Bool, connected: Bool) {
+    func google(
+      _ id: String, _ settings: RelayConfig, enabled: Bool, connected: Bool,
+      voicemailSelected: Bool? = nil
+    ) {
       let account = CopyEndpoint.google(id)
       let target = EditorTarget(.messagesGmail, id)
       var issues: [String] = []
@@ -292,8 +295,9 @@ struct CopyRouteEditor: View {
         configured: settings.enableContactEnrichmentSync,
         target: target, issues: issues, google: true)
       add(
-        .voicemail, account, scope: "Separate Gmail copy",
-        configured: voicemail.isEnabled(email: settings.userEmail, accountID: id), target: target,
+        .voicemail, account, scope: settings.voicemailLabel,
+        configured: voicemailSelected
+          ?? voicemail.isEnabled(email: settings.userEmail, accountID: id), target: target,
         issues: issues, google: true)
       if id == "primary" && settings.enableTwoWayContactSync {
         add(
@@ -308,7 +312,8 @@ struct CopyRouteEditor: View {
     for account in vm.googleDestinations {
       google(
         account.id.uuidString, account.config, enabled: account.isEnabled,
-        connected: vm.googleConnected.contains(account.id))
+        connected: vm.googleConnected.contains(account.id),
+        voicemailSelected: voicemail.selection(for: account).hasVoicemail)
     }
     return rows
   }

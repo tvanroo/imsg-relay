@@ -65,8 +65,8 @@ extension RelayMCPViewModel {
       mcpErrorMessage = nil
       refreshKeepAwakeConditions()
       Task {
-        await syncRemotePolicyIfBound()
         await pushPolicyVersionToTunnel(policy.policyVersion)
+        await syncRemotePolicyIfBound()
       }
     } catch {
       mcpErrorMessage =
@@ -82,6 +82,11 @@ struct SourceAccessGroups: View {
   var checksOnly = false
 
   var body: some View {
+    if !checksOnly {
+      SourceBulkAccessControl(mcpVM: mcpVM, remote: remote)
+    }
+    SourceBulkCheckView(mcpVM: mcpVM, sources: Set(MCPSource.allCases), relayVM: vm)
+    Divider()
     ForEach(SourceGroup.allCases, id: \.self) { group in
       let enabled = group.sources.filter { mcpVM.accessLimit($0, remote: remote) != .off }.count
       HStack {
@@ -128,6 +133,7 @@ struct SourceAccessRow: View {
           .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("\(source.displayName), \(status)")
         .accessibilityValue(expanded ? "Expanded" : "Collapsed")
         .accessibilityHint("Show setup checks and permissions")
         Spacer(minLength: 4)
@@ -148,8 +154,11 @@ struct SourceAccessRow: View {
   }
 
   private var status: String {
-    if remote && !mcpVM.policy.local.contains(source) { return "Off on this Mac" }
-    if let summary = mcpVM.sourceReadiness[source]?.summary { return summary }
+    let summary = mcpVM.sourceReadiness[source]?.summary
+    if remote && !mcpVM.policy.local.contains(source) {
+      return summary.map { "Off on this Mac · \($0)" } ?? "Off on this Mac"
+    }
+    if let summary { return summary }
     if source == .folders && mcpVM.policy.folderBookmarks.isEmpty {
       return "Choose folders on this Mac"
     }

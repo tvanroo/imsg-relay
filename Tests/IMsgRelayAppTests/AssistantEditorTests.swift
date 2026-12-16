@@ -92,3 +92,90 @@ extension AssistantEditorTests {
     #expect(AssistantDraft(grant: current, policy: store.reload()).selections.isEmpty)
   }
 }
+
+extension AssistantEditorTests {
+  private func paired(pending: Bool = false) -> CloudAuthorizedGrant {
+    CloudAuthorizedGrant(
+      grantId: "grant", clientId: "client", clientName: "Assistant", deviceId: "mac",
+      sources: [.messages], allowsPhotoPreview: false, expiresAt: Date().addingTimeInterval(600),
+      requestedSources: pending ? [.messages, .mail] : [.messages], pendingApproval: pending)
+  }
+
+  @Test func existingConnectionStartsOffAndCanApproveANewSourceInPlace() throws {
+    let grant = paired()
+    var policy = MCPPolicySnapshot(local: [.messages], remote: [.messages])
+    var draft = AssistantDraft(grant: grant, policy: policy)
+    for source in MCPSource.allCases where source.isExpanded {
+      #expect(draft.level(source) == .off)
+      #expect(draft.maximum(source, grant: grant) == .full)
+    }
+    #expect(!draft.additionalApproval(for: grant))
+    draft.set(.full, for: .mail)
+    #expect(!draft.isComplete(.mail))
+    #expect(!draft.permitted(for: grant, policy: policy))
+    draft.selections[.mail]?.resourceIDs = ["inbox"]
+    #expect(draft.permitted(for: grant, policy: policy))
+    #expect(draft.additionalApproval(for: grant))
+    try draft.prepare(&policy, remote: true)
+    #expect(policy.remoteContentSources == [.mail])
+    #expect(policy.remote == [.messages, .mail])
+    #expect(policy.localContentSources == [.mail])
+    #expect(policy.local == [.messages, .mail])
+    #expect(policy.selections(for: grant.identity).isEmpty)
+    #expect(!policy.photoPreviewAllowed)
+    draft.legacy.insert(.photos)
+    #expect(!draft.permitted(for: grant, policy: policy))
+  }
+
+  @Test func pendingRequestsCannotGrow() {
+    let request = paired(pending: true)
+    let policy = MCPPolicySnapshot(
+      local: [.messages, .books, .mail], remote: [.messages, .books, .mail])
+    var draft = AssistantDraft(grant: request, policy: policy)
+    #expect(draft.maximum(.books, grant: request) == .off)
+    #expect(draft.maximum(.mail, grant: request) == .search)
+    draft.setAll(true, grant: request, policy: policy)
+    #expect(draft.enabled == [.messages, .mail])
+    #expect(draft.level(.mail) == .search)
+    draft.selections[.mail]?.resourceIDs = ["inbox"]
+    #expect(draft.permitted(for: request, policy: policy))
+    draft.set(.full, for: .mail)
+    #expect(!draft.permitted(for: request, policy: policy))
+  }
+
+  @Test func bulkChangesPreserveFullAndNeverPickResourcesOrUnrequestedLegacySources() {
+    let policy = MCPPolicySnapshot(
+      local: [.mail, .safari, .messages, .photos, .books],
+      remote: [.mail, .safari, .messages, .photos],
+      localContentSources: [.mail], remoteContentSources: [.mail])
+    let grant = paired()
+    var draft = AssistantDraft(grant: grant, policy: policy)
+    draft.set(.full, for: .mail)
+    draft.selections[.mail]?.resourceIDs = ["saved"]
+    draft.setAll(true, grant: grant, policy: policy)
+    #expect(draft.enabled == [.messages, .safari, .mail])
+    #expect(draft.contentSources == [.mail])
+    #expect(draft.selections[.mail]?.resourceIDs == ["saved"])
+    #expect(draft.selections[.safari]?.resourceIDs == [])
+    #expect(!draft.isValid)
+    draft.setAll(false, grant: grant, policy: policy)
+    #expect(draft.enabled.isEmpty)
+    var local = AssistantDraft(local: .local(token: UUID().uuidString), policy: policy)
+    local.setAll(true, grant: nil, policy: policy)
+    #expect(local.level(.books) == .search)
+    local.setAll(false, grant: nil, policy: policy)
+    #expect(local.enabled == [.messages, .photos])
+  }
+
+  @Test func stagedFoldersAreCommittedOnlyWhenSelected() throws {
+    var draft = AssistantDraft()
+    let selected = UUID().uuidString
+    draft.addedFolders = [selected: Data([1]), UUID().uuidString: Data([2])]
+    draft.set(.search, for: .folders)
+    draft.selections[.folders]?.resourceIDs = [selected]
+    var policy = MCPPolicySnapshot()
+    try draft.prepare(&policy, remote: false)
+    #expect(policy.folderBookmarks == [selected: Data([1])])
+    #expect(policy.remote.isEmpty)
+  }
+}

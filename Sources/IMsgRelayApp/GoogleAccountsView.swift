@@ -144,8 +144,9 @@ struct GoogleAccountsView: View {
           text: !connected ? "Sign in required" : account.isEnabled ? "Enabled" : "Off",
           tint: !connected ? .orange : account.isEnabled ? .green : .secondary)
       }
-      Text(account.googleSourceSummary)
-      if account.hasVoicemail {
+      let selection = VoicemailGmailController.shared.selection(for: account)
+      Text(selection.googleSourceSummary)
+      if selection.hasVoicemail && account.isEnabled {
         VoicemailGmailSettings(vm: vm, account: account)
       }
       if let status = vm.googleStatuses[account.id], status != "Off" {
@@ -188,7 +189,9 @@ struct GoogleAccountsView: View {
       let contacts = account.hasContacts ? "\n\n\(contactNotice)" : ""
       return Alert(
         title: Text("Enable delivery to \(account.config.userEmail)?"),
-        message: Text(account.googleSourceSummary + messages + contacts),
+        message: Text(
+          VoicemailGmailController.shared.selection(for: account).googleSourceSummary + messages
+            + contacts),
         primaryButton: .default(Text("Enable")) {
           Task { await vm.setGoogleEnabled(account, enabled: true) }
         },
@@ -212,7 +215,7 @@ extension GoogleDestination {
   fileprivate var googleSourceSummary: String {
     guard hasVoicemail else { return config.sourceSummary }
     let prefix = hasMessages || hasContacts ? config.sourceSummary + " · " : ""
-    return prefix + "Voicemail (separate copy settings)"
+    return prefix + "Voicemail label “\(config.voicemailLabel)”"
   }
 }
 
@@ -270,7 +273,7 @@ extension RelayConfig {
       }
       if relayImages { sources.append("Images") }
       if relayOtherAttachments { sources.append("Other files") }
-      sources.append("Gmail label “\(rootLabel)”")
+      sources.append("Messages label “\(rootLabel)”")
     }
     if enableContactEnrichmentSync {
       sources.append(enableTwoWayContactSync ? "Two-way contacts" : "Apple → Google Contacts")
@@ -300,7 +303,7 @@ private struct GoogleAccountEditor: View {
     self.vm = vm
     let existing = vm.googleDestinations.first { $0.id == account.id }
     original = existing
-    var initial = existing ?? account
+    var initial = existing.map { VoicemailGmailController.shared.selection(for: $0) } ?? account
     if existing == nil {
       initial.config.beginMessageSetup()
     }
@@ -320,8 +323,10 @@ private struct GoogleAccountEditor: View {
       || draft.config.gmailTransport != original.config.gmailTransport
       || draft.config.imapHost != original.config.imapHost
       || draft.config.imapPort != original.config.imapPort
-      || clientID != original.config.oauthClientID || draft.hasMessages != original.hasMessages
-      || draft.hasContacts != original.hasContacts || draft.hasVoicemail != original.hasVoicemail
+      || clientID != original.config.oauthClientID
+      || draft.requiresGoogleOAuth != original.requiresGoogleOAuth
+      || draft.usesIMAPForMessages != original.usesIMAPForMessages
+      || draft.hasContacts != original.hasContacts
   }
 
   private var prepared: GoogleDestination {
@@ -332,7 +337,9 @@ private struct GoogleAccountEditor: View {
     account.config.oauthClientID = clientID
     account.config.rootLabel = account.config.rootLabel.trimmingCharacters(
       in: .whitespacesAndNewlines)
-    account.isEnabled = false
+    account.config.voicemailLabel = account.config.voicemailLabel.trimmingCharacters(
+      in: .whitespacesAndNewlines)
+    account.preserveActivation(from: original)
     return account
   }
 
@@ -345,6 +352,7 @@ private struct GoogleAccountEditor: View {
     // Check the policy as it would run, before opening the browser. Saving does not activate it.
     var candidate = prepared
     candidate.isEnabled = true
+    if candidate.hasVoicemail, let issue = candidate.config.voicemailLabelIssue { return issue }
     let others = vm.googleDestinations.filter { $0.id != candidate.id }
     do {
       try GoogleDestinationsStore.validate(others + [candidate], primaryEmail: vm.config.userEmail)
@@ -366,8 +374,9 @@ private struct GoogleAccountEditor: View {
         VStack(alignment: .leading, spacing: 2) {
           Text(original == nil ? "Add Google account" : "Edit Google account")
             .font(.title2.weight(.semibold))
-          Text("Enable this account separately after you save.")
-            .foregroundStyle(.secondary)
+          if original == nil {
+            Text("Enable this account after saving.").foregroundStyle(.secondary)
+          }
         }
         Spacer()
       }
@@ -377,18 +386,13 @@ private struct GoogleAccountEditor: View {
         Form {
           accountFields
           Section("Sources") {
-            Toggle("Allow voicemail copies", isOn: $draft.hasVoicemail)
-            if draft.hasVoicemail {
-              Text(
-                "After saving, enable the account and choose when to start copying in Voicemail."
-              )
-              .font(.callout).foregroundStyle(.secondary)
-            }
             MessagesSourceControl(config: $draft.config)
             if draft.hasMessages {
-              TextField("Gmail label", text: $draft.config.rootLabel)
-              Text(messageNotice)
-                .font(.callout).foregroundStyle(.secondary)
+              TextField("Messages label", text: $draft.config.rootLabel)
+            }
+            Toggle("Voicemail", isOn: $draft.hasVoicemail)
+            if draft.hasVoicemail {
+              TextField("Voicemail label", text: $draft.config.voicemailLabel)
             }
           }
           if draft.hasMessages {
@@ -547,14 +551,9 @@ private struct GoogleAccountEditor: View {
           Label(problem, systemImage: "info.circle")
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
-        } else if vm.googleError == nil {
-          Text(prepared.googleSourceSummary).font(.callout)
         }
       }
       HStack {
-        if original?.isEnabled == true {
-          Text("Saving turns this account off.").foregroundStyle(.orange)
-        }
         if draft.hasMessages && draft.config.needsChatSelection {
           Button("Choose chats") {
             showChatFilters = true

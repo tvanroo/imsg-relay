@@ -170,12 +170,14 @@ private actor GrantHTTPFixture: CloudHTTPTransport {
       ])
       return .init(statusCode: 200, body: try reply.serializedData())
     case ("PATCH", "/v1/grants/\(grantID)"):
-      #expect(
-        body
-          == .object([
-            "catalogRevision": .int(2), "grantRevision": .int(1),
-            "sources": .array([.string("mail")]), "contentSources": .array([.string("mail")]),
-          ]))
+      var expected: [String: MCPJSONValue] = [
+        "catalogRevision": .int(2), "grantRevision": .int(1),
+        "sources": .array([.string("mail")]), "contentSources": .array([.string("mail")]),
+      ]
+      if calls.filter({ $0 == "PATCH" }).count == 5 {
+        expected["approveAdditionalSources"] = .bool(true)
+      }
+      #expect(body == .object(expected))
       var fields = grantFields()
       switch calls.filter({ $0 == "PATCH" }).count {
       case 2: fields["deviceId"] = .string(otherID)
@@ -222,10 +224,13 @@ extension CloudGrantTests {
       await #expect(throws: LiveCloudClientError.self) { _ = try await save() }
     }
     await #expect(throws: CloudBridgeError.staleGrantRevision) { _ = try await save() }
+    _ = try await client.updateGrant(
+      deviceId: macID, grantId: grantID, grantRevision: 1, catalogRevision: 2,
+      sources: [.mail], contentSources: [.mail], approveAdditionalSources: true)
     try await client.revokeGrant(deviceId: macID, grantId: grantID)
     #expect(
       await transport.calls == [
-        "PUT", "POST", "POST", "PATCH", "PATCH", "PATCH", "PATCH", "DELETE",
+        "PUT", "POST", "POST", "PATCH", "PATCH", "PATCH", "PATCH", "PATCH", "DELETE",
       ])
   }
 
@@ -345,5 +350,43 @@ extension CloudGrantTests {
     denied.remoteContentSources = [.mail]
     denied.localContentSources = []
     #expect(throws: CloudBridgeError.self) { try CloudDevicePolicy(denied) }
+  }
+}
+
+extension CloudGrantTests {
+  @Test("Only explicit additions to one approved connection can use newly available sources")
+  func explicitAdditionalApproval() async throws {
+    let client = MockCloudBridgeClient()
+    try await client.seedOccupiedSlot(
+      slot: 1, deviceId: macID, publicKey: Curve25519.Signing.PrivateKey().publicKey)
+    let legacy = MCPPolicySnapshot(policyVersion: 2, local: [.messages], remote: [.messages])
+    _ = try await client.syncRemotePolicy(deviceId: macID, policy: legacy)
+    for _ in 0..<2 {
+      let pairing = try await client.issuePairingCode(deviceId: macID)
+      try await client.confirmPairing(deviceId: macID, requestId: pairing.requestId, approved: true)
+    }
+    let before = try await client.listGrants(deviceId: macID)
+    let first = try #require(before.first)
+    let second = try #require(before.last)
+    #expect(first.grantId != second.grantId)
+    _ = try await client.syncRemotePolicy(deviceId: macID, policy: expandedPolicy(3))
+    await #expect(throws: CloudBridgeError.self) {
+      _ = try await client.updateGrant(
+        deviceId: macID, grantId: first.grantId, grantRevision: 1, catalogRevision: 2,
+        sources: [.mail], contentSources: [.mail])
+    }
+    await #expect(throws: CloudBridgeError.self) {
+      _ = try await client.updateGrant(
+        deviceId: macID, grantId: first.grantId, grantRevision: 1, catalogRevision: 2,
+        sources: [.books], contentSources: [.books], approveAdditionalSources: true)
+    }
+    let after = try await client.updateGrant(
+      deviceId: macID, grantId: first.grantId, grantRevision: 1, catalogRevision: 2,
+      sources: [.mail], contentSources: [.mail], approveAdditionalSources: true)
+    #expect(after.sources == [.mail])
+    #expect(after.requestedSources == [.messages, .mail])
+    #expect(after.contentSources == [.mail])
+    #expect(!after.allowsPhotoPreview)
+    #expect(try await client.listGrants(deviceId: macID).contains(second))
   }
 }

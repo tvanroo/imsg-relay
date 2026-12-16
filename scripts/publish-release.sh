@@ -274,6 +274,12 @@ verify_contained_app() {
     cleanup_mount
     die "contained app signature verification failed"
   fi
+  local info="$mount_dir/${APP_NAME}.app/Contents/Info.plist"
+  if [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$info")" != "$VERSION" ||
+        "$(plutil -extract CFBundleVersion raw -o - "$info")" != "$BUILD_NUMBER" ]]; then
+    cleanup_mount
+    die "contained app version or build does not match release"
+  fi
   if ! xcrun stapler validate "$mount_dir/${APP_NAME}.app"; then
     cleanup_mount
     die "contained app stapler validation failed"

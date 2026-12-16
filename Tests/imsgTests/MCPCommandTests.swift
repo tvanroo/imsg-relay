@@ -260,11 +260,20 @@ struct MCPCommandTests {
       "--fixture-dir", fixtureDir.path,
     ]
     let stdinPipe = Pipe()
-    let stdoutPipe = Pipe()
-    let stderrPipe = Pipe()
+    // Discovery can exceed the pipe buffer. Capture both streams without blocking the child.
+    let output = tempDir.appendingPathComponent("responses.jsonl")
+    let errors = tempDir.appendingPathComponent("stderr.log")
+    try Data().write(to: output)
+    try Data().write(to: errors)
+    let stdoutFile = try FileHandle(forWritingTo: output)
+    let stderrFile = try FileHandle(forWritingTo: errors)
+    defer {
+      try? stdoutFile.close()
+      try? stderrFile.close()
+    }
     process.standardInput = stdinPipe
-    process.standardOutput = stdoutPipe
-    process.standardError = stderrPipe
+    process.standardOutput = stdoutFile
+    process.standardError = stderrFile
     try process.run()
 
     let payload =
@@ -278,12 +287,12 @@ struct MCPCommandTests {
     process.waitUntilExit()
     #expect(process.terminationStatus == 0)
 
-    let outData = try stdoutPipe.fileHandleForReading.readToEnd() ?? Data()
-    let errData = try stderrPipe.fileHandleForReading.readToEnd() ?? Data()
+    let outData = try Data(contentsOf: output)
+    let errData = try Data(contentsOf: errors)
     #expect(errData.isEmpty)
 
     let lines = String(decoding: outData, as: UTF8.self).split(separator: "\n").map(String.init)
-    #expect(lines.count == 2)
+    try #require(lines.count == 2)
     let second = try MCPJSONValue.parse(lines[1])
     #expect(
       second["result"]?["structuredContent"]?["items"]?.arrayValue?.first?["title"]

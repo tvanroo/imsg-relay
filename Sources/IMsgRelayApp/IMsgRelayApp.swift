@@ -219,7 +219,8 @@ struct IMsgRelayApp: App {
           openWindow(id: "settings")
         }
     }
-    .windowToolbarStyle(.expanded)
+    // Keep the sidebar toggle in the title bar. A separate toolbar row can intercept Overview clicks.
+    .windowToolbarStyle(.unified)
     .windowResizability(.contentMinSize)
     .defaultSize(width: 980, height: 680)
 

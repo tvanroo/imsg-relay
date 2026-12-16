@@ -2,7 +2,7 @@ import Foundation
 
 /// The app may change how protected messages are encoded without changing the names of
 /// the tables. A recognized filename or a join that happens to work is insufficient.
-struct WhatsAppReader: MCPScopedSourceReading {
+struct WhatsAppReader: SQLiteAccessProbing {
   private let url: URL
   private let appInfo: URL
   private let verifiedLayouts: Set<String>
@@ -23,17 +23,11 @@ struct WhatsAppReader: MCPScopedSourceReading {
     self.verifiedLayouts = verifiedLayouts
   }
 
-  func status() async -> TCCAuthorizationStatus {
-    let access = ReaderPrivacy.status([url])
-    guard access == .authorized else { return access }
-    do {
-      _ = try open()
-      return .authorized
-    } catch ReaderError.denied {
-      return .denied
-    } catch {
-      return .restricted
-    }
+  func probeAccess(for selection: MCPResourceSelection?) async throws -> TCCAuthorizationStatus {
+    let status = ReaderPrivacy.status([url])
+    guard status == .authorized else { return status }
+    _ = try open()
+    return .authorized
   }
 
   private func open(deadline: ContinuousClock.Instant = .now.advanced(by: .milliseconds(200)))

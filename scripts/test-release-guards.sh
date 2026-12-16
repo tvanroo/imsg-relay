@@ -136,10 +136,19 @@ if [[ "$cmd" == "attach" ]]; then
     fi
   done
   if [[ -n "$mount_point" ]]; then
-    mkdir -p "$mount_point/Mac Relay.app"
+    contents="$mount_point/Mac Relay.app/Contents"
+    mkdir -p "$contents"
+    cat > "$contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleShortVersionString</key><string>${STUB_APP_VERSION:-1.0.0}</string>
+  <key>CFBundleVersion</key><string>${STUB_APP_BUILD:-1000}</string>
+</dict></plist>
+PLIST
   fi
 elif [[ "$cmd" == "detach" ]]; then
-  rmdir "$1/Mac Relay.app"
+  rm "$1/Mac Relay.app/Contents/Info.plist"
+  rmdir "$1/Mac Relay.app/Contents" "$1/Mac Relay.app"
   printf '%s\n' "$1" >> "$MOUNT_LOG"
 fi
 exit 0
@@ -319,6 +328,23 @@ expect_fail "blocks openclaw/imsg repo" "upstream repository" \
 VALID_DMG="$TMP_DIR/Mac-Relay-1.0.0-arm64.dmg"
 printf 'synthetic-mac-relay-dmg-payload-v1.0.0\n' > "$VALID_DMG"
 (cd "$TMP_DIR" && shasum -a 256 "Mac-Relay-1.0.0-arm64.dmg" > "Mac-Relay-1.0.0-arm64.dmg.sha256")
+
+# Read the synthetic bundle with the actual macOS plutil. Reject each wrong
+# field independently, detach the fixture and never contact even the GitHub stub.
+for mismatch in STUB_APP_VERSION=0.9.9 STUB_APP_BUILD=999; do
+  : > "$GH_LOG"
+  : > "$MOUNT_LOG"
+  expect_fail "blocks contained app mismatch $mismatch" "contained app version or build does not match" \
+    env PATH="$TEST_PATH" NOTARY_PROFILE="imsg-notary" GH_LOG="$GH_LOG" "$mismatch" \
+    "$PUBLISH_SCRIPT" --mode publish-existing --version 1.0.0 --build-number 1000 \
+    --sha "$HEAD_SHA" --dmg "$VALID_DMG"
+  if [[ ! -s "$GH_LOG" && -s "$MOUNT_LOG" && ! -e "$(cat "$MOUNT_LOG")" ]]; then
+    pass "cleans up before GitHub access on $mismatch"
+  else
+    fail "unexpected GitHub access or leftover verification mount on $mismatch"
+  fi
+done
+: > "$MOUNT_LOG"
 
 # Blocks missing / mismatched SHA
 expect_fail "blocks wrong --sha vs HEAD" "does not match --sha" \

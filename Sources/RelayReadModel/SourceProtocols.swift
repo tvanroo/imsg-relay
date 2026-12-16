@@ -21,6 +21,7 @@ public protocol TCCAuthorizationChecking: Sendable {
   func status(for source: MCPSource) async -> TCCAuthorizationStatus
   func status(for source: MCPSource, selection: MCPResourceSelection) async
     -> TCCAuthorizationStatus
+  func requireAccess(for source: MCPSource, selection: MCPResourceSelection) async throws
 }
 
 extension TCCAuthorizationChecking {
@@ -28,6 +29,12 @@ extension TCCAuthorizationChecking {
     -> TCCAuthorizationStatus
   {
     await status(for: source)
+  }
+
+  public func requireAccess(for source: MCPSource, selection: MCPResourceSelection) async throws {
+    guard await status(for: source, selection: selection) == .authorized else {
+      throw MCPErrorPayload.tccRequired()
+    }
   }
 }
 
@@ -132,6 +139,24 @@ public struct LiveTCCAuthorizationChecker: TCCAuthorizationChecking {
   {
     guard source.isExpanded else { return await status(for: source) }
     return await scopedReaders[source]?.status(for: selection) ?? .notDetermined
+  }
+
+  public func requireAccess(for source: MCPSource, selection: MCPResourceSelection) async throws {
+    let result: TCCAuthorizationStatus
+    if source.isExpanded, let reader = scopedReaders[source] as? any SQLiteAccessProbing {
+      do {
+        result = try await reader.probeAccess(for: selection)
+      } catch ReaderError.busy {
+        throw MCPErrorPayload.serviceUnavailable()
+      } catch is CancellationError {
+        throw CancellationError()
+      } catch {
+        throw MCPErrorPayload.tccRequired()
+      }
+    } else {
+      result = await status(for: source, selection: selection)
+    }
+    guard result == .authorized else { throw MCPErrorPayload.tccRequired() }
   }
 
   private static func fileReadStatus(atPath path: String) -> TCCAuthorizationStatus {

@@ -71,6 +71,8 @@ public struct RelayConfig: Codable, Sendable, Equatable {
 
   // MARK: - Gmail & Threading
   public var rootLabel: String
+  public static let defaultVoicemailLabel = "Voicemail"
+  public var voicemailLabel = RelayConfig.defaultVoicemailLabel
   public var addServiceSublabels: Bool
   public var skipInbox: Bool
   public var markAsRead: Bool
@@ -222,6 +224,9 @@ public struct RelayConfig: Codable, Sendable, Equatable {
     self.restrictToSelectedServices =
       try c.decodeIfPresent(Bool.self, forKey: .restrictToSelectedServices)
       ?? defaults.restrictToSelectedServices
+    self.voicemailLabel =
+      try c.decodeIfPresent(String.self, forKey: .voicemailLabel)
+      ?? Self.defaultVoicemailLabel
     self.rootLabel = try c.decodeIfPresent(String.self, forKey: .rootLabel) ?? defaults.rootLabel
     self.addServiceSublabels =
       try c.decodeIfPresent(Bool.self, forKey: .addServiceSublabels) ?? defaults.addServiceSublabels

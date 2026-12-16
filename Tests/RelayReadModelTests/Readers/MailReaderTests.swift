@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Testing
 
 @testable import RelayReadModel
@@ -72,6 +73,48 @@ struct MailReaderTests {
       }
       guard available == (body != nil) else { throw ReaderError.invalid }
       return body
+    }
+  }
+
+  @Test func temporaryLockWithholdsDataAndRecoversWithoutPermissionChange() async throws {
+    let f = try await Fixture()
+    defer { try? FileManager.default.removeItem(at: f.root) }
+    let readers: [MCPSource: any MCPScopedSourceReading] = [.mail: f.reader]
+    let checker = LiveTCCAuthorizationChecker(scopedReaders: readers)
+    let policy = MCPPolicyStore(fileURL: f.root.appendingPathComponent("policy.json"))
+    let token = UUID().uuidString
+    let caller = MCPCallerKind.localAssistant(id: token, catalogRevision: .expanded)
+    try policy.update {
+      $0.local = [.mail]
+      $0.localContentSources = [.mail]
+    }
+    try policy.setSelections([.mail: f.full.selection], for: .local(token: token))
+    let service = LiveReadModelService(
+      policyStore: policy, tccChecker: checker, fixtureBackend: InMemoryFixtureReadBackend(),
+      scopedReaders: readers)
+    let checks = MCPAuthorizationChecks()
+    let first = try await MCPReadBudget.$checks.withValue(checks) {
+      try await service.listItems(source: .mail, limit: 1, cursor: nil, caller: caller)
+    }
+    let id = try #require(first.items.first?.id)
+    var writer: OpaquePointer?
+    try #require(sqlite3_open(f.index.path, &writer) == SQLITE_OK)
+    defer { sqlite3_close(writer) }
+    try #require(sqlite3_exec(writer, "BEGIN EXCLUSIVE", nil, nil, nil) == SQLITE_OK)
+    #expect(try await service.listSources(caller: caller).isEmpty)
+    await #expect(throws: MCPErrorPayload.serviceUnavailable()) {
+      try await service.listItems(source: .mail, limit: 1, cursor: nil, caller: caller)
+    }
+    await #expect(throws: MCPErrorPayload.serviceUnavailable()) {
+      try await service.readItem(source: .mail, id: id, caller: caller)
+    }
+    await #expect(throws: MCPErrorPayload.serviceUnavailable()) { try await checks.verify() }
+    try #require(sqlite3_exec(writer, "ROLLBACK", nil, nil, nil) == SQLITE_OK)
+    try await checks.verify()
+    #expect(try await service.listSources(caller: caller).count == 1)
+    _ = try await service.readItem(source: .mail, id: id, caller: caller)
+    await #expect(throws: MCPErrorPayload.tccRequired()) {
+      try await checker.requireAccess(for: .mail, selection: .init(resourceIDs: ["not-approved"]))
     }
   }
 

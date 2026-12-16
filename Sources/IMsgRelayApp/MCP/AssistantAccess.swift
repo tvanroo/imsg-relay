@@ -20,6 +20,7 @@ struct AssistantDraft: Equatable {
   var legacy: Set<MCPSource> = []
   var selections: [MCPSource: MCPResourceSelection] = [:]
   var catalog: MCPCatalogRevision = .expanded
+  var addedFolders: [String: Data] = [:]
 
   init() {}
 
@@ -50,6 +51,7 @@ struct AssistantDraft: Equatable {
       selections[source] = nil
       return
     }
+    catalog = .expanded
     var selection = selections[source] ?? MCPResourceSelection(resourceIDs: [])
     selection.canReadContent = level == .full
     if level == .search { selection.fields.subtract(["voicemail", "transcripts"]) }
@@ -57,20 +59,90 @@ struct AssistantDraft: Equatable {
   }
 
   var isValid: Bool {
-    guard catalog == .expanded || selections.isEmpty else { return false }
-    return selections.allSatisfy { source, selection in
-      let fields = Set(LiveScopedReaders.fields(for: source))
-      guard source.isExpanded, !selection.resourceIDs.isEmpty,
-        fields.isEmpty || !selection.fields.isEmpty, selection.fields.isSubset(of: fields),
-        selection.canReadContent || selection.fields.isDisjoint(with: ["voicemail", "transcripts"])
-      else { return false }
-      if source == .callHistory {
-        return !selection.fields.isDisjoint(with: ["incoming", "outgoing"])
-      }
-      if source == .podcasts { return !selection.fields.isDisjoint(with: ["saved", "playback"]) }
-      return true
+    guard catalog == .expanded || selections.isEmpty, legacy.allSatisfy({ !$0.isExpanded })
+    else { return false }
+    return selections.keys.allSatisfy(isComplete)
+  }
+
+  func isComplete(_ source: MCPSource) -> Bool {
+    guard let selection = selections[source] else { return true }
+    let fields = Set(LiveScopedReaders.fields(for: source))
+    guard source.isExpanded, !selection.resourceIDs.isEmpty,
+      fields.isEmpty || !selection.fields.isEmpty, selection.fields.isSubset(of: fields),
+      selection.canReadContent || selection.fields.isDisjoint(with: ["voicemail", "transcripts"])
+    else { return false }
+    if source == .callHistory {
+      return !selection.fields.isDisjoint(with: ["incoming", "outgoing"])
+    }
+    if source == .podcasts { return !selection.fields.isDisjoint(with: ["saved", "playback"]) }
+    return true
+  }
+}
+
+extension AssistantDraft {
+  func maximum(_ source: MCPSource, grant: CloudAuthorizedGrant?) -> SourceAccess {
+    guard let grant, grant.pendingApproval else { return .full }
+    guard grant.requestedSources.contains(source) else { return .off }
+    return grant.requestedContentSources.contains(source) ? .full : .search
+  }
+
+  func additionalApproval(for grant: CloudAuthorizedGrant) -> Bool {
+    !enabled.isSubset(of: grant.requestedSources)
+      || !contentSources.isSubset(of: grant.requestedContentSources)
+  }
+
+  func permitted(for grant: CloudAuthorizedGrant, policy: MCPPolicySnapshot) -> Bool {
+    guard isValid, legacy.isSubset(of: grant.requestedSources.intersection(policy.remote)) else {
+      return false
+    }
+    return !grant.pendingApproval || !additionalApproval(for: grant)
+  }
+
+  func bulkSources(grant: CloudAuthorizedGrant?, policy: MCPPolicySnapshot) -> Set<MCPSource> {
+    let eligible = grant == nil ? policy.local : policy.remote
+    return eligible.filter { source in
+      if source.isExpanded { return maximum(source, grant: grant) != .off }
+      return grant?.requestedSources.contains(source) == true
     }
   }
+
+  mutating func setAll(_ enabled: Bool, grant: CloudAuthorizedGrant?, policy: MCPPolicySnapshot) {
+    guard enabled else {
+      selections.removeAll()
+      if grant != nil { legacy.removeAll() }
+      return
+    }
+    for source in bulkSources(grant: grant, policy: policy) {
+      if source.isExpanded {
+        if level(source) == .off { set(.search, for: source) }
+      } else {
+        legacy.insert(source)
+      }
+    }
+  }
+
+  // Only the individual pickers can add a source above the current Mac or cloud
+  // setting. No resources, categories, photo previews or other grants are inferred.
+  func prepare(_ policy: inout MCPPolicySnapshot, remote: Bool) throws {
+    guard isValid else { throw MCPErrorPayload.sourceDenied() }
+    for id in selections[.folders]?.resourceIDs ?? [] {
+      guard policy.folderBookmarks[id] == nil else { continue }
+      guard let data = addedFolders[id], !data.isEmpty else { throw MCPErrorPayload.sourceDenied() }
+      policy.folderBookmarks[id] = data
+    }
+    policy.local.formUnion(selections.keys)
+    policy.localContentSources.formUnion(contentSources)
+    if remote {
+      policy.remote.formUnion(selections.keys)
+      policy.remoteContentSources.formUnion(contentSources)
+    }
+  }
+}
+
+enum CloudAssistantSave {
+  case saved
+  case retry(MCPPolicySnapshot, String)
+  case changed
 }
 
 extension RelayMCPViewModel {
@@ -107,13 +179,20 @@ extension RelayMCPViewModel {
     _ draft: AssistantDraft, harness: HarnessID, identity: MCPAssistantIdentity,
     original: MCPPolicySnapshot
   ) -> Bool {
-    guard draft.isValid, localIdentity(for: harness) == identity, policyStore.snapshot() == original
+    guard draft.isValid, localIdentity(for: harness) == identity, policyStore.reload() == original
     else {
       mcpErrorMessage =
         "The client or permissions changed. Reopen this assistant and review your choices."
       return false
     }
     do {
+      policy = try policyStore.update { try draft.prepare(&$0, remote: false) }
+      if policy.policyVersion != original.policyVersion {
+        Task {
+          await pushPolicyVersionToTunnel(policy.policyVersion)
+          await syncRemotePolicyIfBound()
+        }
+      }
       policy = try policyStore.setSelections(draft.selections, for: identity)
       mcpErrorMessage = nil
       return true
@@ -125,54 +204,76 @@ extension RelayMCPViewModel {
   }
 
   func saveRemote(
-    _ draft: AssistantDraft, grant: CloudAuthorizedGrant,
-    original: MCPPolicySnapshot
-  ) async -> Bool {
-    guard let deviceID = cloudState.deviceId,
-      grant.isActive(on: deviceID, at: Date()), grants.contains(grant),
-      !isCloudBusy, policyStore.snapshot() == original,
-      draft.isValid, draft.enabled.isSubset(of: grant.requestedSources),
-      draft.contentSources.isSubset(of: grant.requestedContentSources),
-      draft.enabled.isSubset(of: original.remote),
-      draft.contentSources.isSubset(of: original.remoteContentSources)
-    else {
-      cloudErrorMessage =
-        "The request or permissions changed. Refresh Cloud Bridge and review this connection."
-      return false
-    }
+    _ draft: AssistantDraft, grant: CloudAuthorizedGrant, original: MCPPolicySnapshot
+  ) async -> CloudAssistantSave {
+    guard let deviceID = cloudState.deviceId, grant.isActive(on: deviceID, at: Date()),
+      grants.contains(grant), !isCloudBusy, policyStore.reload() == original,
+      draft.permitted(for: grant, policy: original)
+    else { return .changed }
     isCloudBusy = true
     defer { isCloudBusy = false }
+    let endpoint = activeEndpointResolution.apiOrigin
     do {
-      // Stop expanded reads before the network hop. An ambiguous reply must never
-      // restore an older, more permissive grant, including a resource-only change.
+      // Suspend these reads first. No older selection can take effect during a retry.
       policy = try policyStore.setSelections([:], for: grant.identity)
+      policy = try policyStore.update { try draft.prepare(&$0, remote: true) }
     } catch {
-      cloudErrorMessage =
-        "Couldn’t save on this Mac. Previous access still applies. Retry before leaving."
-      return false
+      return .retry(policy, "Couldn’t save on this Mac. Check your choices and try again.")
     }
     let cleared = policy
+    func current() -> Bool {
+      !isTornDown && cloudState.deviceId == deviceID
+        && activeEndpointResolution.apiOrigin == endpoint
+        && grant.isActive(on: deviceID, at: Date()) && grants.contains(grant)
+        && policyStore.reload() == cleared && policy == cleared
+    }
+    if cleared.policyVersion != original.policyVersion {
+      await pushPolicyVersionToTunnel(cleared.policyVersion)
+    }
+    if cloudAccessSync != .idle || cleared.policyVersion != original.policyVersion
+      || !CloudAccessSync.matches(cleared, deviceID: deviceID, slots: slots)
+    {
+      guard current() else { return .changed }
+      let synced = await syncRemotePolicyIfBound()
+      guard current() else { return .changed }
+      if !synced {
+        return .retry(cleared, cloudAccessSync.explanation + " Your choices are still here.")
+      }
+    }
     do {
-      let result = try await cloudClient.updateGrant(
-        deviceId: deviceID, grantId: grant.grantId, grantRevision: grant.grantRevision,
-        catalogRevision: draft.catalog.rawValue, sources: draft.enabled,
-        contentSources: draft.contentSources)
-      guard cloudState.deviceId == deviceID, result.isActive(on: deviceID, at: Date()),
-        result.grantId == grant.grantId, result.grantRevision > grant.grantRevision,
+      let result = try await CloudAccessSync.withRetry(current: current) {
+        try await self.cloudClient.updateGrant(
+          deviceId: deviceID, grantId: grant.grantId, grantRevision: grant.grantRevision,
+          catalogRevision: draft.catalog.rawValue, sources: draft.enabled,
+          contentSources: draft.contentSources,
+          approveAdditionalSources: draft.additionalApproval(for: grant))
+      }
+      guard current(), result.isActive(on: deviceID, at: Date()),
+        result.grantId == grant.grantId, result.clientId == grant.clientId,
+        result.grantRevision == grant.grantRevision + 1,
         result.sources == draft.enabled, result.contentSources == draft.contentSources,
+        !result.allowsPhotoPreview || grant.allowsPhotoPreview,
         result.catalogRevision == draft.catalog.rawValue, !result.pendingApproval,
-        policyStore.snapshot() == cleared, let index = grants.firstIndex(of: grant)
-      else { throw MCPErrorPayload.consentChanged() }
+        let index = grants.firstIndex(of: grant)
+      else { return .changed }
       grants[index] = result
       policy = try policyStore.setSelections(
         draft.selections, for: grant.identity, grantRevision: result.grantRevision)
       cloudStatusMessage = "Saved access for \(result.connectionLabel)."
       cloudErrorMessage = nil
-      return true
+      return .saved
+    } catch CloudBridgeError.staleGrantRevision {
+      return .changed
     } catch {
-      cloudErrorMessage =
-        "Couldn’t confirm the change. Expanded access for this assistant is off on this Mac. Refresh Cloud Bridge, then review and save again."
-      return false
+      guard current() else { return .changed }
+      let unavailable = error as? CloudBridgeError == .grantNotFound
+      let status = CloudAccessSync.failure(error, expanded: draft.catalog == .expanded)
+      let message =
+        unavailable
+        ? "Cloud Bridge can’t update this connection yet. You can try again later."
+        : status.explanation
+      return .retry(
+        cleared, message + " Your choices are still here. New sources stay off until saved.")
     }
   }
 }

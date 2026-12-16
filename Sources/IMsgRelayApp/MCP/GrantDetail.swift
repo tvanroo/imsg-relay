@@ -45,7 +45,7 @@ struct GrantDetail: View {
               "The tunnel is offline. Review Cloud Bridge to reconnect.",
               systemImage: "icloud.slash")
           }
-          ForEach(MCPSource.allCases.filter { grant.requestedSources.contains($0) }, id: \.self) {
+          ForEach(MCPSource.allCases, id: \.self) {
             source in
             HStack {
               Label(source.displayName, systemImage: source.systemImage)
@@ -83,7 +83,7 @@ struct GrantDetail: View {
     guard mcpVM.policy.local.contains(source) else { return "Off on this Mac" }
     guard mcpVM.policy.remote.contains(source) else { return "Off in Cloud Bridge" }
     guard allowed.contains(source) else {
-      return grant.pendingApproval ? "Pending" : "Off for assistant"
+      return grant.pendingApproval && grant.requestedSources.contains(source) ? "Pending" : "Off"
     }
     guard let selection = mcpVM.policy.effectiveSelection(for: grant.caller, source: source) else {
       return "Allowed"
@@ -96,6 +96,7 @@ struct GrantDetail: View {
 struct ConnectedAssistants: View {
   @ObservedObject var mcpVM: RelayMCPViewModel
   @State private var query = ""
+  @State private var editing: AssistantTarget?
 
   var body: some View {
     RelayCard(
@@ -126,8 +127,11 @@ struct ConnectedAssistants: View {
                 if mcpVM.needsReview(grant) { RelayPill(text: "Awaiting review", tint: .orange) }
               }
               Spacer()
-              NavigationLink("Review access…", value: EditorTarget(.cloudBridge, grant.grantId))
-                .accessibilityLabel("Review access for \(grant.connectionLabel)")
+              Button("Edit access…") { editing = .remote(grant) }
+                .disabled(mcpVM.isCloudBusy || grant.expiresAt <= Date())
+                .accessibilityLabel("Edit access for \(grant.connectionLabel)")
+              NavigationLink("Details", value: EditorTarget(.cloudBridge, grant.grantId))
+                .accessibilityLabel("Connection details for \(grant.connectionLabel)")
             }
           }
         }
@@ -135,5 +139,6 @@ struct ConnectedAssistants: View {
       Button("Refresh connections") { Task { await mcpVM.refreshCloudStatus() } }
         .disabled(mcpVM.isCloudBusy)
     }
+    .sheet(item: $editing) { AssistantEditor(mcpVM: mcpVM, target: $0) }
   }
 }

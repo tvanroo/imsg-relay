@@ -12,7 +12,11 @@ Choose a connection to see what an assistant can read and what the Mac saves els
 
 ## Check what an assistant can read
 
-Choose the assistant in Connections. Older connections keep the original catalog. An expanded catalog requires a compatible Mac and client configuration. New sources start off. Connecting or refreshing an assistant does not approve them.
+Open **Connections**, choose an assistant and select **Review access**. New sources appear here turned off. Select only the sources you want, choose any required folders or categories, then save. The first time you add one to an older local client, restart that client. A cloud change takes effect only after Cloud Bridge confirms it.
+
+**Check all setup** checks local availability without changing permissions. Choose **Include a check of my Immich server** to check the server in the same run. The all-sources switch includes eligible sources only. Added sources use Search where available. Full content and remote photo previews stay separate.
+
+To connect a new remote assistant, choose **Copy AI Prompt** and paste it only into the assistant you want to pair. The prompt includes a single-use code. If it expires, copy a new prompt. Review the assistant’s access in the same window.
 
 1. Check the item in the corresponding Mac app. An empty result can also mean the item has not synced or downloaded.
 2. Choose a source and check setup. Allow only the required macOS permission. Choose individual folders, mailboxes, books or conversations where offered.
@@ -43,7 +47,7 @@ This table describes the candidate. Check discovery on the running app. Untested
 
 A blocked copy needs permission at both ends. Check the source, destination and per-connection exclusions in Flows. Manual imports wait for you. For a paused photo backup, choose **Resume backup**. Current selections apply during catch-up. Resolving a block does not remove a manual pause.
 
-A local voicemail transcript follows the original. A separate Gmail archive requires a destination choice and separate history approval. Review audio inclusion separately. A previously accepted Gmail copy can outlive its source. Do not retry an uncertain delivery until you have checked the mailbox. Direct voicemail audio through MCP is unavailable. On-device transcription requires a verified model and compatible hardware. Availability and accuracy require testing before use.
+A local voicemail transcript follows the original. Turn on **Voicemail** in the Google account to send new transcripts to its **Voicemail** label. To include older items, open **Advanced voicemail options** and review the preview. Review audio inclusion separately. A previously accepted Gmail copy can outlive its source. Do not retry an uncertain delivery until you have checked the mailbox. Direct voicemail audio through MCP is unavailable. On-device transcription requires a verified model and compatible hardware. Availability and accuracy require testing before use.
 
 ### For assistant operators
 

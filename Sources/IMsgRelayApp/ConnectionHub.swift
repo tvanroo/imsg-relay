@@ -197,7 +197,8 @@ struct ConnectionHub: View {
       rows += googleRows(
         account.config, id: account.id.uuidString, name: account.name,
         connected: vm.googleConnected.contains(account.id), enabled: account.isEnabled,
-        running: vm.googleServices[account.id] != nil)
+        running: vm.googleServices[account.id] != nil,
+        voicemailSelected: voicemail.selection(for: account).hasVoicemail)
     }
     rows += archiveRows()
     rows += assistantRows()
@@ -206,7 +207,7 @@ struct ConnectionHub: View {
 
   private func googleRows(
     _ config: RelayConfig, id: String, name: String, connected: Bool,
-    enabled: Bool, running: Bool
+    enabled: Bool, running: Bool, voicemailSelected: Bool? = nil
   ) -> [HubRow] {
     let target = EditorTarget(.messagesGmail, id)
     let address = config.userEmail.isEmpty ? "Primary account" : config.userEmail
@@ -219,7 +220,8 @@ struct ConnectionHub: View {
     let prefix = "google/" + id
     let label = name.isEmpty ? "" : name + " · "
     let account = CopyEndpoint.google(id)
-    let copyVoicemail = voicemail.isEnabled(email: config.userEmail, accountID: id)
+    let copyVoicemail =
+      voicemailSelected ?? voicemail.isEnabled(email: config.userEmail, accountID: id)
     let policy = vm.multiConfig.routePolicy
     let voicemailState =
       !vm.multiConfig.messagesGmailEnabled
@@ -266,7 +268,8 @@ struct ConnectionHub: View {
       rows.append(
         HubRow(
           id: prefix + "/voicemail", scope: .google, icon: "recordingtape",
-          tint: .indigo, title: "Voicemail", detail: label + transport + " · Separate Gmail copy",
+          tint: .indigo, title: "Voicemail",
+          detail: label + transport + " · " + config.voicemailLabel,
           status: copyState, target: target, destination: address, endpoint: account))
     }
     if config.enableContactEnrichmentSync {

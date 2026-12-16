@@ -347,9 +347,11 @@ struct LiveCloudClientTests {
     #expect(ent.status == .grace && ent.epoch == 2)
     let pol = MCPPolicySnapshot(
       policyVersion: 3, local: [.messages, .photos], remote: [.messages], photoPreviewAllowed: true)
-    #expect(
-      try await client.syncRemotePolicy(deviceId: testDevId, policy: pol) == 3
-        && store.snapshot().serverEpoch == 4)
+    let confirmation = try await client.syncRemotePolicyWithSession(
+      deviceId: testDevId, policy: pol)
+    #expect(confirmation.version == 3)
+    #expect(confirmation.sessionEpoch == 4)
+    #expect(store.snapshot().serverEpoch == ent.epoch)
     #expect(try await client.issuePairingCode(deviceId: testDevId).pairCode == "123456")
     try await client.confirmPairing(
       deviceId: testDevId, requestId: "22222222-3333-4444-8555-666666666666", approved: true)

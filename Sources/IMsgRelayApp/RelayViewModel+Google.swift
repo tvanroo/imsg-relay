@@ -4,12 +4,15 @@ import IMsgRelayCore
 import SwiftUI
 
 extension RelayViewModel {
-  func googleClient(for account: GoogleDestination) -> GoogleOAuthClient {
+  func googleClient(for account: GoogleDestination, secrets: any SecretStoring = KeychainStore())
+    -> GoogleOAuthClient
+  {
     GoogleOAuthClient(
       namespace: account.keychainService, expectedEmail: account.config.userEmail,
       messages: (account.hasMessages || account.hasVoicemail) && !account.usesIMAPForMessages,
       contacts: account.hasContacts,
-      usePrimaryClientSecret: account.reusePrimaryClient, primaryClientID: config.oauthClientID)
+      usePrimaryClientSecret: account.reusePrimaryClient, primaryClientID: config.oauthClientID,
+      secretStore: secrets)
   }
 
   private func imapCredentialStore(for account: GoogleDestination) -> IMAPCredentialStore {
@@ -113,7 +116,9 @@ extension RelayViewModel {
     let effective = account.config.limitedByRoutes(multiConfig, accountID: id.uuidString)
     let needsMessages = effective.relayIMessages || effective.relaySMS
     guard account.hasMessages || account.hasContacts else {
-      googleStatuses[id] = "Voicemail configured"
+      googleStatuses[id] =
+        VoicemailGmailController.shared.selection(for: account).hasVoicemail
+        ? nil : "Edit this account to choose a source."
       return
     }
     guard needsMessages || effective.enableContactEnrichmentSync else {
@@ -208,6 +213,10 @@ extension RelayViewModel {
       account.config.imapHost = IMAPGmailClient.defaultGmailHost
     }
     account.config.restrictToSelectedServices = true
+    if account.hasVoicemail, let issue = account.config.voicemailLabelIssue {
+      googleError = issue
+      return false
+    }
     let others = googleDestinations.filter { $0.id != id }
     do {
       if let old, old.keychainService != account.keychainService {
@@ -215,17 +224,17 @@ extension RelayViewModel {
       }
       account.isEnabled = true
       try GoogleDestinationsStore.validate(others + [account], primaryEmail: config.userEmail)
-      account.isEnabled = false
-      let auth = googleClient(for: account)
+      account.preserveActivation(from: old)
+      let oauthEdits = GoogleAccountEdits(KeychainStore())
+      let imapEdits = GoogleAccountEdits(KeychainStore(service: account.keychainService))
+      let auth = googleClient(for: account, secrets: oauthEdits)
       if account.usesIMAPForMessages, let old, !account.matchesIMAPServer(of: old),
         IMAPGmailClient.normalizeAppPassword(imapAppPassword).isEmpty
       {
         throw IMAPRelayError.missingCredentials
       }
-      if let old, old.isEnabled { try await pauseBeforeChanging(old) }
-
       if account.usesIMAPForMessages {
-        let store = imapCredentialStore(for: account)
+        let store = IMAPCredentialStore(secretStore: imapEdits)
         let cleanedPassword = IMAPGmailClient.normalizeAppPassword(imapAppPassword)
         if !cleanedPassword.isEmpty {
           try await imapClient(for: account).testConnection(overridePassword: cleanedPassword)
@@ -244,8 +253,7 @@ extension RelayViewModel {
           authorize || old == nil || old?.config.oauthClientID != account.config.oauthClientID
           || old?.reusePrimaryClient != account.reusePrimaryClient
           || old?.usesIMAPForMessages != account.usesIMAPForMessages
-          || old?.hasMessages != account.hasMessages || old?.hasContacts != account.hasContacts
-          || old?.hasVoicemail != account.hasVoicemail
+          || old?.hasContacts != account.hasContacts
           || !alreadySignedIn
         if oauthNeeded {
           _ = try await auth.authorizeInteractive(
@@ -254,8 +262,9 @@ extension RelayViewModel {
         }
       }
 
-      if let old, old.hasVoicemail && !account.hasVoicemail {
-        try await VoicemailGmailController.shared.remove(account: old)
+      try Task.checkCancellation()
+      guard !googleStopping, googleDestinations.first(where: { $0.id == id }) == old else {
+        throw GoogleSettingsError.reload
       }
       var next = googleDestinations
       if let i = next.firstIndex(where: { $0.id == id }) {
@@ -263,12 +272,32 @@ extension RelayViewModel {
       } else {
         next.append(account)
       }
-      try persistGoogle(next)
-      await stopAdditionalAccount(id)
+      // Pause only the worker while swapping the policy. A failed edit must never
+      // write a disabled account or run the proposed policy.
+      if old?.isEnabled == true { await stopAdditionalAccount(id) }
+      do {
+        try Task.checkCancellation()
+        try oauthEdits.commit {
+          try imapEdits.commit { try persistGoogle(next) }
+        }
+      } catch {
+        if let old, old.isEnabled { await startAdditionalAccount(old) }
+        throw error
+      }
+      let voicemail = VoicemailGmailController.shared
+      if let old, old.hasVoicemail && !account.hasVoicemail {
+        try await voicemail.remove(account: old)
+      }
       googleConnected.insert(id)
+      if account.isEnabled {
+        await startAdditionalAccount(account)
+        voicemail.activate(account, vm: self)
+      } else {
+        googleStatuses[id] = "Off"
+      }
       return true
     } catch {
-      googleError = error.localizedDescription
+      googleError = IMAPSetup.recovery(error, for: account)
       return false
     }
   }
@@ -296,6 +325,7 @@ extension RelayViewModel {
       // Only create the first checkpoint after the explicit activation is durable.
       try persistGoogle(googleDestinations.map { $0.id == updated.id ? updated : $0 })
       await startAdditionalAccount(updated)
+      VoicemailGmailController.shared.activate(updated, vm: self)
     } catch {
       googleError = error.localizedDescription
     }

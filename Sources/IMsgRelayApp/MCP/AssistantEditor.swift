@@ -27,7 +27,8 @@ enum AssistantTarget: Identifiable {
 struct AssistantEditor: View {
   @Environment(\.dismiss) private var dismiss
   @ObservedObject private var mcpVM: RelayMCPViewModel
-  private let target: AssistantTarget
+  @State private var target: AssistantTarget
+  @State private var stale = false
   @State private var original: MCPPolicySnapshot
   @State private var saved: AssistantDraft
   @State private var draft: AssistantDraft
@@ -36,7 +37,7 @@ struct AssistantEditor: View {
 
   init(mcpVM: RelayMCPViewModel, target: AssistantTarget) {
     self.mcpVM = mcpVM
-    self.target = target
+    _target = State(initialValue: target)
     let policy = mcpVM.policy
     _original = State(initialValue: policy)
     let initial: AssistantDraft
@@ -63,38 +64,46 @@ struct AssistantEditor: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
           if let grant = target.grant {
-            catalogPicker
             if mcpVM.needsReview(grant) {
               Label("Waiting for review on this Mac", systemImage: "hand.raised").foregroundStyle(
                 .orange)
             }
-            Text("Only requested sources are shown. To request more, reconnect the assistant.")
+          } else if case .local(let harness, _) = target,
+            mcpVM.localIdentity(for: harness) == nil, !draft.selections.isEmpty
+          {
+            Text(
+              "Saving new sources updates this assistant’s Mac Relay connection. Restart the assistant afterward."
+            )
+            .foregroundStyle(.secondary)
           }
+          bulkActions
           Text(
-            "New items in selected locations are included. New locations start off. Resource names stay on this Mac. Gmail and storage copies use separate permissions."
+            "New items in selected locations are included. New locations start off."
           )
           .font(.callout).foregroundStyle(.secondary)
           ForEach(SourceGroup.allCases, id: \.self) { group in
-            let sources = group.sources.filter {
-              target.grant?.requestedSources.contains($0) ?? true
+            Text(group.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
+            ForEach(group.sources, id: \.self) { source in
+              sourceRow(source)
             }
-            if !sources.isEmpty {
-              Text(group.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
-              ForEach(sources, id: \.self) { source in
-                sourceRow(source)
-              }
-              Divider()
-            }
+            Divider()
           }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
       }
       .disabled(saving || !stillApproved)
-      if !saving && !stillApproved && error == nil {
-        Text("Permissions changed. Close this sheet, refresh and review the latest choices.")
-          .foregroundStyle(.orange)
-      }
-      if let error {
+      if !saving && !stillApproved {
+        HStack {
+          Text(
+            error
+              ?? "Access changed while you were editing. Review the latest choices before saving."
+          )
+          .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+          if target.grant != nil {
+            Button("Reload choices") { reloadGrant() }
+          }
+        }
+      } else if let error {
         Text(error).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
       }
       if !draft.isValid {
@@ -103,12 +112,12 @@ struct AssistantEditor: View {
       }
       HStack {
         Text(
-          "\(draft.enabled.count) sources · \(draft.contentSources.count) with full content in the expanded catalog"
+          "\(draft.enabled.count) of \(MCPSource.allCases.count) sources on"
         )
         .font(.caption).foregroundStyle(.secondary)
         Spacer()
         Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
-        Button(saving ? "Saving…" : "Save access") { save() }
+        Button(saving ? "Saving…" : error == nil ? "Save access" : "Try again") { save() }
           .keyboardShortcut(.defaultAction)
           .disabled(saving || mcpVM.isCloudBusy || !draft.isValid || !stillApproved)
       }
@@ -119,54 +128,68 @@ struct AssistantEditor: View {
   }
 
   private var stillApproved: Bool {
-    guard mcpVM.policy == original else { return false }
+    guard !stale, mcpVM.policy == original else { return false }
     switch target {
-    case .local(let harness, let identity): return mcpVM.localIdentity(for: harness) == identity
+    case .local(let harness, let identity):
+      return mcpVM.canEditLocalAccess(harness: harness, identity: identity)
     case .remote(let grant):
       guard let deviceID = mcpVM.cloudState.deviceId else { return false }
       return grant.isActive(on: deviceID, at: Date()) && mcpVM.grants.contains(grant)
     }
   }
 
-  private var catalogPicker: some View {
-    Picker(
-      "Catalog",
-      selection: Binding(
-        get: { draft.catalog },
-        set: { catalog in
-          draft.catalog = catalog
-          if catalog == .legacy { draft.selections.removeAll() }
+  private var bulkActions: some View {
+    let eligible = draft.bulkSources(grant: target.grant, policy: original)
+    let allOn = !eligible.isEmpty && eligible.isSubset(of: draft.enabled)
+    let canDisable = !draft.selections.isEmpty || (target.grant != nil && !draft.legacy.isEmpty)
+    return VStack(alignment: .leading, spacing: 6) {
+      HStack {
+        Toggle(
+          "Enable all sources",
+          isOn: Binding(
+            get: { allOn },
+            set: { draft.setAll($0, grant: target.grant, policy: original) })
+        )
+        .toggleStyle(.switch)
+        .disabled(eligible.isEmpty)
+        .accessibilityValue(
+          "\(eligible.intersection(draft.enabled).count) of \(eligible.count) available")
+        if !allOn && canDisable {
+          Button("Disable all") { draft.setAll(false, grant: target.grant, policy: original) }
         }
+      }
+      Text(
+        "New sources start with Search only where available. Shared settings stay unchanged."
       )
-    ) {
-      Text("Legacy · \(MCPCatalogRevision.legacy.sources.count) sources").tag(
-        MCPCatalogRevision.legacy)
-      Text("Expanded · \(MCPSource.allCases.count) sources").tag(MCPCatalogRevision.expanded)
+      .font(.caption).foregroundStyle(.secondary)
+      SourceBulkCheckView(mcpVM: mcpVM, sources: Set(MCPSource.allCases))
     }
-    .pickerStyle(.segmented)
-    .accessibilityHint("Saving Legacy removes this assistant’s expanded access.")
   }
 
   @ViewBuilder private func sourceRow(_ source: MCPSource) -> some View {
     let remote = target.grant != nil
     let ceiling = mcpVM.accessLimit(source, remote: remote)
-    let searchOnly = target.grant.map { !$0.requestedContentSources.contains(source) } ?? false
     if source.isExpanded {
-      if draft.catalog == .legacy {
-        LabeledContent(source.displayName, value: "Requires expanded catalog")
-      } else if ceiling == .off {
-        LabeledContent(
-          source.displayName,
-          value: remote ? "Review Mac and Cloud Bridge limits" : "Off on this Mac")
-      } else {
-        AssistantSourcePicker(
-          source: source, maximum: searchOnly ? .search : ceiling,
-          draft: $draft, bookmarks: original.folderBookmarks,
-          saved: stillApproved ? saved.selections[source] : nil,
-          contactsAllowed: saved.legacy.contains(.contacts)
-            && mcpVM.accessLimit(.contacts, remote: remote) != .off)
+      let maximum = draft.maximum(source, grant: target.grant)
+      AssistantSourcePicker(
+        source: source, maximum: maximum,
+        draft: $draft, bookmarks: original.folderBookmarks,
+        saved: stillApproved ? saved.selections[source] : nil,
+        contactsAllowed: saved.legacy.contains(.contacts)
+          && mcpVM.accessLimit(.contacts, remote: remote) != .off)
+      if maximum == .off {
+        Text("Off until this assistant’s current request is reviewed.")
+          .font(.caption).foregroundStyle(.secondary)
+      } else if draft.level(source) > ceiling {
+        Text(
+          remote
+            ? "Saving also enables this level on this Mac and in Cloud Bridge. Other assistants need separate approval."
+            : "Saving also enables this level on this Mac. Other assistants need separate approval."
+        )
+        .font(.caption).foregroundStyle(.secondary)
       }
     } else if remote {
+      let requested = target.grant?.requestedSources.contains(source) == true
       Toggle(
         source.displayName,
         isOn: Binding(
@@ -175,10 +198,14 @@ struct AssistantEditor: View {
             if enabled { draft.legacy.insert(source) } else { draft.legacy.remove(source) }
           }
         )
-      ).disabled(ceiling == .off && !draft.legacy.contains(source))
-      if ceiling == .off {
-        Text("Blocked by Mac or Cloud Bridge settings. Turn off here before saving.")
-          .font(.caption).foregroundStyle(.secondary)
+      ).disabled((ceiling == .off || !requested) && !draft.legacy.contains(source))
+      if ceiling == .off || !requested {
+        Text(
+          !requested
+            ? "Off for this connection. The assistant hasn’t requested access."
+            : "Off in the shared settings for this Mac or Cloud Bridge."
+        )
+        .font(.caption).foregroundStyle(.secondary)
       }
     } else {
       LabeledContent(
@@ -186,22 +213,52 @@ struct AssistantEditor: View {
     }
   }
 
+  private func reloadGrant() {
+    guard let previous = target.grant else { return }
+    saving = true
+    Task {
+      defer { saving = false }
+      await mcpVM.refreshCloudStatus()
+      guard mcpVM.cloudErrorMessage == nil,
+        let latest = mcpVM.grants.first(where: {
+          $0.identity == previous.identity && $0.clientId == previous.clientId
+        })
+      else {
+        error = "This connection couldn’t be verified. Check your connection and try again."
+        return
+      }
+      mcpVM.policy = mcpVM.policyStore.reload()
+      original = mcpVM.policy
+      target = .remote(latest)
+      saved = AssistantDraft(grant: latest, policy: original)
+      draft = saved
+      stale = false
+      error = nil
+    }
+  }
+
   private func save() {
     saving = true
+    error = nil
     Task {
       defer { saving = false }
       switch target {
       case .local(let harness, let identity):
-        if mcpVM.saveLocal(draft, harness: harness, identity: identity, original: original) {
+        if await mcpVM.saveLocalAccess(
+          draft, harness: harness, identity: identity, original: original)
+        {
           dismiss()
         } else {
           error = mcpVM.mcpErrorMessage
         }
       case .remote(let grant):
-        if await mcpVM.saveRemote(draft, grant: grant, original: original) {
-          dismiss()
-        } else {
-          error = mcpVM.cloudErrorMessage
+        switch await mcpVM.saveRemote(draft, grant: grant, original: original) {
+        case .saved: dismiss()
+        case .changed: stale = true
+        case .retry(let current, let message):
+          original = current
+          saved = AssistantDraft(grant: grant, policy: current)
+          error = message
         }
       }
     }
@@ -251,9 +308,14 @@ private struct AssistantSourcePicker: View {
           }
         }
         .labelsHidden().accessibilityLabel(source.displayName).frame(width: 134)
+        .disabled(maximum == .off)
       }
       Text(summary).font(.caption).foregroundStyle(.secondary)
       if selection != nil {
+        if !draft.isComplete(source) {
+          Label("Choose items and any required categories below.", systemImage: "hand.raised")
+            .font(.caption).foregroundStyle(.orange)
+        }
         DisclosureGroup("Customize \(source.displayName)", isExpanded: $expanded) {
           if expanded {
             options.task(id: attempt) { await load() }
@@ -280,6 +342,9 @@ private struct AssistantSourcePicker: View {
       HStack {
         Text("Choose items").font(.headline)
         Spacer()
+        if source == .folders {
+          Button("Choose folders…") { chooseFolders() }.disabled(loading)
+        }
         Button("Refresh") { attempt += 1 }.disabled(loading)
         SourceSetupHelpButton(sourceID: source.rawValue)
       }
@@ -290,7 +355,7 @@ private struct AssistantSourcePicker: View {
       } else if choices.isEmpty {
         Text(
           source == .folders
-            ? "Choose folders on this Mac first, then review this connection again."
+            ? "Choose a folder above to allow read-only access."
             : "No eligible items found. Check setup or refresh after syncing."
         ).foregroundStyle(.secondary)
       } else {
@@ -314,7 +379,7 @@ private struct AssistantSourcePicker: View {
       }
       if let saved {
         SourceReadinessSelectionCheck(
-          source: source, selection: saved, contactsAllowed: contactsAllowed)
+          source: source, selection: saved, choices: choices, contactsAllowed: contactsAllowed)
       }
     }
     .font(.callout).padding(.vertical, 8)
@@ -348,6 +413,23 @@ private struct AssistantSourcePicker: View {
       })
   }
 
+  private var availableBookmarks: [String: Data] {
+    bookmarks.merging(draft.addedFolders, uniquingKeysWith: { saved, _ in saved })
+  }
+
+  private func chooseFolders() {
+    do {
+      let existing = choices.map { FolderChoice(id: $0.id, title: $0.title, available: true) }
+      let additions = try FolderAccessView.chooseFolders(excluding: existing)
+      guard !additions.isEmpty else { return }
+      draft.addedFolders.merge(additions) { saved, _ in saved }
+      draft.selections[.folders]?.resourceIDs.formUnion(additions.keys)
+      attempt += 1
+    } catch {
+      self.error = FolderAccessView.choiceError
+    }
+  }
+
   private func load() async {
     loading = true
     query = ""
@@ -357,7 +439,7 @@ private struct AssistantSourcePicker: View {
     do {
       let items: [MCPReaderResource]
       if source == .folders {
-        items = await FolderChoice.choices(bookmarks).filter(\.available).map {
+        items = await FolderChoice.choices(availableBookmarks).filter(\.available).map {
           MCPReaderResource(id: $0.id, title: $0.title)
         }
       } else {

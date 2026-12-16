@@ -35,6 +35,7 @@ final class VoicemailGmailController: ObservableObject {
       guard vm.multiConfig.routePolicy.permits(from: .voicemail, to: .google(id)) else {
         return "Review Voicemail permissions and pauses in Configure routes."
       }
+      if let issue = config.voicemailLabelIssue { return issue }
       guard !config.dryRun else { return "Turn off dry run to copy voicemail." }
       if let account {
         guard account.hasVoicemail, vm.googleDestinations.contains(account), account.isEnabled,
@@ -86,13 +87,37 @@ final class VoicemailGmailController: ObservableObject {
             + vm.googleDestinations.filter(\.hasVoicemail).map {
               Target(account: $0, config: $0.config)
             }
-          for target in targets where consent(target) != nil {
+          for target in targets {
+            if let account = target.account,
+              account.sendVoicemail && account.isEnabled && !vm.googleBusy
+            {
+              select(target)
+            }
+            guard consent(target) != nil else { continue }
             Task { await self.refresh(target, vm: vm) }
           }
         }
         try? await Task.sleep(for: .seconds(60))
       }
     }
+  }
+
+  func selection(for account: GoogleDestination) -> GoogleDestination {
+    var shown = account
+    shown.hasVoicemail =
+      account.hasVoicemail
+      && (account.sendVoicemail
+        || isEnabled(email: account.config.userEmail, accountID: account.id.uuidString))
+    return shown
+  }
+
+  func activate(_ account: GoogleDestination, vm: RelayViewModel) {
+    guard account.isEnabled, account.hasVoicemail, vm.googleDestinations.contains(account) else {
+      return
+    }
+    let target = Target(account: account, config: account.config)
+    if account.sendVoicemail { select(target) }
+    Task { await refresh(target, vm: vm) }
   }
 
   func isEnabled(email: String, accountID: String) -> Bool {
@@ -119,16 +144,48 @@ final class VoicemailGmailController: ObservableObject {
     return opened
   }
 
-  func enable(_ target: Target, vm: RelayViewModel, audio: Bool) async {
+  // Only an explicit switch or a confirmed account activation may create consent.
+  // Recording intent first means a locked Mac can retry without losing the start date.
+  func select(_ target: Target) {
+    guard consent(target) == nil else { return }
+    save(VoicemailCopyConsent(reviewAudio: false, needsSetup: true), target)
+  }
+
+  private func save(_ value: VoicemailCopyConsent, _ target: Target) {
     do {
-      guard target.blocker(vm) == nil, consent(target) == nil else { return }
-      _ = try await archive(target, creating: true)
-      guard target.blocker(vm) == nil, consent(target) == nil else { return }
-      let data = try JSONEncoder().encode(VoicemailCopyConsent(reviewAudio: audio))
+      let data = try JSONEncoder().encode(value)
       UserDefaults.standard.set(data, forKey: target.key)
       issues[target.key] = nil
-      await refresh(target, vm: vm)
-    } catch { issues[target.key] = "Check access to Keychain and local storage, then try again." }
+    } catch {
+      issues[target.key] = "Couldn’t save your voicemail choice. Try again."
+    }
+  }
+
+  func changeReview(_ target: Target, audio: Bool) {
+    guard let current = consent(target), current.needsSetup != true,
+      !running.contains(target.mailbox), current.reviewAudio != audio
+    else { return }
+    save(VoicemailCopyConsent(since: current.since, reviewAudio: audio), target)
+    progress[target.key] = nil
+  }
+
+  static func recovery(_ error: Error, preparing: Bool) -> String {
+    if let error = error as? VoicemailKeyError { return error.localizedDescription }
+    if error is VoicemailGmailArchive.Failure {
+      return "Couldn’t verify voicemail delivery history. Retrying safely."
+    }
+    if preparing { return "Can’t open voicemail storage. Check free space on this Mac." }
+    if let error = error as? ReaderError {
+      switch error {
+      case .denied: return "Allow Mac Relay to read Phone data in Full Disk Access."
+      case .busy: return "Phone is busy. Retrying automatically."
+      default: return "Can’t read voicemail on this Mac. Check Phone setup."
+      }
+    }
+    if error is IMAPRelayError || error is GmailClientError {
+      return "Gmail couldn’t save voicemail. Check the label and account connection."
+    }
+    return "Voicemail delivery interrupted. Retrying automatically."
   }
 
   func remove(account: GoogleDestination) async throws {
@@ -137,10 +194,12 @@ final class VoicemailGmailController: ObservableObject {
   }
 
   func disable(_ target: Target) async {
+    let prior = consent(target)
     UserDefaults.standard.removeObject(forKey: target.key)
     issues[target.key] = nil
     progress[target.key] = nil
     do {
+      if archives[target.mailbox] == nil, prior?.needsSetup == true { return }
       try await archive(target).cancelHistory()
     } catch {
       issues[target.key] =
@@ -161,21 +220,28 @@ final class VoicemailGmailController: ObservableObject {
   }
 
   func refresh(_ target: Target, vm: RelayViewModel) async {
-    guard let consent = consent(target), target.blocker(vm) == nil,
+    guard var consent = consent(target), target.blocker(vm) == nil,
       !vm.googleBusy, !vm.isAuthenticating, running.insert(target.mailbox).inserted
     else { return }
     defer { running.remove(target.mailbox) }
     do {
-      let result = try await archive(target).reconcile(
-        consent: consent, clientID: target.config.oauthClientID, transport: target.transport(vm),
+      let store = try await archive(target, creating: consent.needsSetup == true)
+      guard self.consent(target) == consent, target.blocker(vm) == nil else { return }
+      if consent.needsSetup == true {
+        consent = consent.ready()
+        save(consent, target)
+        guard self.consent(target) == consent else { return }
+      }
+      let result = try await store.reconcile(
+        consent: consent, clientID: target.config.oauthClientID,
+        labelName: target.config.voicemailLabel, transport: target.transport(vm),
         allowed: recheck(target, vm: vm, consent: consent))
       guard self.consent(target) == consent else { return }
       progress[target.key] = result
       issues[target.key] = nil
     } catch {
       if self.consent(target) == consent {
-        issues[target.key] =
-          "Copying interrupted. Check Phone access, Keychain and Google sign-in. Retrying automatically."
+        issues[target.key] = Self.recovery(error, preparing: consent.needsSetup == true)
       }
     }
   }

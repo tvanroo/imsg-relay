@@ -103,6 +103,7 @@ extension RelayMCPViewModel {
   }
 
   func endCloudTrial(expired: Bool) async {
+    resetCloudAccessSync()
     trialExpiryTask?.cancel()
     trialExpiryTask = nil
 
@@ -197,9 +198,14 @@ extension RelayMCPViewModel {
       let endpoint = activeEndpointResolution.apiOrigin
       let status = try await cloudClient.fetchStatus(deviceId: deviceID)
       guard cloudState.deviceId == deviceID, activeEndpointResolution.apiOrigin == endpoint,
-        status.serverEpoch >= cloudState.serverEpoch
+        acceptsLicenseEpoch(status)
       else { return }
       try applyRemoteStatus(status, deviceID: deviceID)
+      if cloudAccessSync == .idle,
+        !CloudAccessSync.matches(policy, deviceID: deviceID, slots: status.devices)
+      {
+        cloudAccessSync = .unconfirmed
+      }
       await reconcileCloudTunnel()
       cloudErrorMessage = nil
     } catch LiveCloudClientError.missingLicenseContext {
@@ -239,6 +245,7 @@ extension RelayMCPViewModel {
         targetDeviceId: slotSummary.deviceId
       )
       if slotSummary.isCurrentDevice {
+        resetCloudAccessSync()
         await stopCloudTunnelNow()
         try identityStore.updateSnapshot { snapshot in
           snapshot.selectedSlot = nil
@@ -283,21 +290,28 @@ extension RelayMCPViewModel {
     }
   }
 
-  func issuePairingCode() async {
-    guard let deviceID = cloudState.deviceId else {
-      cloudErrorMessage = "Activate this Mac before pairing a remote AI client."
-      return
+  @discardableResult
+  func issuePairingCode() async -> CloudPairingRequest? {
+    guard !isCloudBusy, let deviceID = cloudState.deviceId, !policy.remote.isEmpty else {
+      return nil
     }
+    let endpoint = activeEndpointResolution.apiOrigin
+    let before = policy
     isCloudBusy = true
     defer { isCloudBusy = false }
-
+    clearPairingRequest()
     do {
       let request = try await cloudClient.issuePairingCode(deviceId: deviceID)
+      guard !Task.isCancelled, deviceID == cloudState.deviceId, policy == before,
+        activeEndpointResolution.apiOrigin == endpoint, request.expiresAt > Date()
+      else { return nil }
       activePairingRequest = request
       startPairingCountdown(until: request.expiresAt)
       cloudErrorMessage = nil
+      return request
     } catch {
-      cloudErrorMessage = error.localizedDescription
+      cloudErrorMessage = "Couldn’t get a pairing code. Check your connection and try again."
+      return nil
     }
   }
 
@@ -402,26 +416,6 @@ extension RelayMCPViewModel {
     keepAwakeState = keepAwakeController.state
   }
 
-  func syncRemotePolicyIfBound() async {
-    guard let deviceID = cloudState.deviceId, isCloudDeviceBound else { return }
-    let requested = policy
-    do {
-      let syncedVersion = try await cloudClient.syncRemotePolicy(
-        deviceId: deviceID, policy: requested)
-      guard cloudState.deviceId == deviceID, policy.policyVersion == syncedVersion else { return }
-      await pushPolicyVersionToTunnel(syncedVersion)
-      await refreshCloudStatus()
-    } catch CloudBridgeError.deviceNotBound where isUsingMockCloudClient {
-      return
-    } catch {
-      guard cloudState.deviceId == deviceID, policy.policyVersion == requested.policyVersion else {
-        return
-      }
-      cloudErrorMessage =
-        "Cloud Bridge couldn’t confirm these limits. Local restrictions still apply. Refresh and retry syncing limits."
-    }
-  }
-
   // MARK: - Private Cloud Helpers
 
   private func resolvedOrCreatedDeviceID() throws -> String {
@@ -437,6 +431,7 @@ extension RelayMCPViewModel {
   }
 
   private func applyActivationResult(_ result: CloudActivationResult) throws {
+    resetCloudAccessSync()
     cloudState = try identityStore.updateSnapshot { snapshot in
       snapshot.deviceId = result.deviceId
       snapshot.selectedSlot = result.slot
@@ -456,7 +451,7 @@ extension RelayMCPViewModel {
     }
   }
 
-  private func applyRemoteStatus(_ status: CloudRemoteStatus, deviceID: String) throws {
+  func applyRemoteStatus(_ status: CloudRemoteStatus, deviceID: String) throws {
     let knownGrace = status.graceEnd
     let now = Date()
     let pendingCode = activePairingRequest?.pairCode
@@ -541,6 +536,18 @@ extension RelayMCPViewModel {
       separator: "-")
     guard cParts.count == 3, mParts.count == 3 else { return false }
     return cParts[2] == mParts[2]
+  }
+
+  func acceptsLicenseEpoch(_ status: CloudRemoteStatus) -> Bool {
+    // Older builds sometimes persisted the tunnel counter here. Only the signed,
+    // device-bound entitlement can resolve that mismatch on first refresh.
+    if let remoteStatus { return status.serverEpoch >= remoteStatus.serverEpoch }
+    if status.serverEpoch >= cloudState.serverEpoch { return true }
+    verifyCachedEntitlementIfPresent()
+    guard let prior = verifiedEntitlement, prior.licenseId == status.licenseId,
+      prior.deviceId == cloudState.deviceId
+    else { return false }
+    return status.serverEpoch >= prior.epoch
   }
 
   private func verifyCachedEntitlementIfPresent(knownGraceEnd: Date? = nil) {

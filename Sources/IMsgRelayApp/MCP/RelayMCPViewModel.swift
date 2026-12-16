@@ -175,6 +175,7 @@ final class RelayMCPViewModel: ObservableObject {
   }
   var previewAssistantToken: String?
   var previewPreimage: Data?
+  var localAccessDraft: LocalAccessDraft?
   @Published var activePlanReplaceConflicting: Bool = false
   @Published var harnessBusyID: HarnessID? = nil
   @Published var harnessMessages: [HarnessID: String] = [:]
@@ -201,6 +202,8 @@ final class RelayMCPViewModel: ObservableObject {
   @Published var tunnelState: CloudTunnelConnectionState = .disconnected
   @Published var isUsingMockCloudClient: Bool
   @Published var cloudStatusMessage: String? = nil
+  @Published var cloudAccessSync: CloudAccessSync = .idle
+  var cloudAccessAttempt: UUID?
   @Published var cloudErrorMessage: String? = nil
   @Published var keepAwakeState: KeepAwakeState
 
@@ -211,6 +214,7 @@ final class RelayMCPViewModel: ObservableObject {
   @Published var shouldShowOnboarding: Bool
 
   // MARK: - Services
+  weak var setupRelayVM: RelayViewModel?
   let policyStore: MCPPolicyStore
   let harnessService: HarnessInstallerService
   let receiptStore: HarnessReceiptStore
@@ -335,6 +339,7 @@ final class RelayMCPViewModel: ObservableObject {
   }
 
   func refreshAll(from relayVM: RelayViewModel? = nil) async {
+    if let relayVM { setupRelayVM = relayVM }
     policy = policyStore.reload()
     await pushPolicyVersionToTunnel(policy.policyVersion)
     await refreshTCCStatuses(from: relayVM)
@@ -386,13 +391,18 @@ final class RelayMCPViewModel: ObservableObject {
 
   func setLocalSource(_ source: MCPSource, enabled: Bool) {
     do {
-      let updated = try policyStore.setLocalEnabled(source, enabled: enabled)
+      let updated = try policyStore.update { snapshot in
+        if enabled { snapshot.local.insert(source) } else { snapshot.local.remove(source) }
+        if snapshot.local.isDisjoint(with: [.photos, .immich]) {
+          snapshot.photoPreviewAllowed = false
+        }
+      }
       policy = updated
       mcpErrorMessage = nil
       refreshKeepAwakeConditions()
       Task {
-        await syncRemotePolicyIfBound()
         await pushPolicyVersionToTunnel(policy.policyVersion)
+        await syncRemotePolicyIfBound()
       }
     } catch {
       mcpErrorMessage = error.localizedDescription
@@ -411,8 +421,8 @@ final class RelayMCPViewModel: ObservableObject {
       cloudErrorMessage = nil
       refreshKeepAwakeConditions()
       Task {
-        await syncRemotePolicyIfBound()
         await pushPolicyVersionToTunnel(policy.policyVersion)
+        await syncRemotePolicyIfBound()
       }
     } catch {
       cloudErrorMessage = error.localizedDescription
@@ -430,8 +440,8 @@ final class RelayMCPViewModel: ObservableObject {
       policy = updated
       cloudErrorMessage = nil
       Task {
-        await syncRemotePolicyIfBound()
         await pushPolicyVersionToTunnel(policy.policyVersion)
+        await syncRemotePolicyIfBound()
       }
     } catch {
       cloudErrorMessage = error.localizedDescription

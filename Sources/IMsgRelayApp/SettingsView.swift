@@ -2121,13 +2121,7 @@ private struct OperationsTabView: View {
         )
         .onChange(of: vm.config.dryRun) { _, _ in vm.saveConfig() }
 
-        Toggle(
-          "Launch at Login (macOS LaunchAgent)",
-          isOn: Binding(
-            get: { vm.launchAgentInstalled },
-            set: { vm.setLaunchAtLogin($0) }
-          )
-        )
+        LaunchAtLoginControl(vm: vm)
 
         HStack {
           Button(

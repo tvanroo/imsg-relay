@@ -70,9 +70,7 @@ struct MCPScopedReads: Sendable {
       let generation = current.generation(for: caller),
       let selection = current.effectiveSelection(for: caller, source: source)
     else { throw MCPErrorPayload.sourceDenied() }
-    guard await checker.status(for: source, selection: selection) == .authorized else {
-      throw MCPErrorPayload.tccRequired()
-    }
+    try await checker.requireAccess(for: source, selection: selection)
     var contacts = false
     if [.callHistory, .whatsapp].contains(source)
       && current.isAllowed(source: .contacts, for: caller)
@@ -90,10 +88,7 @@ struct MCPScopedReads: Sendable {
     async throws
   {
     try request.checkDeadline()
-    guard await checker.status(for: request.source, selection: request.selection) == .authorized
-    else {
-      throw MCPErrorPayload.tccRequired()
-    }
+    try await checker.requireAccess(for: request.source, selection: request.selection)
     if access.contacts, await checker.status(for: .contacts) != .authorized {
       throw MCPErrorPayload.consentChanged()
     }

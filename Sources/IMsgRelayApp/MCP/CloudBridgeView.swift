@@ -12,7 +12,7 @@ struct CloudBridgeView: View {
     RelayPageContainer {
       RelayPageHeader(
         title: "Cloud Bridge",
-        subtitle: "Optional encrypted remote relay for Claude.ai, ChatGPT, and mobile AI clients."
+        subtitle: "Choose what your AI assistants can read from this Mac over the internet."
       ) {
         HStack(spacing: 8) {
           if !mcpVM.isCloudDeviceBound {
@@ -418,9 +418,9 @@ private struct CloudRemoteConsentCard: View {
 
   var body: some View {
     RelayCard(
-      title: "Remote Source Consent",
+      title: "Cloud permissions",
       subtitle:
-        "Set the most a remote assistant may request. You can limit each connection further in Connected assistants.",
+        "Choose which sources you can share. Each assistant has its own access settings.",
       systemImage: "lock.shield",
       tint: .teal
     ) {
@@ -429,14 +429,15 @@ private struct CloudRemoteConsentCard: View {
           "Cloud Bridge processes results in memory. Your assistant receives approved results and may retain them. Saved copies are separate."
         )
         .font(.callout).foregroundStyle(.secondary)
+        if mcpVM.isCloudDeviceBound && mcpVM.cloudAccessSync != .idle {
+          CloudAccessNotice(mcpVM: mcpVM)
+        }
         SourceAccessGroups(vm: vm, mcpVM: mcpVM, remote: true)
         if let error = mcpVM.mcpErrorMessage { Text(error).foregroundStyle(.orange) }
-        Button("Retry syncing limits") { Task { await mcpVM.syncRemotePolicyIfBound() } }
-          .disabled(!mcpVM.isCloudDeviceBound || mcpVM.isCloudBusy)
         Divider()
         VStack(alignment: .leading, spacing: 4) {
           Toggle(
-            "Allow Remote Photo Previews (downscaled JPEG, preserves EXIF & GPS)",
+            "Allow photo previews",
             isOn: Binding(
               get: { mcpVM.policy.photoPreviewAllowed },
               set: { mcpVM.setPhotoPreviewAllowed($0) }
@@ -445,14 +446,51 @@ private struct CloudRemoteConsentCard: View {
           .disabled(!canTogglePhotoPreview && !mcpVM.policy.photoPreviewAllowed)
 
           Text(
-            "Disclosure: Sends only explicitly requested still images as downscaled JPEGs (<= 500 KB) "
-              + "with EXIF & GPS metadata preserved. Requires Photos or Immich on this Mac and in Cloud Bridge."
+            "Requested previews include photo details and location if available. "
+              + "Enable Photos or Immich on this Mac and in Cloud Bridge first."
           )
           .font(.caption2)
           .foregroundStyle(.secondary)
         }
       }
     }
+  }
+}
+
+private struct CloudAccessNotice: View {
+  @ObservedObject var mcpVM: RelayMCPViewModel
+
+  var body: some View {
+    let status = mcpVM.cloudAccessSync
+    HStack(alignment: .center, spacing: 12) {
+      if status.busy {
+        ProgressView().controlSize(.small)
+      } else {
+        Image(systemName: "icloud.slash").foregroundStyle(.orange)
+      }
+      VStack(alignment: .leading, spacing: 3) {
+        Text("Saved on this Mac").font(.headline)
+        Text(status.explanation).fixedSize(horizontal: false, vertical: true)
+        if !status.busy {
+          Text("This Mac still blocks access you turned off.")
+            .font(.callout).foregroundStyle(.secondary)
+        }
+      }
+      .accessibilityElement(children: .combine)
+      Spacer(minLength: 0)
+      if !status.busy {
+        Button(status.action) {
+          if status == .account {
+            mcpVM.openManageAccount()
+          } else {
+            Task { await mcpVM.syncRemotePolicyIfBound() }
+          }
+        }
+        .disabled(mcpVM.isCloudBusy)
+      }
+    }
+    .padding(12)
+    .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
   }
 }
 

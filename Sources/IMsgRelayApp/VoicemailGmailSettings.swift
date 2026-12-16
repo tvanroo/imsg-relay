@@ -8,8 +8,9 @@ struct VoicemailGmailSettings: View {
   @ObservedObject var vm: RelayViewModel
   let account: GoogleDestination?
   @ObservedObject private var controller = VoicemailGmailController.shared
+  @State private var editingLabel = false
+  @State private var labelDraft = ""
   @State private var expanded = false
-  @State private var audio = false
   @State private var busy = false
   @State private var preview: VoicemailHistoryPreview?
   @State private var operationIssue: String?
@@ -21,65 +22,61 @@ struct VoicemailGmailSettings: View {
   }
 
   var body: some View {
-    DisclosureGroup(isExpanded: $expanded) {
-      VStack(alignment: .leading, spacing: 8) {
-        Text(
-          "Gmail keeps a separate copy under the Voicemail label, even after you delete the original. Assistants with Gmail access can see it outside Mac Relay permissions."
-        )
-        .fixedSize(horizontal: false, vertical: true)
-        if let blocker = target.blocker(vm) {
-          Label(blocker, systemImage: "pause.circle").foregroundStyle(.orange)
-        }
-        if let consent = controller.consent(target) {
-          Text(
-            "Copying from \(consent.since.formatted()) · \(consent.reviewAudio ? "Review audio individually" : "Transcripts only")"
+    let consent = controller.consent(target)
+    VStack(alignment: .leading, spacing: 8) {
+      if account == nil {
+        Toggle(
+          "Voicemail",
+          isOn: Binding(
+            get: { controller.consent(target) != nil },
+            set: { value in
+              if value {
+                controller.select(target)
+                run { current in await controller.refresh(current, vm: vm) }
+              } else {
+                run { current in await controller.disable(current) }
+              }
+            }
           )
-          if let progress = controller.progress[target.key] {
-            Text("\(progress.confirmed) confirmed · \(progress.pending) pending")
-            if progress.withheld > 0 {
-              Text(
-                "\(progress.withheld) saved without audio. The recording was unavailable, unsafe or declined."
-              )
-            }
-            if let reference = progress.uncertainReference {
-              uncertainty(reference)
-            }
-            if let review = progress.needsReview, target.blocker(vm) == nil {
-              reviewControls(review)
-            }
+        ).toggleStyle(.switch)
+          .disabled(busy || (consent == nil && target.email.isEmpty))
+        if consent != nil {
+          LabeledContent("Voicemail label") {
+            Text(target.config.voicemailLabel)
+            Button("Edit…") {
+              labelDraft = vm.config.voicemailLabel
+              editingLabel = true
+            }.disabled(busy)
           }
-          HStack {
-            Button("Stop copying") {
-              let captured = target
-              reset()
-              Task { await controller.disable(captured) }
-            }
-            Button("Check now") { run { current in await controller.refresh(current, vm: vm) } }
-              .disabled(target.blocker(vm) != nil)
-            if busy { ProgressView().controlSize(.small) }
-          }
-          history(consent).disabled(target.blocker(vm) != nil)
-        } else {
-          Toggle("Review each recording before attaching audio", isOn: $audio)
-          Text(
-            audio
-              ? "Listen to the whole recording and check for sensitive information before approving each attachment. Unsafe or unavailable recordings stay out of Gmail."
-              : "Includes Whisper first and Apple separately when available."
-          )
-          .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-          Button("Copy new voicemails to Gmail") {
-            run { current in await controller.enable(current, vm: vm, audio: audio) }
-          }.disabled(target.blocker(vm) != nil)
-        }
-        if let message = operationIssue ?? controller.issues[target.key] {
-          Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
         }
       }
-      .font(.callout).padding(.top, 6)
-    } label: {
-      Text("Voicemail · \(controller.consent(target) == nil ? "Off" : "Enabled")")
+      if let consent {
+        if let blocker = target.blocker(vm) {
+          Label(blocker, systemImage: "pause.circle").foregroundStyle(.secondary)
+        } else {
+          if let issue = operationIssue ?? controller.issues[target.key] {
+            HStack {
+              Label(issue, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+              Button("Retry") { run { current in await controller.refresh(current, vm: vm) } }
+                .disabled(busy)
+            }
+          } else if consent.needsSetup == true {
+            Text("Starting voicemail…").foregroundStyle(.secondary)
+          }
+          if consent.needsSetup != true {
+            options(consent)
+          }
+        }
+      }
     }
-    .onChange(of: target.key) { reset() }
+    .font(.callout)
+    .sheet(isPresented: $editingLabel) {
+      VoicemailLabelEditor(vm: vm, name: $labelDraft)
+    }
+    .onChange(of: target.key) {
+      editingLabel = false
+      reset()
+    }
     .onChange(of: controller.consent(target)) { reset() }
     .onChange(of: target.blocker(vm)) { if target.blocker(vm) != nil { player.stop() } }
     .onChange(of: controller.progress[target.key]?.needsReview) { player.stop() }
@@ -87,8 +84,33 @@ struct VoicemailGmailSettings: View {
     .onDisappear { reset() }
   }
 
+  private func options(_ consent: VoicemailCopyConsent) -> some View {
+    let progress = controller.progress[target.key]
+    let needsReview = progress?.needsReview != nil || progress?.uncertainReference != nil
+    return DisclosureGroup(
+      needsReview ? "Review voicemail" : "Advanced voicemail options", isExpanded: $expanded
+    ) {
+      VStack(alignment: .leading, spacing: 8) {
+        Toggle(
+          "Review recordings to include audio",
+          isOn: Binding(
+            get: { consent.reviewAudio },
+            set: { value in
+              controller.changeReview(target, audio: value)
+              run { current in await controller.refresh(current, vm: vm) }
+            }))
+        if let progress {
+          Text("\(progress.confirmed) sent · \(progress.pending) pending")
+          if let reference = progress.uncertainReference { uncertainty(reference) }
+          if let review = progress.needsReview { reviewControls(review) }
+        }
+        history(consent)
+        Button("Check now") { run { current in await controller.refresh(current, vm: vm) } }
+      }.padding(.top, 6).disabled(busy)
+    }
+  }
+
   private func reset() {
-    audio = false
     preview = nil
     operationIssue = nil
     player.stop()

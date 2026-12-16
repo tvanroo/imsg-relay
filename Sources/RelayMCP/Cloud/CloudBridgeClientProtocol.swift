@@ -440,12 +440,28 @@ public protocol CloudBridgeClientProtocol: Sendable {
     deviceId: String, grantId: String, grantRevision: Int, catalogRevision: Int,
     sources: Set<MCPSource>, contentSources: Set<MCPSource>
   ) async throws -> CloudAuthorizedGrant
+  func updateGrant(
+    deviceId: String, grantId: String, grantRevision: Int, catalogRevision: Int,
+    sources: Set<MCPSource>, contentSources: Set<MCPSource>, approveAdditionalSources: Bool
+  ) async throws -> CloudAuthorizedGrant
   func revokeGrant(deviceId: String, grantId: String) async throws
   func syncRemotePolicy(deviceId: String, policy: MCPPolicySnapshot) async throws -> Int
   func requestManageLink(deviceId: String) async throws -> URL
 }
 
 extension CloudBridgeClientProtocol {
+  public func updateGrant(
+    deviceId: String, grantId: String, grantRevision: Int, catalogRevision: Int,
+    sources: Set<MCPSource>, contentSources: Set<MCPSource>, approveAdditionalSources: Bool
+  ) async throws -> CloudAuthorizedGrant {
+    guard !approveAdditionalSources else {
+      throw CloudBridgeError.invalidPolicy("This connection cannot accept additional sources.")
+    }
+    return try await updateGrant(
+      deviceId: deviceId, grantId: grantId, grantRevision: grantRevision,
+      catalogRevision: catalogRevision, sources: sources, contentSources: contentSources)
+  }
+
   public func requestManageLink(deviceId: String) async throws -> URL {
     URL(string: "https://mac-relay.com/manage")!
   }

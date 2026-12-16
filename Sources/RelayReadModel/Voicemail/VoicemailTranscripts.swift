@@ -3,38 +3,6 @@
   import Foundation
   import RelayCore
   import SQLite3
-  import Security
-
-  public enum VoicemailKey {
-    /// Local end-user key. Never sync, export or prompt during background processing.
-    public static func deviceKey(purpose: String) throws -> SymmetricKey {
-      let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "com.mac-relay.voicemail",
-        kSecAttrAccount as String: purpose,
-        kSecAttrSynchronizable as String: false,
-        kSecUseDataProtectionKeychain as String: true,
-      ]
-      var read = query
-      read[kSecReturnData as String] = true
-      var result: CFTypeRef?
-      let status = SecItemCopyMatching(read as CFDictionary, &result)
-      if status == errSecItemNotFound {
-        let key = SymmetricKey(size: .bits256)
-        var write = query
-        write[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        write[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
-        guard SecItemAdd(write as CFDictionary, nil) == errSecSuccess else {
-          throw ReaderError.denied
-        }
-        return key
-      }
-      guard status == errSecSuccess, let data = result as? Data, data.count == 32 else {
-        throw ReaderError.denied
-      }
-      return SymmetricKey(data: data)
-    }
-  }
 
   /// Indexed by device-keyed opaque digests only. The payload, including the source locator,
   /// is encrypted and authenticated for its row. DELETE journaling avoids persistent WAL copies.
