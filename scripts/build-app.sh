@@ -13,7 +13,6 @@ SU_FEED_URL="${SU_FEED_URL:-https://mac-relay.com/appcast.xml}"
 SU_PUBLIC_ED_KEY="${SU_PUBLIC_ED_KEY:-ho4YuHTqL+gEcM3loD2WP5fBx2/Xmb2WDPMbL+Rpgog=}"
 REQUIRE_DEVELOPER_ID="${REQUIRE_DEVELOPER_ID:-0}"
 EXPECTED_TEAM_ID="${EXPECTED_TEAM_ID:-J997PDPCC4}"
-SPARKLE_FRAMEWORK_SRC="${SPARKLE_FRAMEWORK_SRC:-$ROOT_DIR/.build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework}"
 
 die() {
   echo "error: $*" >&2
@@ -175,6 +174,11 @@ echo "==> Building release arm64 binaries (IMsgRelayApp + imsg)..."
 swift build -c release --arch arm64 --product IMsgRelayApp
 swift build -c release --arch arm64 --product imsg
 
+# SwiftPM resolves the pinned sources and links the matching interface.
+# Ship only the rebuilt framework with the installer wait fix.
+SPARKLE_WORK="$(mktemp -d "$ROOT_DIR/.build/relay-sparkle.XXXXXXXX")"
+trap 'rm -rf -- "$SPARKLE_WORK"' EXIT
+SPARKLE_FRAMEWORK_SRC="$("$ROOT_DIR/scripts/build-sparkle.sh" "$SPARKLE_WORK")"
 BIN_DIR="$(swift build -c release --arch arm64 --show-bin-path)"
 
 echo "==> Assembling ${APP_BUNDLE} (version ${VERSION}, build ${BUILD_NUMBER})..."
@@ -303,6 +307,7 @@ fi
 # 1. Sign nested Sparkle components inside-out (never use --deep on outer bundle)
 EMBEDDED_SPARKLE="$FRAMEWORKS_DIR/Sparkle.framework"
 if [[ -d "$EMBEDDED_SPARKLE" ]]; then
+  "$ROOT_DIR/scripts/verify-sparkle-launcher.sh" "$EMBEDDED_SPARKLE"
   SPARKLE_B="$EMBEDDED_SPARKLE/Versions/B"
   for nested_path in \
     "$SPARKLE_B/XPCServices/Downloader.xpc" \
