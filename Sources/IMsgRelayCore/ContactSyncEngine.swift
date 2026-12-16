@@ -1,104 +1,6 @@
 import CryptoKit
 import Foundation
 
-public enum ContactSyncAction: Sendable, Equatable, Identifiable {
-  case appendToExisting(
-    resourceName: String,
-    existingName: String,
-    addedPhones: [String],
-    addedEmails: [String],
-    card: ResolvedContactCard
-  )
-  case createNew(card: ResolvedContactCard, groupName: String)
-  case appendToApple(
-    contactIdentifier: String,
-    existingName: String,
-    addedPhones: [String],
-    addedEmails: [String]
-  )
-  case createInApple(displayName: String, phones: [String], emails: [String])
-  case cleanupAliases(resourceName: String, existingName: String, removedAliases: [String])
-  case skip(handle: String, reason: String)
-
-  public var id: String {
-    switch self {
-    case .appendToExisting(let res, _, let phones, let emails, _):
-      return "append:\(res):\(phones.joined(separator: ",")):\(emails.joined(separator: ","))"
-    case .createNew(let card, _):
-      return "create:\(card.normalizedHandle)"
-    case .appendToApple(let cid, _, let phones, let emails):
-      return "apple-append:\(cid):\(phones.joined(separator: ",")):\(emails.joined(separator: ","))"
-    case .createInApple(let name, let phones, let emails):
-      return
-        "apple-create:\(name):\(phones.joined(separator: ",")):\(emails.joined(separator: ","))"
-    case .cleanupAliases(let res, _, let removed):
-      return "cleanup:\(res):\(removed.joined(separator: ","))"
-    case .skip(let handle, let reason):
-      return "skip:\(handle):\(reason)"
-    }
-  }
-
-  public var summary: String {
-    switch self {
-    case .appendToExisting(_, let name, let phones, let emails, _):
-      var parts: [String] = []
-      if !phones.isEmpty { parts.append("phones: \(phones.joined(separator: ", "))") }
-      if !emails.isEmpty { parts.append("emails: \(emails.joined(separator: ", "))") }
-      return "Apple → Google: Append to \"\(name)\" (\(parts.joined(separator: "; ")))"
-    case .createNew(let card, let group):
-      return
-        "Apple → Google: Create \"\(card.displayLabel)\" (\(card.normalizedHandle)) in \"\(group)\""
-    case .appendToApple(_, let name, let phones, let emails):
-      var parts: [String] = []
-      if !phones.isEmpty { parts.append("phones: \(phones.joined(separator: ", "))") }
-      if !emails.isEmpty { parts.append("emails: \(emails.joined(separator: ", "))") }
-      return "Google → Apple: Append to \"\(name)\" (\(parts.joined(separator: "; ")))"
-    case .createInApple(let name, let phones, let emails):
-      var parts: [String] = []
-      if !phones.isEmpty { parts.append(phones.joined(separator: ", ")) }
-      if !emails.isEmpty { parts.append(emails.joined(separator: ", ")) }
-      return "Google → Apple: Create \"\(name)\" (\(parts.joined(separator: "; ")))"
-    case .cleanupAliases(_, let name, let removed):
-      return
-        "Google Cleanup: Remove placeholder \(removed.joined(separator: ", ")) from \"\(name)\" (real email now exists)"
-    case .skip(let handle, let reason):
-      return "Skip \(handle) (\(reason))"
-    }
-  }
-}
-
-public struct ContactSyncReport: Sendable, Equatable {
-  public let actions: [ContactSyncAction]
-  public let appendedCount: Int
-  public let createdCount: Int
-  public let skippedCount: Int
-  public let dryRun: Bool
-
-  public init(actions: [ContactSyncAction], dryRun: Bool) {
-    self.actions = actions
-    self.dryRun = dryRun
-    self.appendedCount =
-      actions.filter {
-        switch $0 {
-        case .appendToExisting, .appendToApple: return true
-        default: return false
-        }
-      }.count
-    self.createdCount =
-      actions.filter {
-        switch $0 {
-        case .createNew, .createInApple: return true
-        default: return false
-        }
-      }.count
-    self.skippedCount =
-      actions.filter {
-        if case .skip = $0 { return true }
-        return false
-      }.count
-  }
-}
-
 /// Non-destructive contact enrichment sync between Apple/iCloud Contacts and Google Contacts.
 /// Phase 1 (Apple -> Google): scoped to handles seen in iMessage threads.
 /// Phase 2 (Google -> Apple, optional via `enableTwoWayContactSync`): enriches or adds named
@@ -358,97 +260,8 @@ public struct ContactSyncEngine: Sendable {
     // Phase 2 (Optional Two-Way): Google Contacts -> Apple/iCloud Contacts
     // Never writes `@imessage.local` aliases or unnamed records into Apple Contacts.
     if config.enableTwoWayContactSync {
-      try Task.checkCancellation()
-      let appleRecords = try appleWriter.listContacts(defaultRegion: config.defaultRegion)
-      var appleByPhone: [String: AppleContactRecord] = [:]
-      var appleByEmail: [String: AppleContactRecord] = [:]
-      var appleByName: [String: AppleContactRecord] = [:]
-      for rec in appleRecords {
-        for p in rec.phones { appleByPhone[p] = rec }
-        for e in rec.emails { appleByEmail[e.lowercased()] = rec }
-        if let name = rec.fullName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-          !name.isEmpty
-        {
-          appleByName[name] = rec
-        }
-      }
-
-      var updatedAppleIDs = Set<String>()
-      for person in googleContacts {
-        guard let displayName = person.displayName?.trimmingCharacters(in: .whitespacesAndNewlines),
-          !displayName.isEmpty
-        else { continue }
-
-        let gPhones = person.phones
-          .map { normalizer.normalizePhone($0, defaultRegion: config.defaultRegion) }
-          .filter { !$0.isEmpty && !ownHandles.contains($0) }
-        let gEmails = person.emails
-          .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-          .filter { !$0.isEmpty && !$0.hasSuffix("@imessage.local") && !ownHandles.contains($0) }
-        guard !gPhones.isEmpty || !gEmails.isEmpty else { continue }
-
-        var matchedApple: AppleContactRecord? = nil
-        for p in gPhones {
-          if let found = appleByPhone[p] {
-            matchedApple = found
-            break
-          }
-        }
-        if matchedApple == nil {
-          for e in gEmails {
-            if let found = appleByEmail[e] {
-              matchedApple = found
-              break
-            }
-          }
-        }
-        if matchedApple == nil {
-          matchedApple = appleByName[displayName.lowercased()]
-        }
-
-        if let existing = matchedApple {
-          guard updatedAppleIDs.insert(existing.identifier).inserted else { continue }
-          let existingPhones = Set(existing.phones)
-          let existingEmails = Set(existing.emails.map { $0.lowercased() })
-          let missingPhones = gPhones.filter { !existingPhones.contains($0) }
-          let missingEmails = gEmails.filter { !existingEmails.contains($0) }
-          guard !missingPhones.isEmpty || !missingEmails.isEmpty else { continue }
-
-          actions.append(
-            .appendToApple(
-              contactIdentifier: existing.identifier,
-              existingName: existing.fullName ?? displayName,
-              addedPhones: missingPhones,
-              addedEmails: missingEmails
-            ))
-          if !dryRun {
-            try Task.checkCancellation()
-            try appleWriter.appendValues(
-              contactIdentifier: existing.identifier,
-              newPhones: missingPhones,
-              newEmails: missingEmails
-            )
-          }
-        } else if !config.updateExistingContactsOnly {
-          actions.append(
-            .createInApple(displayName: displayName, phones: gPhones, emails: gEmails)
-          )
-          if !dryRun {
-            try Task.checkCancellation()
-            try appleWriter.createContact(
-              givenName: nil,
-              familyName: nil,
-              fullName: displayName,
-              phones: gPhones,
-              emails: gEmails
-            )
-          }
-        }
-      }
-
-      if !dryRun {
-        contactsDirectory.reload()
-      }
+      try enrichAppleContacts(
+        googleContacts, ownHandles: ownHandles, config: config, dryRun: dryRun, actions: &actions)
     }
 
     // Adding an account grants enrichment, never blanket cleanup of unrelated
@@ -507,5 +320,104 @@ public struct ContactSyncEngine: Sendable {
     ].joined(separator: "|")
     let digest = SHA256.hash(data: Data(raw.utf8))
     return digest.map { String(format: "%02x", $0) }.joined()
+  }
+}
+
+extension ContactSyncEngine {
+  private func enrichAppleContacts(
+    _ googleContacts: [GooglePersonRecord], ownHandles: Set<String>, config: RelayConfig,
+    dryRun: Bool, actions: inout [ContactSyncAction]
+  ) throws {
+    try Task.checkCancellation()
+    let appleRecords = try appleWriter.listContacts(defaultRegion: config.defaultRegion)
+    var appleByPhone: [String: AppleContactRecord] = [:]
+    var appleByEmail: [String: AppleContactRecord] = [:]
+    var appleByName: [String: AppleContactRecord] = [:]
+    for rec in appleRecords {
+      for p in rec.phones { appleByPhone[p] = rec }
+      for e in rec.emails { appleByEmail[e.lowercased()] = rec }
+      if let name = rec.fullName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+        !name.isEmpty
+      {
+        appleByName[name] = rec
+      }
+    }
+
+    var updatedAppleIDs = Set<String>()
+    for person in googleContacts {
+      guard let displayName = person.displayName?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !displayName.isEmpty
+      else { continue }
+
+      let gPhones = person.phones
+        .map { normalizer.normalizePhone($0, defaultRegion: config.defaultRegion) }
+        .filter { !$0.isEmpty && !ownHandles.contains($0) }
+      let gEmails = person.emails
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        .filter { !$0.isEmpty && !$0.hasSuffix("@imessage.local") && !ownHandles.contains($0) }
+      guard !gPhones.isEmpty || !gEmails.isEmpty else { continue }
+
+      var matchedApple: AppleContactRecord? = nil
+      for p in gPhones {
+        if let found = appleByPhone[p] {
+          matchedApple = found
+          break
+        }
+      }
+      if matchedApple == nil {
+        for e in gEmails {
+          if let found = appleByEmail[e] {
+            matchedApple = found
+            break
+          }
+        }
+      }
+      if matchedApple == nil {
+        matchedApple = appleByName[displayName.lowercased()]
+      }
+
+      if let existing = matchedApple {
+        guard updatedAppleIDs.insert(existing.identifier).inserted else { continue }
+        let existingPhones = Set(existing.phones)
+        let existingEmails = Set(existing.emails.map { $0.lowercased() })
+        let missingPhones = gPhones.filter { !existingPhones.contains($0) }
+        let missingEmails = gEmails.filter { !existingEmails.contains($0) }
+        guard !missingPhones.isEmpty || !missingEmails.isEmpty else { continue }
+
+        actions.append(
+          .appendToApple(
+            contactIdentifier: existing.identifier,
+            existingName: existing.fullName ?? displayName,
+            addedPhones: missingPhones,
+            addedEmails: missingEmails
+          ))
+        if !dryRun {
+          try Task.checkCancellation()
+          try appleWriter.appendValues(
+            contactIdentifier: existing.identifier,
+            newPhones: missingPhones,
+            newEmails: missingEmails
+          )
+        }
+      } else if !config.updateExistingContactsOnly {
+        actions.append(
+          .createInApple(displayName: displayName, phones: gPhones, emails: gEmails)
+        )
+        if !dryRun {
+          try Task.checkCancellation()
+          try appleWriter.createContact(
+            givenName: nil,
+            familyName: nil,
+            fullName: displayName,
+            phones: gPhones,
+            emails: gEmails
+          )
+        }
+      }
+    }
+
+    if !dryRun {
+      contactsDirectory.reload()
+    }
   }
 }

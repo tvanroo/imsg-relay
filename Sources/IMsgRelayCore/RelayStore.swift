@@ -115,7 +115,8 @@ public final class RelayStore: @unchecked Sendable {
 
   private func migrate() throws {
     try queue.sync {
-      try db.execute("""
+      try db.execute(
+        """
         PRAGMA journal_mode = WAL;
 
         CREATE TABLE IF NOT EXISTS relayed_messages (
@@ -170,8 +171,9 @@ public final class RelayStore: @unchecked Sendable {
   public func isMessageRelayed(guid: String) throws -> Bool {
     guard !guid.isEmpty else { return false }
     return try queue.sync {
-      let count = try db.scalar(
-        "SELECT COUNT(1) FROM relayed_messages WHERE message_guid = ?", guid) as? Int64 ?? 0
+      let count =
+        try db.scalar(
+          "SELECT COUNT(1) FROM relayed_messages WHERE message_guid = ?", guid) as? Int64 ?? 0
       return count > 0
     }
   }
@@ -186,7 +188,8 @@ public final class RelayStore: @unchecked Sendable {
   ) throws {
     try queue.sync {
       try db.transaction {
-        let stmt = try db.prepare("""
+        let stmt = try db.prepare(
+          """
           INSERT OR REPLACE INTO relayed_messages
             (message_guid, chat_id, rowid, gmail_message_id, gmail_thread_id, relayed_at)
           VALUES (?, ?, ?, ?, ?, ?)
@@ -258,7 +261,8 @@ public final class RelayStore: @unchecked Sendable {
     guard !messages.isEmpty else { return }
     try queue.sync {
       try db.transaction {
-        let insert = try db.prepare("""
+        let insert = try db.prepare(
+          """
           INSERT INTO recent_messages_cache (chat_identifier, sent_at, sender_label, body_preview)
           VALUES (?, ?, ?, ?)
           """)
@@ -352,7 +356,9 @@ public final class RelayStore: @unchecked Sendable {
       )
     }
   }
+}
 
+extension RelayStore {
   // MARK: - Checkpoints & Stats
 
   public func checkpoint(for key: String) throws -> String? {

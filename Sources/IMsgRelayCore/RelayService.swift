@@ -1,76 +1,26 @@
 import Foundation
 import IMsgCore
 
-public struct RelayActivityEvent: Sendable, Equatable, Identifiable {
-  public enum Level: String, Sendable {
-    case info
-    case relayed
-    case skipped
-    case warning
-    case error
-  }
-
-  public let id: UUID
-  public let timestamp: Date
-  public let level: Level
-  public let summary: String
-
-  public init(
-    id: UUID = UUID(),
-    timestamp: Date = Date(),
-    level: Level,
-    summary: String
-  ) {
-    self.id = id
-    self.timestamp = timestamp
-    self.level = level
-    self.summary = summary
-  }
-}
-
-public struct BackfillProgress: Sendable, Equatable {
-  public let scannedMessages: Int
-  public let relayedEmails: Int
-  public let skippedMessages: Int
-  public let currentChatName: String
-}
-
-public enum RelaySourceError: LocalizedError {
-  case messagesDisabled, contactsDisabled, inactive, contactsBusy, ambiguousChat
-
-  public var errorDescription: String? {
-    switch self {
-    case .messagesDisabled: return "Turn on Messages for this Google account first."
-    case .contactsDisabled: return "Contact enrichment is off for this Google account."
-    case .inactive: return "Resume this relay before starting a transfer."
-    case .contactsBusy: return "A contact sync is already running for this Google account."
-    case .ambiguousChat:
-      return
-        "Ambiguous chat. Delivery was skipped because the identifier does not match exactly one conversation."
-    }
-  }
-}
-
 /// Core orchestrator for live iMessage watching, same-sender burst batching,
 /// Gmail import with thread rollover, historical backfill, and periodic contact enrichment.
 public actor RelayService {
-  private let messageStore: MessageStore
-  private let relayStore: RelayStore
-  private let gmailClient: any GmailAPIClient
+  let messageStore: MessageStore
+  let relayStore: RelayStore
+  let gmailClient: any GmailAPIClient
   private let peopleClient: any PeopleAPIClient
-  private let contactsDirectory: any ContactDirectoryProviding
-  private let filter: RelayMessageFilter
-  private let emailBuilder: EmailBuilder
+  let contactsDirectory: any ContactDirectoryProviding
+  let filter: RelayMessageFilter
+  let emailBuilder: EmailBuilder
   private let onEvent: (@Sendable (RelayActivityEvent) -> Void)?
 
-  private var config: RelayConfig
+  private(set) var config: RelayConfig
   private var watchTask: Task<Void, Never>?
   private var contactSyncTask: Task<Void, Never>?
   private var activeContactSync: Task<ContactSyncReport, Error>?
   private var imports: [UUID: Task<GmailImportResult, Error>] = [:]
   private var importingRows: Set<Int64> = []
-  private var revision: UInt64 = 0
-  private var stopped = false
+  private(set) var revision: UInt64 = 0
+  private(set) var stopped = false
   // Never checkpoint past buffered live rows. Discarding a timer on stop or
   // reconfiguration must leave those rows available for a filtered replay.
   private var pendingRows: Set<Int64> = []
@@ -79,7 +29,7 @@ public actor RelayService {
   private var recoveryTask: Task<Void, Never>?
   private var recoveryDelay = 15
   private var isRunning = false
-  private var isPaused = false
+  private(set) var isPaused = false
   private var activeLiveWorkCount = 0
   private var lastLiveActivityAt: Date? = nil
 
@@ -121,7 +71,8 @@ public actor RelayService {
     self.config = newConfig
     emit(
       .info,
-      "Configuration updated (dryRun=\(newConfig.dryRun), batch=\(newConfig.sameSenderBatchWindowSeconds)s, tapbacks=\(newConfig.relayTapbacks))"
+      "Configuration updated (dryRun=\(newConfig.dryRun), batch=\(newConfig.sameSenderBatchWindowSeconds)s, "
+        + "tapbacks=\(newConfig.relayTapbacks))"
     )
     if isRunning && !isPaused { startWatcher() }
     if contactsChanged {
@@ -215,6 +166,22 @@ public actor RelayService {
     emit(.info, "System woke from sleep — refreshed watcher & Contacts for catch-up")
   }
 
+  func reserveImportRows(_ rows: Set<Int64>) -> Bool {
+    guard importingRows.isDisjoint(with: rows) else { return false }
+    importingRows.formUnion(rows)
+    return true
+  }
+
+  func releaseImportRows(_ rows: Set<Int64>) {
+    importingRows.subtract(rows)
+  }
+
+  func trackImport(_ task: Task<GmailImportResult, Error>?, id: UUID) {
+    imports[id] = task
+  }
+}
+
+extension RelayService {
   // MARK: - Live Watch Loop
 
   private func runWatchLoop() async {
@@ -300,7 +267,7 @@ public actor RelayService {
     scheduleRecovery()
   }
 
-  private func allowsChat(_ chat: ChatInfo) throws -> Bool {
+  func allowsChat(_ chat: ChatInfo) throws -> Bool {
     guard config.restrictToSelectedServices, config.filterMode == .allowlist else { return true }
     return try messageStore.chatIdentifierUniquelyResolves(chat.identifier, to: chat.id)
   }
@@ -422,7 +389,7 @@ public actor RelayService {
 
   /// Pauses backfill work whenever live messages are actively arriving or relaying,
   /// so real-time texts always take strict priority over historical backfill.
-  private func waitForLivePriority() async {
+  func waitForLivePriority() async {
     while !Task.isCancelled {
       let recentLive = lastLiveActivityAt.map { Date().timeIntervalSince($0) < 2.5 } ?? false
       if activeLiveWorkCount == 0 && !recentLive {
@@ -442,320 +409,9 @@ public actor RelayService {
       await deliverLive(chat: batch.chat, messages: batch.messages)
     }
   }
+}
 
-  // MARK: - Core Relay Pipeline
-
-  @discardableResult
-  private func relayBatch(chat: ChatInfo, messages: [Message], live: Bool = false) async -> Bool {
-    guard !stopped, !isPaused, !Task.isCancelled, config.hasMessageSource else { return false }
-    let version = revision
-    let participantHandles = (try? messageStore.participants(chatID: chat.id)) ?? []
-    // Double-check deduplication right before import (guards against live/backfill overlap)
-    let unrelayed = messages.filter { msg in
-      filter.evaluate(
-        message: msg, chatIdentifier: chat.identifier, participants: participantHandles,
-        config: config
-      ).isAllowed
-        && (msg.guid.isEmpty || ((try? relayStore.isMessageRelayed(guid: msg.guid)) != true))
-    }
-    guard !unrelayed.isEmpty else { return live }
-    let messages = unrelayed
-    // An actor can admit a second task while Gmail is suspended. Never issue
-    // overlapping imports of the same row from the watcher and a backfill.
-    let rows = Set(messages.map(\.rowID))
-    guard importingRows.isDisjoint(with: rows) else { return false }
-    importingRows.formUnion(rows)
-    defer { importingRows.subtract(rows) }
-    let chatLabel = chat.name.isEmpty ? chat.identifier : chat.name
-    do {
-      guard try allowsChat(chat) else { throw RelaySourceError.ambiguousChat }
-      let participantCards = participantHandles.map { contactsDirectory.resolve(handle: $0) }
-      let myCard: ResolvedContactCard? =
-        config.userEmail.isEmpty
-        ? nil
-        : contactsDirectory.resolve(handle: config.userEmail)
-      let firstMsg = messages.first!
-      let senderCard: ResolvedContactCard? =
-        firstMsg.isFromMe
-        ? nil
-        : contactsDirectory.resolve(handle: firstMsg.sender)
-
-      var attachmentsByMsg: [Int64: [AttachmentMeta]] = [:]
-      for msg in messages
-      where msg.attachmentsCount > 0 && (config.relayImages || config.relayOtherAttachments) {
-        if let metas = try? messageStore.attachments(for: msg.rowID) {
-          attachmentsByMsg[msg.rowID] = metas
-        }
-      }
-
-      let existingThread = try relayStore.threadState(for: chat.identifier)
-      let willRollover = (existingThread?.messageCount ?? 0) >= config.threadRolloverLimit
-      let recap =
-        willRollover && !config.hasScopedServices
-        ? (try relayStore.recentRecapMessages(
-          chatIdentifier: chat.identifier, limit: config.rolloverRecapMessageCount))
-        : []
-
-      let built = emailBuilder.build(
-        messages: messages,
-        chat: chat,
-        participants: participantCards,
-        senderCard: senderCard,
-        myCard: myCard,
-        attachmentsByMessageID: attachmentsByMsg,
-        existingThread: existingThread,
-        rolloverRecap: recap,
-        config: config
-      )
-
-      if config.dryRun {
-        emit(
-          .relayed,
-          "[DRY-RUN] Would import \"\(built.subject)\" (\(messages.count) msg, \(built.includedAttachmentCount) att, rollover=\(built.isRollover))"
-        )
-        return true
-      }
-
-      let id = UUID()
-      let task = Task { [gmailClient, config] in
-        try Task.checkCancellation()
-        let labelMap = try await gmailClient.ensureLabels(
-          names: built.labelNames, clientID: config.oauthClientID)
-        var labelIDs = built.labelNames.compactMap { labelMap[$0] }
-        if !config.skipInbox {
-          labelIDs.append("INBOX")
-        }
-        if !config.markAsRead {
-          labelIDs.append("UNREAD")
-        }
-        try Task.checkCancellation()
-        guard try self.allowsChat(chat) else { throw RelaySourceError.ambiguousChat }
-        return try await gmailClient.importMessage(
-          rawMime: built.rawMimeData,
-          labelIDs: labelIDs,
-          threadID: built.gmailThreadID,
-          clientID: config.oauthClientID
-        )
-      }
-      imports[id] = task
-      defer { imports[id] = nil }
-      let result = try await withTaskCancellationHandler {
-        try await task.value
-      } onCancel: {
-        task.cancel()
-      }
-
-      let maxRowID = messages.map(\.rowID).max() ?? 0
-      try relayStore.recordRelayedMessages(
-        guids: messages.map(\.guid),
-        chatID: chat.id,
-        maxRowID: maxRowID,
-        gmailMessageID: result.messageID,
-        gmailThreadID: result.threadID
-      )
-
-      let newCount = built.isRollover ? 1 : ((existingThread?.messageCount ?? 0) + 1)
-      let firstAt =
-        built.isRollover
-        ? messages.first!.date : (existingThread?.firstMessageAt ?? messages.first!.date)
-      try relayStore.upsertThreadState(
-        ThreadStateRecord(
-          chatIdentifier: chat.identifier,
-          currentGmailThreadID: result.threadID,
-          lastRFCMessageID: built.rfcMessageID,
-          messageCount: newCount,
-          partNumber: built.partNumber,
-          subjectBase: built.subjectBase,
-          firstMessageAt: firstAt,
-          updatedAt: messages.last!.date
-        ))
-
-      if !config.hasScopedServices && revision == version {
-        try relayStore.appendRecapMessages(
-          chatIdentifier: chat.identifier,
-          messages: built.recapEntries,
-          keepLimit: max(config.rolloverRecapMessageCount * 2, 20)
-        )
-      }
-
-      emit(
-        .relayed,
-        "Relayed \"\(built.subject)\" (\(messages.count) msg, \(built.includedAttachmentCount) att) -> thread \(result.threadID)"
-      )
-      return true
-    } catch RelaySourceError.ambiguousChat {
-      emit(.warning, RelaySourceError.ambiguousChat.localizedDescription)
-      return live
-    } catch {
-      if revision != version || Task.isCancelled { return false }
-      emit(.error, "Failed relaying batch for \(chatLabel): \(error.localizedDescription)")
-      return false
-    }
-  }
-
-  // MARK: - Historical Backfill
-
-  public func runBackfill(
-    since: Date,
-    chatLimit: Int = 200,
-    messagesPerChatLimit: Int = 500,
-    progress: (@Sendable (BackfillProgress) -> Void)? = nil
-  ) async throws -> BackfillProgress {
-    guard config.hasMessageSource else { throw RelaySourceError.messagesDisabled }
-    guard !stopped, !isPaused else { throw RelaySourceError.inactive }
-    let version = revision
-    let existingJob = try? relayStore.activeBackfillJob()
-    var jobState = BackfillJobState(
-      sinceDate: since,
-      startedAt: existingJob?.startedAt ?? Date(),
-      lastUpdatedAt: Date(),
-      consecutiveUncleanStarts: (existingJob?.cleanlyInterrupted == true)
-        ? 1
-        : ((existingJob?.consecutiveUncleanStarts ?? 0) + 1),
-      cleanlyInterrupted: false,
-      scannedMessages: existingJob?.scannedMessages ?? 0,
-      relayedEmails: existingJob?.relayedEmails ?? 0,
-      skippedMessages: existingJob?.skippedMessages ?? 0
-    )
-    try? relayStore.saveActiveBackfillJob(jobState)
-
-    let store = self.messageStore
-    let chats = try await Task.detached(priority: .utility) {
-      try store.listChats(limit: chatLimit)
-    }.value
-    var scanned = 0
-    var relayed = 0
-    var skipped = 0
-
-    let filterObj = IMsgCore.MessageFilter(startDate: since)
-
-    for chat in chats {
-      guard version == revision else { throw CancellationError() }
-      if Task.isCancelled {
-        try? relayStore.markActiveBackfillCleanlyInterrupted()
-        break
-      }
-      await waitForLivePriority()
-      guard version == revision else { throw CancellationError() }
-      guard chat.lastMessageAt >= since else { continue }
-      let chatID = chat.id
-      let fetched = try await Task.detached(priority: .utility) {
-        let info = try store.chatInfo(chatID: chatID)
-        let participants = (try? store.participants(chatID: chatID)) ?? []
-        let rawMessages = try store.messages(
-          chatID: chatID, limit: messagesPerChatLimit, filter: filterObj)
-        return (info, participants, rawMessages)
-      }.value
-      guard version == revision else { throw CancellationError() }
-      guard let info = fetched.0 else { continue }
-      let participants = fetched.1
-      let rawMessages = fetched.2
-      // Process chronologically oldest -> newest so Gmail threading & rollovers stay ordered
-      let chronological = rawMessages.reversed()
-
-      var pendingGroup: [Message] = []
-      var pendingSenderKey: String? = nil
-      var chatAllowed: Bool?
-
-      for msg in chronological {
-        guard version == revision else { throw CancellationError() }
-        if Task.isCancelled {
-          try? relayStore.markActiveBackfillCleanlyInterrupted()
-          break
-        }
-        scanned += 1
-        if !msg.guid.isEmpty, (try? relayStore.isMessageRelayed(guid: msg.guid)) == true {
-          skipped += 1
-          continue
-        }
-        let decision = filter.evaluate(
-          message: msg, chatIdentifier: info.identifier, participants: participants, config: config)
-        guard decision.isAllowed else {
-          skipped += 1
-          continue
-        }
-        if chatAllowed == nil {
-          chatAllowed = try allowsChat(info)
-          if chatAllowed == false {
-            emit(.warning, RelaySourceError.ambiguousChat.localizedDescription)
-          }
-        }
-        guard chatAllowed == true else {
-          skipped += 1
-          continue
-        }
-
-        let senderKey = msg.isFromMe ? "__ME__" : msg.sender
-        let window = TimeInterval(config.sameSenderBatchWindowSeconds)
-        if let last = pendingGroup.last,
-          pendingSenderKey == senderKey,
-          last.service == msg.service,
-          window > 0,
-          msg.date.timeIntervalSince(last.date) <= window
-        {
-          pendingGroup.append(msg)
-        } else {
-          if !pendingGroup.isEmpty {
-            await waitForLivePriority()
-            guard version == revision else { throw CancellationError() }
-            if await relayBatch(chat: info, messages: pendingGroup) {
-              relayed += 1
-            }
-            pendingGroup.removeAll()
-            try? await Task.sleep(nanoseconds: 350_000_000)
-          }
-          pendingGroup = [msg]
-          pendingSenderKey = senderKey
-        }
-      }
-      if !Task.isCancelled && !pendingGroup.isEmpty {
-        await waitForLivePriority()
-        guard version == revision else { throw CancellationError() }
-        if await relayBatch(chat: info, messages: pendingGroup) {
-          relayed += 1
-        }
-        pendingGroup.removeAll()
-        try? await Task.sleep(nanoseconds: 350_000_000)
-      }
-
-      // Forward progress reached: reset crash counter and checkpoint progress
-      guard version == revision else { throw CancellationError() }
-      jobState.lastUpdatedAt = Date()
-      jobState.consecutiveUncleanStarts = 0
-      jobState.scannedMessages = scanned
-      jobState.relayedEmails = relayed
-      jobState.skippedMessages = skipped
-      try? relayStore.saveActiveBackfillJob(jobState)
-
-      let snap = BackfillProgress(
-        scannedMessages: scanned,
-        relayedEmails: relayed,
-        skippedMessages: skipped,
-        currentChatName: info.name.isEmpty ? info.identifier : info.name
-      )
-      progress?(snap)
-    }
-
-    guard version == revision else { throw CancellationError() }
-    if !Task.isCancelled {
-      try? relayStore.clearActiveBackfillJob()
-    }
-
-    let finalProgress = BackfillProgress(
-      scannedMessages: scanned,
-      relayedEmails: relayed,
-      skippedMessages: skipped,
-      currentChatName: Task.isCancelled ? "Paused" : "Done"
-    )
-    emit(
-      .info,
-      Task.isCancelled
-        ? "Backfill paused cleanly (will auto-resume on next launch): scanned \(scanned), relayed \(relayed)"
-        : "Backfill complete: scanned \(scanned), relayed \(relayed) emails, skipped \(skipped)"
-    )
-    return finalProgress
-  }
-
+extension RelayService {
   // MARK: - Contact Enrichment Sync
 
   public func runContactSync(dryRun: Bool? = nil, chatLimit: Int = 250) async throws
@@ -790,7 +446,8 @@ public actor RelayService {
     }
     emit(
       .info,
-      "Contacts sync\(effectiveDryRun ? " [DRY-RUN]" : ""): \(report.appendedCount) appended, \(report.createdCount) created, \(report.skippedCount) skipped"
+      "Contacts sync\(effectiveDryRun ? " [DRY-RUN]" : ""): \(report.appendedCount) appended, "
+        + "\(report.createdCount) created, \(report.skippedCount) skipped"
     )
     return report
   }
@@ -809,7 +466,7 @@ public actor RelayService {
     }
   }
 
-  private func emit(_ level: RelayActivityEvent.Level, _ summary: String) {
+  func emit(_ level: RelayActivityEvent.Level, _ summary: String) {
     onEvent?(RelayActivityEvent(level: level, summary: summary))
   }
 }
