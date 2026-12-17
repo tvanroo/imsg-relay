@@ -7,7 +7,7 @@ import Testing
 struct WhatsAppReaderTests {
   // Both layout approvals below are local to the synthetic store. The extra flag
   // bits model independently prohibited states, not reverse-engineered live values.
-  private func fixture(quoted: Bool = true) throws -> (URL, WhatsAppReader) {
+  func fixture(quoted: Bool = true) throws -> (URL, WhatsAppReader) {
     let file = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent(
       UUID().uuidString)
     let info = file.appendingPathExtension("plist")
@@ -427,5 +427,67 @@ extension WhatsAppReaderTests {
       detail?.payload
         == .whatsapp(
           chatKind: "group", sender: "Group member", direction: "incoming", text: nil))
+  }
+}
+
+extension WhatsAppReaderTests {
+  @Test(arguments: [
+    """
+    ALTER TABLE Z_METADATA RENAME TO other_metadata;
+    CREATE VIEW Z_METADATA AS SELECT * FROM other_metadata;
+    """,
+    "ALTER TABLE Z_METADATA ADD COLUMN ZEXTRA INTEGER GENERATED ALWAYS AS (1) VIRTUAL;",
+    "INSERT INTO Z_METADATA VALUES (2, 'unexpected', NULL);",
+  ])
+  func rejectsUntrustedMetadataBeforeFingerprinting(_ sql: String) throws {
+    let (file, _) = try fixture()
+    let info = file.appendingPathExtension("plist")
+    defer {
+      try? FileManager.default.removeItem(at: file)
+      try? FileManager.default.removeItem(at: info)
+    }
+    try ReaderFixture.database(file, sql)
+    #expect(throws: ReaderError.unsupported) {
+      try WhatsAppReader.fingerprint(ReadOnlyStore(file), appInfo: info)
+    }
+  }
+
+  @Test(arguments: [
+    """
+    ALTER TABLE ZWACHATSESSION RENAME TO prior;
+    CREATE TABLE ZWACHATSESSION AS SELECT * FROM prior;
+    """,
+    """
+    ALTER TABLE ZWAMESSAGE RENAME TO prior;
+    CREATE TABLE ZWAMESSAGE AS SELECT * FROM prior;
+    CREATE INDEX currentChatDate ON ZWAMESSAGE (ZCHATSESSION, ZMESSAGEDATE);
+    """,
+    """
+    ALTER TABLE ZWAGROUPMEMBER RENAME TO prior;
+    CREATE TABLE ZWAGROUPMEMBER (
+      Z_PK INTEGER, ZCHATSESSION INTEGER, ZISACTIVE INTEGER, ZCONTACTNAME TEXT,
+      PRIMARY KEY (Z_PK, ZCHATSESSION)
+    );
+    INSERT INTO ZWAGROUPMEMBER SELECT * FROM prior;
+    """,
+    """
+    ALTER TABLE ZWAGROUPMEMBER RENAME TO prior;
+    CREATE TABLE ZWAGROUPMEMBER (
+      Z_PK TEXT PRIMARY KEY, ZCHATSESSION INTEGER, ZISACTIVE INTEGER, ZCONTACTNAME TEXT
+    );
+    INSERT INTO ZWAGROUPMEMBER SELECT * FROM prior;
+    """,
+  ])
+  func rejectsAmbiguousKeysEvenWithMatchingFingerprint(_ sql: String) async throws {
+    let (file, _) = try fixture()
+    let info = file.appendingPathExtension("plist")
+    defer {
+      try? FileManager.default.removeItem(at: file)
+      try? FileManager.default.removeItem(at: info)
+    }
+    try ReaderFixture.database(file, sql)
+    let fingerprint = try WhatsAppReader.fingerprint(ReadOnlyStore(file), appInfo: info)
+    let reader = WhatsAppReader(url: file, appInfo: info, verifiedLayouts: [fingerprint])
+    await #expect(throws: ReaderError.unsupported) { try await reader.resources() }
   }
 }

@@ -232,20 +232,24 @@ extension WhatsAppReader {
       bundle["CFBundleIdentifier"] as? String == "net.whatsapp.WhatsApp",
       let build = bundle["CFBundleVersion"] as? String, !build.isEmpty
     else { throw ReaderError.unsupported }
+    // Metadata must be a stored table, not a view or generated expression.
+    try db.require("Z_METADATA", columns: ["Z_VERSION", "Z_UUID", "Z_PLIST"])
     let system = ProcessInfo.processInfo.operatingSystemVersion
     let definitions = try db.rows(
       """
-      SELECT sql FROM sqlite_schema
-      WHERE type = 'table' AND name IN ('ZWACHATSESSION','ZWAMESSAGE','ZWAGROUPMEMBER','Z_METADATA')
+      SELECT name, sql FROM sqlite_schema
+      WHERE type = 'table' AND name COLLATE NOCASE IN ('ZWACHATSESSION','ZWAMESSAGE','ZWAGROUPMEMBER','Z_METADATA')
       ORDER BY name LIMIT 4
       """)
     let tables = definitions.compactMap { $0.string("sql") }
-    guard (3...4).contains(tables.count)
+    let names = Set(definitions.compactMap { $0.string("name")?.uppercased() })
+    guard names.isSuperset(of: ["Z_METADATA", "ZWACHATSESSION", "ZWAMESSAGE"]),
+      tables.count == definitions.count
     else { throw ReaderError.unsupported }
     let metadata = try db.rows(
       """
-      SELECT Z_VERSION, Z_PLIST FROM Z_METADATA
-      WHERE length(Z_PLIST) BETWEEN 1 AND 65536 LIMIT 2
+      SELECT Z_VERSION, CASE WHEN length(Z_PLIST) BETWEEN 1 AND 65536 THEN Z_PLIST END AS Z_PLIST
+      FROM Z_METADATA LIMIT 2
       """)
     guard metadata.count == 1, let version = metadata.first?.int("Z_VERSION"),
       let data = metadata.first?.data("Z_PLIST"),
@@ -266,6 +270,15 @@ private struct WhatsAppStore {
   let eligibleMessage: String
   let hasMembers: Bool
 
+  // A single stable integer key is required for chat selection, message seek and sender joins.
+  private static func requirePrimaryKey(_ table: String, in db: ReadOnlyStore) throws {
+    let primary = try db.rows(
+      "SELECT name,type FROM pragma_table_info(?) WHERE pk>0 LIMIT 2", [.text(table)])
+    guard primary.count == 1, primary.first?.string("name") == "Z_PK",
+      primary.first?.string("type")?.uppercased() == "INTEGER"
+    else { throw ReaderError.unsupported }
+  }
+
   init(_ db: ReadOnlyStore, appInfo: URL, verifiedLayouts: Set<String>) throws {
     let fingerprint = try WhatsAppReader.fingerprint(db, appInfo: appInfo)
     guard verifiedLayouts.contains(fingerprint) else { throw ReaderError.unsupported }
@@ -281,11 +294,9 @@ private struct WhatsAppStore {
         "ZMESSAGETYPE", "ZMEDIAITEM", "ZMESSAGESTATUS", "ZFLAGS", "ZPARENTMESSAGE",
       ])
     let metadata = try db.rows("SELECT Z_UUID FROM Z_METADATA LIMIT 2")
-    let primary = try db.rows(
-      "SELECT name,type FROM pragma_table_info('ZWACHATSESSION') WHERE pk>0 LIMIT 2")
-    guard primary.count == 1, primary.first?.string("name") == "Z_PK",
-      primary.first?.string("type")?.uppercased() == "INTEGER",
-      metadata.count == 1, let id = metadata.first?.string("Z_UUID"),
+    try Self.requirePrimaryKey("ZWACHATSESSION", in: db)
+    try Self.requirePrimaryKey("ZWAMESSAGE", in: db)
+    guard metadata.count == 1, let id = metadata.first?.string("Z_UUID"),
       let uuid = UUID(uuidString: id),
       try db.hasIndex("ZWAMESSAGE", prefix: ["ZCHATSESSION", "ZMESSAGEDATE"])
     else { throw ReaderError.unsupported }
@@ -298,6 +309,7 @@ private struct WhatsAppStore {
     if hasMembers {
       try db.require(
         "ZWAGROUPMEMBER", columns: ["Z_PK", "ZCHATSESSION", "ZISACTIVE", "ZCONTACTNAME"])
+      try Self.requirePrimaryKey("ZWAGROUPMEMBER", in: db)
     }
     let quote = columns.contains("ZQUOTEDMESSAGE") ? "AND m.ZQUOTEDMESSAGE IS NULL" : ""
     eligibleMessage = """
