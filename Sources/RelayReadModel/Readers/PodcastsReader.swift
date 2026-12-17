@@ -190,11 +190,14 @@ struct PodcastsReader: SQLiteAccessProbing {
     try db.require("ZMTMEDIAENCLOSURE", columns: ["Z_PK", "ZTRANSCRIPTIDENTIFIER"])
     try Schema.requireIdentity(db, table: "ZMTMEDIAENCLOSURE")
     let visibility = try Schema.visibility(db, table: "ZMTMEDIAENCLOSURE", alias: "m")
+    let inverse =
+      try db.columns("ZMTMEDIAENCLOSURE").contains("ZEPISODE")
+      ? "AND typeof(m.ZEPISODE) = 'integer' AND m.ZEPISODE = e.Z_PK" : ""
     let rows = try db.rows(
       """
       SELECT e.Z_PK AS episode, m.ZTRANSCRIPTIDENTIFIER AS token
       FROM ZMTEPISODE e LEFT JOIN ZMTMEDIAENCLOSURE m
-      ON m.Z_PK = e.ZCURRENTMEDIAENCLOSURE AND \(visibility)
+      ON m.Z_PK = e.ZCURRENTMEDIAENCLOSURE AND \(visibility) \(inverse)
         AND typeof(e.ZCURRENTMEDIAENCLOSURE) = 'integer' AND e.ZCURRENTMEDIAENCLOSURE > 0
       WHERE e.ZSTORETRACKID = ? LIMIT 2
       """, [.int(track)])
@@ -252,12 +255,24 @@ extension PodcastsReader {
     }
 
     static func visibility(_ db: ReadOnlyStore, table: String, alias: String) throws -> String {
-      let flags: Set<String> = [
+      var flags: Set<String> = [
         "ZISDELETED", "ZDELETED", "ZISHIDDEN", "ZHIDDEN", "ZISLOCKED", "ZISENCRYPTED",
         "ZISRESTRICTED", "ZISEXPIRED", "ZISPRIVATE", "ZISPROTECTED", "ZISTRASHED", "ZISSENSITIVE",
       ]
       let columns = try db.columns(table)
-      for column in columns where !flags.contains(column) {
+      // The delete-played setting and cache purge time are not record tombstones.
+      // Only recognize them on the corresponding tables. Unknown restrictions still fail closed.
+      var metadata: Set<String> = []
+      switch table {
+      case "ZMTPODCAST":
+        metadata.insert("ZDELETEPLAYEDEPISODES")
+        flags.insert("ZISHIDDENORIMPLICITLYFOLLOWED")
+      case "ZMTEPISODE":
+        metadata.insert("ZLASTCACHEDELETEPURGE")
+        flags.formUnion(["ZUSERDELETED", "ZFEEDDELETED"])
+      default: break
+      }
+      for column in columns where !flags.contains(column) && !metadata.contains(column) {
         if [
           "DELET", "HIDDEN", "LOCK", "ENCRYPT", "RESTRICT", "EXPIRE", "PRIVATE", "PROTECT", "TRASH",
           "SENSITIVE",
@@ -266,7 +281,8 @@ extension PodcastsReader {
           throw ReaderError.unsupported
         }
       }
-      let checks = columns.intersection(flags).sorted().map { "\(alias).\($0) = 0" }
+      var checks = columns.intersection(flags).sorted().map { "\(alias).\($0) = 0" }
+      if columns.contains("ZVISIBLE") { checks.append("\(alias).ZVISIBLE = 1") }
       return checks.isEmpty ? "1" : checks.joined(separator: " AND ")
     }
 
@@ -331,7 +347,10 @@ extension PodcastsReader {
       return result
     }
 
-    func requireActivity(_ db: ReadOnlyStore, fields: Set<String>) throws {
+    enum SavedIndex { case date, flag, unused }
+
+    @discardableResult
+    func requireActivity(_ db: ReadOnlyStore, fields: Set<String>) throws -> SavedIndex {
       let playback = fields.contains("playback")
       let saved = fields.contains("saved")
       guard playback || saved else { throw ReaderError.unsupported }
@@ -340,17 +359,18 @@ extension PodcastsReader {
           try db.hasIndex("ZMTEPISODE", prefix: ["ZLASTDATEPLAYED"])
         else { throw ReaderError.unsupported }
       }
-      if saved {
-        guard episodeColumns.isSuperset(of: ["ZISBOOKMARKED", "ZLASTBOOKMARKEDDATE"]),
-          try db.hasIndex("ZMTEPISODE", prefix: ["ZLASTBOOKMARKEDDATE"])
-        else { throw ReaderError.unsupported }
-      }
+      guard saved else { return .unused }
+      guard episodeColumns.isSuperset(of: ["ZISBOOKMARKED", "ZLASTBOOKMARKEDDATE"])
+      else { throw ReaderError.unsupported }
+      if try db.hasIndex("ZMTEPISODE", prefix: ["ZLASTBOOKMARKEDDATE"]) { return .date }
+      if try db.hasIndex("ZMTEPISODE", prefix: ["ZISBOOKMARKED"]) { return .flag }
+      throw ReaderError.unsupported
     }
 
     func episodes(
       _ db: ReadOnlyStore, shows: [String], fields: Set<String>, seek: Seek, detailID: Int64?
     ) throws -> [ReaderRow] {
-      try requireActivity(db, fields: fields)
+      let savedIndex = try requireActivity(db, fields: fields)
       guard !shows.isEmpty else { return [] }
       let playback = fields.contains("playback")
       let saved = fields.contains("saved")
@@ -370,6 +390,13 @@ extension PodcastsReader {
       if detailID == nil { bindings.append(.real(seek.date)) }
       let showIDs = shows.indices.map { "?\($0 + bindings.count + 1)" }.joined(separator: ",")
       bindings += shows.map(ReaderValue.text)
+      let relationship =
+        episodeColumns.contains("ZPODCAST")
+        ? """
+        typeof(e.ZPODCAST) = 'integer' AND EXISTS (
+          SELECT 1 FROM ZMTPODCAST p WHERE p.Z_PK = e.ZPODCAST
+            AND p.ZUUID = e.ZPODCASTUUID COLLATE BINARY)
+        """ : "1"
       var queries: [String] = []
       // Each index seeks to the same exclusive boundary. Keep permission and activity
       // predicates inside each stream, but project the winner instead of filtering it:
@@ -377,7 +404,7 @@ extension PodcastsReader {
       // contains only older copies. Skipped candidates still advance the cursor.
       for date in [playback ? playedDate : nil, saved ? savedDate : nil].compactMap({ $0 }) {
         var conditions = [
-          "e.ZPODCASTUUID IN (\(showIDs))", episodeVisibility,
+          "e.ZPODCASTUUID IN (\(showIDs))", relationship, episodeVisibility,
           "length(CAST(e.ZTITLE AS BLOB)) BETWEEN 1 AND 4096",
           "length(CAST(e.ZGUID AS BLOB)) BETWEEN 1 AND 4096",
           date == playedDate ? played : bookmarked,
@@ -389,6 +416,16 @@ extension PodcastsReader {
           latest = "CASE WHEN \(other) AND \(date) < \(otherDate) THEN 0 ELSE 1 END"
         }
         conditions.insert(detailID == nil ? "(\(date), e.Z_PK) < (?3, ?2)" : "e.Z_PK = ?2", at: 0)
+        if savedIndex == .flag, date == savedDate, detailID == nil {
+          // A flag index selects bookmarks but cannot seek in date order. Check only the
+          // authorized candidates in this transaction before sorting. Never truncate by rowid.
+          let overflow = try db.rows(
+            """
+            SELECT 1 FROM ZMTEPISODE e WHERE \(conditions.joined(separator: " AND "))
+            LIMIT 1 OFFSET 8192
+            """, bindings)
+          guard overflow.isEmpty else { throw MCPErrorPayload.resultTooLarge() }
+        }
         queries.append(
           """
           SELECT e.Z_PK AS episode, e.ZPODCASTUUID AS showUUID, e.ZSTORETRACKID AS track,

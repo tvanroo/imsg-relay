@@ -90,6 +90,34 @@ struct SourceSampleTests {
         source: .callHistory, selection: limited, resource: phone, contactsAllowed: true) == nil)
   }
 
+  private struct LargeLibrary: MCPScopedSourceReading {
+    func status() async -> TCCAuthorizationStatus { .authorized }
+    func page(_ request: MCPScopedReadRequest) async throws -> MCPScopedPage {
+      throw MCPErrorPayload.resultTooLarge()
+    }
+    func read(rawRecordKey: String, request: MCPScopedReadRequest) async throws
+      -> NormalizedSourceRecord?
+    {
+      Issue.record("An oversized sample must stop before detail lookup")
+      return nil
+    }
+  }
+
+  @Test func oversizedSavedActivityExplainsHowToNarrowPodcastAccess() async {
+    let saved = MCPResourceSelection(resourceIDs: ["PRIVATE"], fields: ["saved"])
+    let result = await SourceReadinessProbe.sample(
+      reader: LargeLibrary(), source: .podcasts, selection: saved, kind: .saved)
+    #expect(result.state == .limited)
+    #expect(result.detail.contains("fewer shows"))
+    #expect(result.detail.contains("turn off Saved"))
+    #expect(!result.detail.contains("PRIVATE"))
+    let playback = await SourceReadinessProbe.sample(
+      reader: LargeLibrary(), source: .podcasts,
+      selection: MCPResourceSelection(resourceIDs: ["PRIVATE"], fields: ["playback"]),
+      kind: .playback)
+    #expect(!playback.detail.contains("saved episodes"))
+  }
+
   private actor Fixture: MCPScopedSourceReading {
     private(set) var lookups: [Bool] = []
     let payload: NormalizedSourceRecord.Payload

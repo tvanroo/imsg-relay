@@ -186,6 +186,11 @@ extension SourceReadinessProbe {
         return SourceReadiness(
           .configure, "Review this assistant’s current access and save its selection again.")
       case .tccRequired: return .failure(ReaderError.denied)
+      case .resultTooLarge where source == .podcasts && selection.fields.contains("saved"):
+        return SourceReadiness(
+          .limited,
+          "Too many saved episodes. Choose fewer shows or turn off Saved and check Playback separately."
+        )
       default:
         return SourceReadiness(
           .unavailable, "The sample couldn’t be read. Check setup and try again.")
