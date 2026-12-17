@@ -207,10 +207,8 @@ struct CloudPairingAndGrantsCard: View {
       startAnother: {
         if link == mcpVM.setupWatcher.link { mcpVM.setupWatcher.cancel() }
         resetDraft()
-      }
-    ) {
-      history
-    }
+      }, history: { history }
+    )
   }
 
   var body: some View {
