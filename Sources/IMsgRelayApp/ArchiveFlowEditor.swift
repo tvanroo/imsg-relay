@@ -53,7 +53,7 @@ struct ArchiveFlowEditor: View {
           ) {
             Text("None").tag("")
             ForEach(draft.destinations.filter { source.accepts($0.kind) }) { dest in
-              Text(dest.name + (dest.enabled ? "" : " (off)")).tag(dest.id)
+              Text(draft.storageLabel(dest) + (dest.enabled ? "" : " (off)")).tag(dest.id)
             }
           }
           if draft.isEnabled(source) && draft.activePrimary(for: source) == nil {
@@ -76,7 +76,7 @@ struct ArchiveFlowEditor: View {
               LazyVStack(alignment: .leading) {
                 ForEach(others) { destination in
                   Toggle(
-                    destination.name + (destination.enabled ? "" : " (off)"),
+                    draft.storageLabel(destination) + (destination.enabled ? "" : " (off)"),
                     isOn: Binding(
                       get: { draft.routes(source, to: destination.id) },
                       set: { draft.setRoute($0, from: source, to: destination.id) }))

@@ -16,7 +16,7 @@ extension CopyEndpoint {
   }
 }
 
-private struct RouteChoice: Identifiable {
+struct RouteChoice: Identifiable {
   let id: CopyRoute
   let title: String
   let scope: String
@@ -24,14 +24,29 @@ private struct RouteChoice: Identifiable {
   let blockers: [String]
   let target: EditorTarget
   let google: Bool
+  let paused: Bool
 
   var summary: String {
     if !configured { return "No route" }
+    if paused && blockers.count == 1 { return "Paused" }
     if !blockers.isEmpty { return "Blocked" }
     switch id.action {
     case .manualImport, .fileBackup: return "Manual"
     default: return "Enabled"
     }
+  }
+}
+
+extension Array where Element == RouteChoice {
+  // Route names can repeat. Preserve every other row and never use a label as an identifier.
+  func prioritizing(_ route: CopyRoute?) -> Self {
+    guard let route, let index = firstIndex(where: { $0.id == route }), index != startIndex else {
+      return self
+    }
+    var result = self
+    let selected = result.remove(at: index)
+    result.insert(selected, at: startIndex)
+    return result
   }
 }
 
@@ -45,17 +60,28 @@ struct CopyRouteEditor: View {
   @ObservedObject var vm: RelayViewModel
   @ObservedObject var voicemail: VoicemailGmailController = .shared
   let endpoint: CopyEndpoint
+  let focusedRoute: CopyRoute?
   let open: ((EditorTarget) -> Void)?
   @Environment(\.dismiss) private var dismiss
   @State private var draft: MultiRelayConfig
   @State private var query = ""
+  @State private var openPermissions: Set<CopyRoute>
   @State private var blockedOnly = false
   @State private var direction: RouteDirection = .all
   @State private var reviewing = false
   @State private var failure: String?
   @State private var original: MultiRelayConfig
 
-  init(vm: RelayViewModel, endpoint: CopyEndpoint, open: ((EditorTarget) -> Void)?) {
+  init(
+    vm: RelayViewModel, endpoint: CopyEndpoint, focusedRoute: CopyRoute? = nil,
+    open: ((EditorTarget) -> Void)?
+  ) {
+    if let focusedRoute, vm.multiConfig.routePolicy.needsPermissionReview(focusedRoute) {
+      _openPermissions = State(initialValue: [focusedRoute])
+    } else {
+      _openPermissions = State(initialValue: [])
+    }
+    self.focusedRoute = focusedRoute
     self.vm = vm
     self.endpoint = endpoint
     self.open = open
@@ -64,7 +90,7 @@ struct CopyRouteEditor: View {
   }
 
   var body: some View {
-    let choices = choices(in: draft, includeImpacted: reviewing)
+    let choices = choices(in: draft, includeImpacted: reviewing).prioritizing(focusedRoute)
     let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
     let filtered = choices.filter {
       (direction == .all || (direction == .incoming ? $0.id.to : $0.id.from) == endpoint)
@@ -187,10 +213,7 @@ extension CopyRouteEditor {
       guard let destination = draft.destinations.first(where: { $0.id == id }) else {
         return "Missing storage"
       }
-      if draft.destinations.contains(where: { $0.id != id && $0.name == destination.name }) {
-        return destination.name + " · " + String(id.prefix(8))
-      }
-      return destination.name
+      return draft.storageLabel(destination)
     case .contacts: return "Contacts"
     case .messages: return "Messages"
     case .voicemail: return "Voicemail"
@@ -231,23 +254,17 @@ extension CopyRouteEditor {
       rows.append(
         RouteChoice(
           id: route, title: from + " → " + to, scope: scope, configured: configured,
-          blockers: restrictions + issues, target: target, google: google))
+          blockers: restrictions + issues, target: target, google: google,
+          paused: config.routePolicy.paused.contains(route)))
     }
     for storage in config.destinations {
       let connection = CopyEndpoint.storage(storage.id)
       let issues = storage.enabled ? [] : ["Enable this storage connection."]
       for source in ArchiveSource.allCases where source.accepts(storage.kind) {
         let selected = config.routes(source, to: storage.id)
-        var blockers = issues
-        if selected && !config.isEnabled(source) {
-          blockers.append("Enable this source in Archive flows.")
-        }
-        if source == .photos && selected {
-          if vm.photosBackupPaused { blockers.append("Resume the photo backup in Archive flows.") }
-          if !vm.photosAuthorization.canReadAssets {
-            blockers.append("Allow Photos access in Archive flows.")
-          }
-        }
+        let blockers = config.archiveIssues(
+          for: source, storage: storage, backupPaused: vm.photosBackupPaused,
+          canReadPhotos: vm.photosAuthorization.canReadAssets)
         add(
           source.endpoint, connection,
           scope: source == .photos
@@ -278,34 +295,32 @@ extension CopyRouteEditor {
     ) {
       let account = CopyEndpoint.google(id)
       let target = EditorTarget(.messagesGmail, id)
-      var issues: [String] = []
-      if !config.messagesGmailEnabled { issues.append("Enable Google in Overview.") }
-      if !enabled && id != "primary" { issues.append("Resume this account in Google accounts.") }
-      if !connected { issues.append("Sign in to this Google account.") }
-      if settings.dryRun { issues.append("Turn off Dry run to deliver copies.") }
+      func issues(_ source: CopyEndpoint, to destination: CopyEndpoint? = nil) -> [String] {
+        config.googleIssues(
+          for: CopyRoute(from: source, to: destination ?? account), enabled: enabled,
+          connected: connected, settings: settings)
+      }
       var messageScope = settings
       messageScope.enableContactEnrichmentSync = false
-      let accountIssues =
-        issues + (id == "primary" && !enabled ? ["Resume Messages in Google accounts."] : [])
       add(
         .messages, account, scope: messageScope.sourceSummary,
         configured: settings.relayIMessages || settings.relaySMS, target: target,
-        issues: accountIssues,
+        issues: issues(.messages),
         google: true)
       add(
         .contacts, account, scope: "Google Contacts",
         configured: settings.enableContactEnrichmentSync,
-        target: target, issues: issues, google: true)
+        target: target, issues: issues(.contacts), google: true)
       add(
         .voicemail, account, scope: settings.voicemailLabel,
         configured: voicemailSelected
           ?? voicemail.isEnabled(email: settings.userEmail, accountID: id), target: target,
-        issues: issues, google: true)
+        issues: issues(.voicemail), google: true)
       if id == "primary" && settings.enableTwoWayContactSync {
         add(
           account, .contacts, scope: "Google Contacts changes",
           configured: settings.enableContactEnrichmentSync,
-          target: target, issues: issues, google: true)
+          target: target, issues: issues(account, to: .contacts), google: true)
       }
     }
     if vm.isSignedIn || !vm.config.userEmail.isEmpty {
@@ -344,12 +359,14 @@ extension CopyRouteEditor {
       ForEach(choice.blockers, id: \.self) { issue in
         Label(issue, systemImage: "exclamationmark.circle").font(.callout)
       }
-      if case .storage(let id) = route.from,
-        let index = draft.destinations.firstIndex(where: { $0.id == id })
-      {
-        importControls(index, route: route)
-      }
-      DisclosureGroup("Permissions at both ends") {
+      DisclosureGroup(
+        "Permissions at both ends",
+        isExpanded: Binding(
+          get: { openPermissions.contains(route) },
+          set: { expanded in
+            if expanded { openPermissions.insert(route) } else { openPermissions.remove(route) }
+          })
+      ) {
         VStack(alignment: .leading, spacing: 8) {
           Text(
             "Read from and Write to affect all routes for that connection. The last two switches affect only this direction."
@@ -361,6 +378,11 @@ extension CopyRouteEditor {
           permission(
             name(route.to) + " accepts " + name(route.from), key: \.destinationRefusals, route)
         }.padding(.vertical, 6)
+      }
+      if case .storage(let id) = route.from,
+        let index = draft.destinations.firstIndex(where: { $0.id == id })
+      {
+        importControls(index, route: route)
       }
       HStack {
         if choice.configured {

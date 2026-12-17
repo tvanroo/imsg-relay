@@ -1,3 +1,4 @@
+import IMsgRelayCore
 import RelayCore
 import RelayReadModel
 
@@ -64,5 +65,21 @@ extension VoicemailGmailController {
       issue: issues[target.key], starting: consent == nil || consent?.needsSetup == true,
       uncertain: result?.uncertainReference != nil, review: result?.needsReview != nil,
       pending: result?.pending ?? 0, partial: result?.isPartial == true)
+  }
+}
+
+extension RelayConfig {
+  // Voicemail uses Gmail's default endpoint. A custom server may still handle Messages.
+  func voicemailTransportIssue(primary: Bool) -> String? {
+    if primary {
+      return gmailTransport == .gmailAPI ? nil : "Configure OAuth for the primary account."
+    }
+    if gmailTransport == .imapAppPassword,
+      imapHost.lowercased() != IMAPGmailClient.defaultGmailHost
+        || imapPort != IMAPGmailClient.defaultIMAPPort
+    {
+      return "Use imap.gmail.com on port 993 to copy voicemail."
+    }
+    return nil
   }
 }

@@ -121,7 +121,8 @@ struct DestinationsManagerView: View {
       Button("Cancel", role: .cancel) {}
     } message: { dest in
       Text(
-        "All assistants with Immich permission will be able to read “" + dest.name
+        "All assistants with Immich permission will be able to read “"
+          + vm.multiConfig.storageLabel(dest)
           + "” in place of the previous library. Photo backups stay the same.")
     }
     .alert(
@@ -141,7 +142,7 @@ struct DestinationsManagerView: View {
       }
     } message: { dest in
       Text(
-        "Remove '\(dest.name)' from Mac Relay destinations? Already uploaded or archived files on your server or drive are never deleted."
+        "Remove “\(vm.multiConfig.storageLabel(dest))” from Mac Relay? Files already copied to this destination will stay there."
       )
     }
   }
@@ -234,7 +235,7 @@ extension DestinationsManagerView {
 
         VStack(alignment: .leading, spacing: 6) {
           HStack(spacing: 8) {
-            Text(dest.name)
+            Text(vm.multiConfig.storageLabel(dest))
               .font(.headline)
             RelayPill(text: dest.kind.displayName, tint: dest.kind.tintColor)
             if isPrimary {

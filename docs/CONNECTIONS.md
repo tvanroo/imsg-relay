@@ -12,42 +12,53 @@ Choose a connection to see what an assistant can read and what the Mac saves els
 
 ## Check what an assistant can read
 
-Open **Connections**, choose an assistant and select **Review access**. New sources appear here turned off. Select only the sources you want, choose any required folders or categories, then save. The first time you add one to an older local client, restart that client. A cloud change takes effect only after Cloud Bridge confirms it.
+Open **Connections → Local access**, expand the source and choose **Check Setup**. **Check all setup** checks several sources without changing permissions. It skips Immich unless you select **Include a check of my Immich server**. Check that the item you want has synced to the Mac.
 
-**Check all setup** checks local availability without changing permissions. Choose **Include a check of my Immich server** to check the server in the same run. The all-sources switch includes eligible sources only. Added sources use Search where available. Full content and remote photo previews stay separate.
+For a new remote assistant, open **Connections → Cloud Bridge** and choose **Copy AI Prompt**. Paste the prompt only into the assistant you want to pair. It includes a single-use code. If it expires, copy a new prompt.
 
-To connect a new remote assistant, choose **Copy AI Prompt** and paste it only into the assistant you want to pair. The prompt includes a single-use code. If it expires, copy a new prompt. Review the assistant’s access in the same window.
-
-1. Check the item in the corresponding Mac app. An empty result can also mean the item has not synced or downloaded.
-2. Choose a source and check setup. Allow only the required macOS permission. Choose individual folders, mailboxes, books or conversations where offered.
-3. Review the assistant's own access. Search only permits selected metadata. Full content can include eligible text from selected resources. Cloud access is limited by local access, the Cloud Bridge ceiling and the particular assistant's grant. A new grant needs its own approval.
-4. Ask for a harmless known item. Compare a different, unselected item. If the result is missing, check the source, local availability, connection and grant separately.
-
-## Source availability in the expanded build
-
-This table describes the candidate. Check discovery on the running app. Untested layouts and unavailable stores can leave options disabled. No private application database format is guaranteed across OS or application releases.
-
-| Source | Check separately |
+| To change access for | Open |
 | --- | --- |
-| Messages | iPhone and Mac sync, carrier forwarding where needed, conversation filters for copies |
+| A local assistant | **Connections → Local access → Local AI clients → Review access…** |
+| A paired remote assistant | **Connections → Cloud Bridge → Connected assistants → Edit access…** or open the assistant directly in **Connections** and choose **Review access…** |
+
+**Shared sources.** Turning on Messages, Photos, Notes, Voice Memos, Contacts or Immich under **Access on this Mac** shares that source with all local clients. For remote access, also turn it on under **Cloud permissions** in Cloud Bridge. In the remote assistant’s editor, enable the requested source and choose **Save access**. Photo previews require separate permission.
+
+**Individual choices.** Safari, Call History, Mail, Podcasts, Books and Folders and vaults start **Off** for each assistant. Choose **Search only** for basic details or **Full content** for eligible text. Choose the items and categories to share, then **Save access**. Saving can raise the corresponding Mac and Cloud Bridge limits. Other assistants still need their own approval. **Enable all sources** includes eligible sources and starts new selections at **Search only** where available.
+
+Restart a local assistant if prompted. For remote changes, wait for Cloud Bridge to confirm the save. To test a selection, reopen the editor and expand **Customize** for that source. Under **Check saved access**, test one approved item on this Mac. The check sends nothing to the assistant.
+
+## Source availability
+
+| Source | What to check |
+| --- | --- |
+| Messages | New Gmail inboxes start with **All Messages**. **Advanced conversation filters** affect only copies to that inbox. |
 | Photos | System Photo Library access, preview permission and whether the original is on this Mac |
-| Notes | A local unlocked note. Assistant search checks a bounded recent window |
-| Voice Memos | Local recording metadata. Search checks a bounded recent window |
-| Contacts | Mac authorization and the assistant's own access to contact names |
-| Immich | Selected library, network and credentials. An archive connection and assistant access are independent |
-| Safari | Selected profile, bookmarks, Reading List, history and shared tabs. Private sessions are excluded |
-| Call History | Phone and FaceTime records, contact access and eligible voicemail text separately |
-| WhatsApp | Official linked desktop app. Unsupported protection flags keep access off |
-| Mail | Selected mailboxes and locally downloaded bodies. Protected or partial items may be unavailable |
-| Podcasts | Playback, saved episodes and locally cached transcripts. Saved episodes do not establish queue position |
+| Notes | A local unlocked note. Search covers recent notes. |
+| Voice Memos | Local recording details. Search covers recent recordings. |
+| Contacts | Mac authorization and the assistant’s permission to see names |
+| Immich | Selected library, server access and credentials. Archive and assistant permissions are separate. |
+| Safari | History for the selected profile. Shared bookmarks, Reading List and iCloud tabs are separate choices. |
+| Call History | Phone and FaceTime records. For voicemail text, see below. |
+| WhatsApp | Unavailable in this version. Leave it off. No device linking or permission changes are needed. |
+| Mail | Selected mailboxes and downloaded messages. Protected or partial items may be unavailable. |
+| Podcasts | Playback position, saved state and cached transcripts. Playing Next is unavailable. |
 | Books | Selected titles, highlights and notes separately |
-| Folders | Choose a local folder. Renew a stale selection. Cloud placeholders, links and locked PDFs are excluded. A folder never implies Bear access |
+| Folders and vaults | Choose a local folder. If access expires, choose it again and review each assistant’s selection. Cloud placeholders, links and locked PDFs are excluded. |
 
-### Troubleshooting
+## Fix a blocked copy
 
-A blocked copy needs permission at both ends. Check the source, destination and per-connection exclusions in Flows. Manual imports wait for you. For a paused photo backup, choose **Resume backup**. Current selections apply during catch-up. Resolving a block does not remove a manual pause.
+1. In **Flows**, choose **Routes** beside the affected flow. The selected direction appears first. If a permission is blocking it, **Permissions at both ends** opens automatically.
+2. Check **Read from** on the source and **Write to** on the destination. These affect all routes for that connection. The **allows** and **accepts** switches affect only this direction. Both ends must agree.
+3. If you paused this route, choose **Resume route** when ready. Choose **Review changes**, check the other affected routes and select **Save changes**.
+4. If the account or storage needs attention, use **Edit account and scope…** or **Open settings…** on the route. For a paused photo backup, open **Flows → Edit archive flows… → Resume backup**.
 
-A local voicemail transcript follows the original. Turn on **Voicemail** in the Google account to send new transcripts to its **Voicemail** label. To include older items, open **Advanced voicemail options** and review the preview. Review audio inclusion separately. A previously accepted Gmail copy can outlive its source. Do not retry an uncertain delivery until you have checked the mailbox. Direct voicemail audio through MCP is unavailable. On-device transcription requires a verified model and compatible hardware. Availability and accuracy require testing before use.
+Once the last block clears, enabled automatic routes catch up using current filters. Manual imports still wait for you. Removing a route keeps existing copies.
+
+## Voicemail
+
+Under **Call History**, use **Check Voicemail** to check for a recording and Apple text. For an assistant, choose **Full content**, select **Phone** and **Incoming**, then turn on **Voicemail text**. Caller names require Contacts access for that assistant. Direct audio through MCP is unavailable.
+
+For Gmail, open **Connections → Call History → Google accounts** and turn on **Voicemail** for the inbox you want. New copies go to the **Voicemail** label. For older items, choose **Advanced voicemail options → Preview earlier voicemails…**. Audio is optional. If delivery is uncertain, check the mailbox before retrying.
 
 ### For assistant operators
 

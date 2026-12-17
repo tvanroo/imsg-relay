@@ -5,42 +5,11 @@ import RelayMCP
 import RelayReadModel
 import SwiftUI
 
-enum HubScope: String, CaseIterable {
-  case all = "All"
-  case mac = "This Mac"
-  case google = "Google"
-  case archive = "Storage"
-  case local = "Local MCP"
-  case cloud = "Cloud"
-}
-
-/// IDs are namespaced by connection type. Names can change or repeat.
-private struct HubRow: Identifiable {
-  let id: String
-  let scope: HubScope
-  let icon: String
-  let tint: Color
-  let title: String
-  let detail: String
-  let status: String
-  let target: EditorTarget
-  var destination: String? = nil
-  var twoWay = false
-  var endpoint: CopyEndpoint?
-  var opensRoutes = false
-  var guidance: String?
-
-  func matches(_ search: String) -> Bool {
-    [title, destination ?? "", scope.rawValue, detail, status].joined(separator: " ")
-      .localizedCaseInsensitiveContains(search)
-  }
-}
-
 struct ConnectionHub: View {
   @ObservedObject var vm: RelayViewModel
   @ObservedObject var mcpVM: RelayMCPViewModel
   @ObservedObject var voicemail = VoicemailGmailController.shared
-  @State private var selectedEndpoint: CopyEndpoint?
+  @State private var selectedRoutes: RouteEditorSelection?
   let flows: Bool
   @Binding var query: String
   @Binding var scope: HubScope
@@ -123,7 +92,7 @@ struct ConnectionHub: View {
                       if flows, let endpoint = row.endpoint,
                         row.opensRoutes || ["Blocked", "Manual"].contains(row.status)
                       {
-                        selectedEndpoint = endpoint
+                        selectedRoutes = RouteEditorSelection(endpoint: endpoint, route: row.route)
                       } else {
                         open(row.target)
                       }
@@ -134,7 +103,7 @@ struct ConnectionHub: View {
                     .accessibilityHint("Open settings")
                     if let endpoint = row.endpoint {
                       Button {
-                        selectedEndpoint = endpoint
+                        selectedRoutes = RouteEditorSelection(endpoint: endpoint, route: row.route)
                       } label: {
                         Label("Routes", systemImage: "arrow.triangle.branch")
                           .fixedSize()
@@ -155,8 +124,9 @@ struct ConnectionHub: View {
     .padding(22)
     .frame(maxWidth: 1024, maxHeight: .infinity, alignment: .topLeading)
     .background(Color(nsColor: .windowBackgroundColor))
-    .sheet(item: $selectedEndpoint) { endpoint in
-      CopyRouteEditor(vm: vm, endpoint: endpoint, open: open)
+    .sheet(item: $selectedRoutes) { selection in
+      CopyRouteEditor(
+        vm: vm, endpoint: selection.endpoint, focusedRoute: selection.route, open: open)
     }
     .task {
       await mcpVM.refreshHarnesses()
@@ -230,12 +200,18 @@ extension ConnectionHub {
     let prefix = "google/" + id
     let label = name.isEmpty ? "" : name + " · "
     let account = CopyEndpoint.google(id)
-    let voice = voicemail.flowStatus(.init(account: destination, config: config), vm: vm)
+    var voice = voicemail.flowStatus(.init(account: destination, config: config), vm: vm)
     let policy = vm.multiConfig.routePolicy
     func status(_ source: CopyEndpoint, to destination: CopyEndpoint? = nil) -> String {
-      let issues = policy.blockers(for: CopyRoute(from: source, to: destination ?? account))
-      if issues == [.paused] { return "Paused" }
-      return issues.isEmpty ? state : "Blocked"
+      let route = CopyRoute(from: source, to: destination ?? account)
+      let issues = vm.multiConfig.googleIssues(
+        for: route, enabled: enabled, connected: connected, settings: config)
+      return policy.restrictionStatus(for: route, issues: issues) ?? state
+    }
+    if voice?.opensRoutes == true && voice?.badge == "Paused" && status(.voicemail) == "Blocked" {
+      voice = VoicemailFlowStatus(
+        badge: "Blocked", guidance: "Open Routes to review the pause and account settings.",
+        opensRoutes: true)
     }
     if !flows {
       let hasOtherSources =
@@ -265,6 +241,7 @@ extension ConnectionHub {
           id: prefix + "/messages", scope: .google, icon: "bubble.left.and.bubble.right",
           tint: .blue, title: "Messages", detail: label + delivery + " · " + messages.sourceSummary,
           status: status(.messages), target: target, destination: address, endpoint: account,
+          route: CopyRoute(from: .messages, to: account),
           opensRoutes: policy.paused.contains(CopyRoute(from: .messages, to: account))))
     }
     if let voice {
@@ -274,8 +251,10 @@ extension ConnectionHub {
           id: prefix + "/voicemail", scope: .google, icon: "recordingtape",
           tint: .indigo, title: "Voicemail",
           detail: label + transport + " · " + config.voicemailLabel,
-          status: voice.badge, target: target, destination: address, endpoint: account,
-          opensRoutes: voice.opensRoutes, guidance: voice.guidance))
+          status: voice.badge, target: target,
+          destination: address, endpoint: account,
+          route: CopyRoute(from: .voicemail, to: account), opensRoutes: voice.opensRoutes,
+          guidance: voice.guidance))
     }
     if config.enableContactEnrichmentSync {
       rows.append(
@@ -284,6 +263,7 @@ extension ConnectionHub {
           tint: .green, title: "Contacts",
           detail: label + "Google Contacts · Independent of chat filters",
           status: status(.contacts), target: target, destination: address, endpoint: account,
+          route: CopyRoute(from: .contacts, to: account),
           opensRoutes: policy.paused.contains(CopyRoute(from: .contacts, to: account))))
       if config.enableTwoWayContactSync {
         rows.append(
@@ -292,6 +272,7 @@ extension ConnectionHub {
             tint: .green, title: address, detail: label + "Google Contacts changes",
             status: status(account, to: .contacts), target: target, destination: "Contacts",
             endpoint: account,
+            route: CopyRoute(from: account, to: .contacts),
             opensRoutes: policy.paused.contains(CopyRoute(from: account, to: .contacts))))
       }
     }
@@ -303,6 +284,7 @@ extension ConnectionHub {
     var rows: [HubRow] = []
     let libraryID = config.assistantImmichDestination?.id
     for dest in config.destinations {
+      let displayName = config.storageLabel(dest)
       let primary = config.photos.primaryDestinationID == dest.id
       let sources = ArchiveSource.allCases.filter { config.routes($0, to: dest.id) }
       let reverse = dest.hasImportScope
@@ -318,7 +300,7 @@ extension ConnectionHub {
         rows.append(
           HubRow(
             id: "storage/" + dest.id, scope: .archive, icon: dest.kind.systemImage,
-            tint: dest.kind.tintColor, title: dest.name, detail: roles.joined(separator: " · "),
+            tint: dest.kind.tintColor, title: displayName, detail: roles.joined(separator: " · "),
             status: dest.enabled ? "Enabled" : "Off", target: EditorTarget(.destinations, dest.id),
             endpoint: .storage(dest.id)))
         continue
@@ -327,10 +309,8 @@ extension ConnectionHub {
         let photo = source == .photos
         let role = photo ? (primary ? "Primary archive" : "Additional copy") : "Backup"
         let state = archiveState(source, dest: dest)
-        let routePaused =
-          state == "Paused"
-          && config.routePolicy.paused.contains(
-            CopyRoute(from: source.endpoint, to: .storage(dest.id)))
+        let route = CopyRoute(from: source.endpoint, to: .storage(dest.id))
+        let routePaused = state == "Paused" && config.routePolicy.paused.contains(route)
         rows.append(
           HubRow(
             id: "storage/" + dest.id + "/" + source.rawValue, scope: .archive,
@@ -338,18 +318,26 @@ extension ConnectionHub {
             detail: !routePaused && state == "Paused" && vm.photosBackupPaused && photo
               ? "Open to resume the photo backup" : role + " · " + dest.kind.displayName,
             status: state,
-            target: EditorTarget(.archiveFlows), destination: dest.name,
+            target: dest.enabled
+              ? EditorTarget(.archiveFlows) : EditorTarget(.destinations, dest.id),
+            destination: displayName,
             endpoint: .storage(dest.id),
-            opensRoutes: routePaused, guidance: routePaused ? "Open Routes to resume." : nil))
+            route: route, opensRoutes: routePaused,
+            guidance: routePaused ? "Open Routes to resume." : nil))
       }
       if reverse {
+        let route = CopyRoute(from: .storage(dest.id), to: .photos)
+        let paused = dest.enabled && config.routePolicy.blockers(for: route) == [.paused]
+        let status =
+          config.activeImport(from: dest.id) == nil ? (paused ? "Paused" : "Blocked") : "Manual"
         rows.append(
           HubRow(
             id: "import/" + dest.id, scope: .archive, icon: "photo.stack",
-            tint: .indigo, title: dest.name, detail: "Immich · Selected imports and changes",
-            status: config.activeImport(from: dest.id) == nil ? "Blocked" : "Manual",
+            tint: .indigo, title: displayName, detail: "Immich · Selected imports and changes",
+            status: status,
             target: EditorTarget(.destinations, dest.id),
-            destination: "Apple Photos", endpoint: .storage(dest.id)))
+            destination: "Apple Photos", endpoint: .storage(dest.id), route: route,
+            opensRoutes: paused))
       }
     }
     if flows {
@@ -373,12 +361,17 @@ extension ConnectionHub {
 
   private func archiveState(_ source: ArchiveSource, dest: DestinationConfig) -> String {
     if !source.accepts(dest.kind) { return "Incompatible" }
+    let config = vm.multiConfig
+    let route = CopyRoute(from: source.endpoint, to: .storage(dest.id))
+    let issues = config.archiveIssues(
+      for: source, storage: dest, backupPaused: vm.photosBackupPaused,
+      canReadPhotos: vm.photosAuthorization.canReadAssets)
+    if let status = config.routePolicy.restrictionStatus(for: route, issues: issues) {
+      return status
+    }
     if !dest.enabled { return "Storage off" }
-    if !vm.multiConfig.isEnabled(source) { return "Off" }
-    let issues = vm.multiConfig.routePolicy.blockers(
-      for: CopyRoute(from: source.endpoint, to: .storage(dest.id)))
-    if !issues.isEmpty { return issues == [.paused] ? "Paused" : "Blocked" }
-    if vm.multiConfig.primaryID(for: source) == nil { return "Primary unavailable" }
+    if !config.isEnabled(source) { return "Off" }
+    if !config.hasCompatiblePrimary(for: source) { return "Primary unavailable" }
     if source != .photos { return "Manual" }
     if vm.photosBackupPaused { return "Paused" }
     if vm.isRunningPhotosBackup { return "Backing up" }
@@ -453,44 +446,5 @@ extension ConnectionHub {
     if !mcpVM.isCloudDeviceBound { return "Set up" }
     if !mcpVM.cloudState.cloudBridgeEnabled { return "Off" }
     return mcpVM.shouldRunCloudTunnel && mcpVM.isTunnelConnected ? "Connected" : "Offline"
-  }
-}
-
-private struct HubRowView: View {
-  let row: HubRow
-
-  var body: some View {
-    HStack(spacing: 12) {
-      RelayIconBadge(systemImage: row.icon, tint: row.tint)
-      VStack(alignment: .leading, spacing: 4) {
-        HStack {
-          Text(row.title)
-          if let destination = row.destination {
-            Image(systemName: row.twoWay ? "arrow.left.arrow.right" : "arrow.right")
-              .foregroundStyle(.secondary)
-              .accessibilityLabel(row.twoWay ? "two-way sync with" : "to")
-            Text(destination)
-          }
-        }
-        .font(.headline).fixedSize(horizontal: false, vertical: true)
-        Text(row.detail).foregroundStyle(.secondary).font(.callout)
-          .fixedSize(horizontal: false, vertical: true)
-        if let guidance = row.guidance {
-          Text(guidance).font(.callout).foregroundStyle(.primary)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-      }
-      Spacer()
-      RelayPill(
-        text: row.status,
-        tint: ["Running", "Connected", "Enabled"].contains(row.status) ? .green : .secondary)
-      Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-    }
-    .padding(12)
-    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-    .overlay(
-      RoundedRectangle(cornerRadius: 10).stroke(Color(nsColor: .separatorColor).opacity(0.55))
-    )
-    .contentShape(Rectangle())
   }
 }

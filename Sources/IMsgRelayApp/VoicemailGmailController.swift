@@ -49,19 +49,10 @@ final class VoicemailGmailController: ObservableObject {
         guard vm.googleConnected.contains(account.id) else {
           return "Reconnect this Google account."
         }
-        if account.usesIMAPForMessages,
-          config.imapHost.lowercased() != IMAPGmailClient.defaultGmailHost
-            || config.imapPort != IMAPGmailClient.defaultIMAPPort
-        {
-          return "Choose Gmail’s IMAP server on port 993 to archive voicemail."
-        }
       } else {
         guard vm.isSignedIn, vm.config == config else { return "Sign in to the primary account." }
-        guard config.gmailTransport == .gmailAPI else {
-          return "Configure OAuth for the primary account."
-        }
       }
-      return nil
+      return config.voicemailTransportIssue(primary: account == nil)
     }
 
     @MainActor
