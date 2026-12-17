@@ -55,43 +55,35 @@ public enum PhotosProjectionHelper {
   public static func primaryStillResource(for asset: PhotosAssetDescriptor)
     -> PhotosResourceDescriptor?
   {
-    asset.resources.first(where: { $0.kind == .editedFullSizePhoto && $0.isLocallyAvailable })
+    asset.resources.first(where: { $0.kind == .editedFullSizePhoto })
       ?? asset.resources.first(where: { $0.kind == .originalPhoto && $0.isLocallyAvailable })
-      ?? asset.resources.first(where: { $0.kind == .editedFullSizePhoto })
       ?? asset.resources.first(where: { $0.kind == .originalPhoto })
   }
 
+  static func canExport(_ resource: PhotosResourceDescriptor, from asset: PhotosAssetDescriptor)
+    -> Bool
+  {
+    resource.isLocallyAvailable
+      && (resource.kind == .editedFullSizePhoto
+        || !asset.resources.contains { $0.kind == .adjustmentData })
+  }
+
   public static func normalize(asset: PhotosAssetDescriptor) -> NormalizedSourceRecord? {
-    guard !asset.isHidden, !asset.isTrashed,
+    guard !asset.localIdentifier.isEmpty, !asset.isHidden, !asset.isTrashed,
       let mediaType = classifyMediaType(for: asset)
     else {
       return nil
     }
     let width = max(1, asset.pixelWidth ?? 1)
     let height = max(1, asset.pixelHeight ?? 1)
-    let cleanTitle =
-      (asset.title?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
-        $0.isEmpty ? nil : $0
-      }
-      ?? (asset.caption?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
-        $0.isEmpty ? nil : $0
-      }
-      ?? primaryStillResource(for: asset)?.originalFilename
-      ?? asset.resources.first?.originalFilename
-      ?? "Photo"
-    let albumSummary = asset.albumNames.filter {
-      !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-    let peopleSummary = Array(
-      Set(
-        asset.faceRegions.map { $0.personName.trimmingCharacters(in: .whitespacesAndNewlines) }
-          .filter { !$0.isEmpty }
-      )
-    ).sorted()
-    let mlTokens = asset.searchTokens.prefix(12).map { $0 }
+    let display = PhotoDisplayMetadata(asset)
+    let cleanTitle = display.title
+    let albumSummary = display.albums
+    let peopleSummary = display.people
+    let mlTokens = display.tokens.prefix(12)
 
     var snippetParts: [String] = []
-    if let cap = asset.caption?.trimmingCharacters(in: .whitespacesAndNewlines), !cap.isEmpty {
+    if let cap = display.caption {
       snippetParts.append(cap)
     }
     snippetParts.append("\(mediaType.rawValue) (\(width)x\(height))")
@@ -114,18 +106,19 @@ public enum PhotosProjectionHelper {
 
     let stillResource = primaryStillResource(for: asset)
     let isPreviewableStill = (mediaType == .image || mediaType == .live)
-    let previewable = isPreviewableStill && (stillResource?.isLocallyAvailable ?? false)
+    let previewable =
+      isPreviewableStill && (stillResource.map { canExport($0, from: asset) } ?? false)
 
     var searchFields = [cleanTitle, snippet]
     searchFields.append(contentsOf: albumSummary)
-    searchFields.append(contentsOf: asset.keywords)
+    searchFields.append(contentsOf: display.keywords)
     searchFields.append(contentsOf: peopleSummary)
-    searchFields.append(contentsOf: asset.searchTokens)
-    if !asset.searchTokens.isEmpty {
-      searchFields.append(asset.searchTokens.joined(separator: " "))
+    searchFields.append(contentsOf: display.tokens)
+    if !display.tokens.isEmpty {
+      searchFields.append(display.tokens.joined(separator: " "))
     }
 
-    return NormalizedSourceRecord(
+    var record = NormalizedSourceRecord(
       source: .photos,
       rawRecordKey: asset.localIdentifier,
       timestamp: asset.creationDate,
@@ -140,62 +133,101 @@ public enum PhotosProjectionHelper {
         albumNames: albumSummary
       )
     )
+    record.photoVersion = PhotoReadVersion(asset)
+    return record
   }
 }
 
-public final class PhotosSourceAdapter: PhotosSourceReading, @unchecked Sendable {
+public final class PhotosSourceAdapter: PhotosSourceReading, Sendable {
   private let provider: any PhotosLibraryProviding
 
   public init(provider: any PhotosLibraryProviding) {
     self.provider = provider
   }
 
+  private func checkAccess() async throws {
+    try Task.checkCancellation()
+    if let deadline = MCPReadBudget.deadline, ContinuousClock.now >= deadline {
+      throw MCPErrorPayload.serviceUnavailable()
+    }
+    guard await provider.authorizationStatus().canReadAssets else {
+      throw MCPErrorPayload.tccRequired()
+    }
+    try Task.checkCancellation()
+  }
+
+  private func authorized<T: Sendable>(_ read: () async throws -> T) async throws -> T {
+    try await checkAccess()
+    do {
+      let result = try await read()
+      try await checkAccess()
+      return result
+    } catch PhotosExtractionError.permissionDenied {
+      throw MCPErrorPayload.tccRequired()
+    } catch let error as MCPErrorPayload {
+      throw error
+    } catch {
+      try Task.checkCancellation()
+      throw MCPErrorPayload.itemUnavailable()
+    }
+  }
+
   public func listPhotos() async throws -> [NormalizedSourceRecord] {
-    let assets = try await fetchRecentAuthorizedAssets(limit: 250)
-    return assets.compactMap(PhotosProjectionHelper.normalize(asset:))
-      .sorted(by: NormalizedSourceRecord.newestFirstOrder)
+    let recent = try await authorized { try await provider.fetchRecentAssets(limit: 250) }
+    return records(Array(recent.prefix(250)))
   }
 
   public func searchPhotos(query: String) async throws -> [NormalizedSourceRecord] {
-    let auth = await provider.authorizationStatus()
-    guard auth.canReadAssets else {
-      throw MCPErrorPayload.tccRequired()
-    }
-    var byID: [String: PhotosAssetDescriptor] = [:]
-    let matched = (try? await provider.searchAssets(query: query, limit: 100)) ?? []
-    for asset in matched {
-      byID[asset.localIdentifier] = asset
-    }
-    let recent = (try? await provider.fetchRecentAssets(limit: 250)) ?? []
-    for asset in recent where byID[asset.localIdentifier] == nil {
-      byID[asset.localIdentifier] = asset
-    }
-    return byID.values.compactMap(PhotosProjectionHelper.normalize(asset:))
-      .sorted(by: NormalizedSourceRecord.newestFirstOrder)
+    let matches = try await authorized { try await provider.searchAssets(query: query, limit: 100) }
+    let recent = try await authorized { try await provider.fetchRecentAssets(limit: 250) }
+    return records(Array(matches.prefix(100)) + recent.prefix(250))
+  }
+
+  private func records(_ assets: [PhotosAssetDescriptor]) -> [NormalizedSourceRecord] {
+    Dictionary(grouping: assets, by: \.localIdentifier).values.compactMap { group in
+      guard let first = group.first, group.dropFirst().allSatisfy({ $0 == first }) else {
+        return nil
+      }
+      return PhotosProjectionHelper.normalize(asset: first)
+    }.sorted(by: NormalizedSourceRecord.newestFirstOrder)
   }
 
   public func readPhoto(matching keyMatch: MCPRecordKeyMatch) async throws
     -> NormalizedSourceRecord?
   {
-    guard let matched = try await fetchAuthorizedAsset(matching: keyMatch) else {
-      return nil
+    try await fetchAuthorizedAsset(matching: keyMatch).flatMap(
+      PhotosProjectionHelper.normalize(asset:))
+  }
+
+  private func fetchAuthorizedAsset(matching keyMatch: MCPRecordKeyMatch) async throws
+    -> PhotosAssetDescriptor?
+  {
+    try await authorized {
+      if case .exact(let rawID) = keyMatch {
+        guard !rawID.isEmpty, rawID.utf8.count <= 1024,
+          let asset = try await provider.fetchAsset(localIdentifier: rawID),
+          asset.localIdentifier.utf8.elementsEqual(rawID.utf8)
+        else { return nil }
+        return asset
+      }
+      let recent = try await provider.fetchRecentAssets(limit: 500)
+      let matches = recent.prefix(500).filter { keyMatch.matches($0.localIdentifier) }
+      return matches.count == 1 ? matches.first : nil
     }
-    return PhotosProjectionHelper.normalize(asset: matched)
   }
 
   public func loadLocalStillImageData(matching keyMatch: MCPRecordKeyMatch) async throws -> Data {
-    guard let asset = try await fetchAuthorizedAsset(matching: keyMatch),
-      !asset.isHidden, !asset.isTrashed
-    else {
-      throw MCPErrorPayload.itemUnavailable()
-    }
+    try await checkedStill(matching: keyMatch).data
+  }
 
-    guard let mediaType = PhotosProjectionHelper.classifyMediaType(for: asset) else {
-      throw MCPErrorPayload.previewBlocked()
-    }
-    guard mediaType == .image || mediaType == .live else {
-      throw MCPErrorPayload.previewBlocked()
-    }
+  func checkedStill(matching keyMatch: MCPRecordKeyMatch) async throws
+    -> (data: Data, record: NormalizedSourceRecord)
+  {
+    guard let asset = try await fetchAuthorizedAsset(matching: keyMatch),
+      let record = PhotosProjectionHelper.normalize(asset: asset)
+    else { throw MCPErrorPayload.itemUnavailable() }
+    guard case .photo(let type, _, _, _) = record.payload, type == .image || type == .live
+    else { throw MCPErrorPayload.previewBlocked() }
     guard let resource = PhotosProjectionHelper.primaryStillResource(for: asset) else {
       throw MCPErrorPayload.itemUnavailable()
     }
@@ -203,75 +235,56 @@ public final class PhotosSourceAdapter: PhotosSourceReading, @unchecked Sendable
       throw MCPErrorPayload.previewBlocked()
     }
 
-    // Fast path (~40ms): use PhotoKit's locally cached 1024px preview with EXIF date & GPS
-    // (never triggers iCloud downloads and avoids exporting/decoding 48MP HEIC originals).
-    do {
-      if let cachedPreview = try await provider.loadLocalCachedPreviewData(
+    let cached = try await authorized {
+      try await provider.loadLocalCachedPreviewData(
         forAssetID: asset.localIdentifier,
-        maxPixelDimension: PhotoPreviewSanitizer.maxPixelDimension
-      ), !cachedPreview.isEmpty {
-        return cachedPreview
-      }
-    } catch PhotosExtractionError.permissionDenied {
-      throw MCPErrorPayload.tccRequired()
-    } catch {
-      // Fall back to exporting the local original resource below.
+        maxPixelDimension: PhotoPreviewSanitizer.maxPixelDimension)
     }
-
-    if resource.isLocallyAvailable {
-      let tempURL = FileManager.default.temporaryDirectory
-        .appendingPathComponent("mr-preview-\(UUID().uuidString)")
-      defer { try? FileManager.default.removeItem(at: tempURL) }
-
-      do {
-        try await provider.exportResource(
-          resource,
-          forAssetID: asset.localIdentifier,
-          to: tempURL,
-          allowNetworkAccess: false
-        )
-        return try Data(contentsOf: tempURL)
-      } catch PhotosExtractionError.permissionDenied {
-        throw MCPErrorPayload.tccRequired()
-      } catch {
+    let data: Data
+    if let cached, !cached.isEmpty {
+      data = cached
+    } else {
+      guard PhotosProjectionHelper.canExport(resource, from: asset) else {
         throw MCPErrorPayload.itemUnavailable()
       }
+      try await verify([record])
+      data = try await authorized {
+        let url = FileManager.default.temporaryDirectory
+          .appendingPathComponent("mr-preview-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await provider.exportVisibleStill(resource, forAssetID: asset.localIdentifier, to: url)
+        try Task.checkCancellation()
+        return try Data(contentsOf: url)
+      }
     }
-
-    throw MCPErrorPayload.itemUnavailable()
+    try await verify([record])
+    return (data, record)
   }
 
-  private func fetchRecentAuthorizedAssets(limit: Int) async throws -> [PhotosAssetDescriptor] {
-    let auth = await provider.authorizationStatus()
-    guard auth.canReadAssets else {
-      throw MCPErrorPayload.tccRequired()
-    }
-    do {
-      return try await provider.fetchRecentAssets(limit: limit)
-    } catch PhotosExtractionError.permissionDenied {
-      throw MCPErrorPayload.tccRequired()
+  // Validate only the items in the outgoing response, including all earlier sheet tiles.
+  func requireCurrent(_ records: [NormalizedSourceRecord]) async throws {
+    guard !records.isEmpty else { return }
+    if let checks = MCPReadBudget.checks {
+      checks.requireInput { [self] in try await verify(records) }
+    } else {
+      try await verify(records)
     }
   }
 
-  private func fetchAuthorizedAsset(matching keyMatch: MCPRecordKeyMatch) async throws
-    -> PhotosAssetDescriptor?
-  {
-    let auth = await provider.authorizationStatus()
-    guard auth.canReadAssets else {
-      throw MCPErrorPayload.tccRequired()
+  private func verify(_ records: [NormalizedSourceRecord]) async throws {
+    let ids = Set(records.map(\.rawRecordKey))
+    let assets = try await authorized {
+      try await provider.fetchVisibleAssets(localIdentifiers: ids.sorted())
     }
-    do {
-      if case .exact(let rawID) = keyMatch {
-        return try await provider.fetchAsset(localIdentifier: rawID)
-      }
-      let recent = try await provider.fetchRecentAssets(limit: 500)
-      if let found = recent.first(where: { keyMatch.matches($0.localIdentifier) }) {
-        return found
-      }
-      let all = try await provider.fetchAssets(albumName: nil)
-      return all.first(where: { keyMatch.matches($0.localIdentifier) })
-    } catch PhotosExtractionError.permissionDenied {
-      throw MCPErrorPayload.tccRequired()
+    var current: [String: NormalizedSourceRecord] = [:]
+    for asset in assets {
+      guard ids.contains(asset.localIdentifier), current[asset.localIdentifier] == nil,
+        let record = PhotosProjectionHelper.normalize(asset: asset)
+      else { throw MCPErrorPayload.itemUnavailable() }
+      current[asset.localIdentifier] = record
+    }
+    guard records.allSatisfy({ current[$0.rawRecordKey] == $0 }) else {
+      throw MCPErrorPayload.itemUnavailable()
     }
   }
 }

@@ -9,67 +9,84 @@ import RelayCore
   import UniformTypeIdentifiers
 #endif
 
+extension PhotosLibraryProviding {
+  func requireVisibleAccess() async throws {
+    try Task.checkCancellation()
+    guard await authorizationStatus().canReadAssets else {
+      throw PhotosExtractionError.permissionDenied
+    }
+    try Task.checkCancellation()
+  }
+}
+
 #if os(macOS)
   extension LivePhotosLibraryProvider {
     public func loadLocalCachedPreviewData(
       forAssetID assetID: String,
       maxPixelDimension: Int
     ) async throws -> Data? {
-      let auth = await authorizationStatus()
-      guard auth.canReadAssets else {
-        throw PhotosExtractionError.permissionDenied
-      }
-      let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil)
-      guard let phAsset = fetchResult.firstObject else {
-        return nil
-      }
-      let clampedDim = max(64, min(maxPixelDimension, 2048))
-      let targetSize = CGSize(width: clampedDim, height: clampedDim)
+      try await requireVisibleAccess()
+      guard let asset = Self.visibleImage(assetID) else { return nil }
+      let size = max(64, min(maxPixelDimension, 2048))
+      let image = await Self.requestLocalCachedCGImage(
+        for: asset, targetSize: CGSize(width: size, height: size))
+      try await requireVisibleAccess()
+      guard let image, let current = Self.visibleImage(assetID),
+        current.creationDate == asset.creationDate,
+        current.modificationDate == asset.modificationDate
+      else { return nil }
+      try Task.checkCancellation()
+      let data = Self.encodeJPEGWithAssetMetadata(cgImage: image, asset: current)
+      try Task.checkCancellation()
+      return data
+    }
 
-      // Try locally cached high-quality preview first, then fall back to fast local thumbnail.
-      // Strictly isNetworkAccessAllowed = false so we NEVER trigger iCloud downloads.
-      for deliveryMode in [PHImageRequestOptionsDeliveryMode.highQualityFormat, .fastFormat] {
-        if let cgImage = await Self.requestLocalCachedCGImage(
-          for: phAsset,
-          targetSize: targetSize,
-          deliveryMode: deliveryMode
-        ) {
-          if let data = Self.encodeJPEGWithAssetMetadata(cgImage: cgImage, asset: phAsset) {
-            return data
-          }
-        }
-      }
-      return nil
+    private static func visibleImage(_ id: String) -> PHAsset? {
+      guard !id.isEmpty, id.utf8.count <= 1024 else { return nil }
+      let options = PHFetchOptions()
+      options.includeHiddenAssets = false
+      options.fetchLimit = 1
+      guard
+        let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: options).firstObject,
+        asset.localIdentifier.utf8.elementsEqual(id.utf8), !asset.isHidden,
+        asset.mediaType == .image
+      else { return nil }
+      return asset
+    }
+
+    static func acceptsCachedPreview(_ info: [AnyHashable: Any]?) -> Bool {
+      info?[PHImageErrorKey] == nil && (info?[PHImageCancelledKey] as? Bool) != true
+        && (info?[PHImageResultIsInCloudKey] as? Bool) != true
+        && (info?[PHImageResultIsDegradedKey] as? Bool) != true
     }
 
     private static func requestLocalCachedCGImage(
-      for asset: PHAsset,
-      targetSize: CGSize,
-      deliveryMode: PHImageRequestOptionsDeliveryMode
+      for asset: PHAsset, targetSize: CGSize
     ) async -> CGImage? {
       let options = PHImageRequestOptions()
       options.isNetworkAccessAllowed = false
-      options.deliveryMode = deliveryMode
+      options.version = .current
+      options.deliveryMode = .highQualityFormat
       options.resizeMode = .fast
       options.isSynchronous = false
 
-      return await withCheckedContinuation { continuation in
-        let lock = NSLock()
-        var resumed = false
-        PHImageManager.default().requestImage(
-          for: asset,
-          targetSize: targetSize,
-          contentMode: .aspectFit,
-          options: options
-        ) { image, _ in
-          lock.lock()
-          defer { lock.unlock() }
-          guard !resumed else { return }
-          resumed = true
-          let cgImage = image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
-          continuation.resume(returning: cgImage)
+      // A cancelled PhotoKit request may never invoke the callback.
+      let previews = AsyncStream<CGImage> { continuation in
+        let id = PHImageManager.default().requestImage(
+          for: asset, targetSize: targetSize, contentMode: .aspectFit, options: options
+        ) { image, info in
+          defer { continuation.finish() }
+          guard acceptsCachedPreview(info),
+            let image = image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+          else { return }
+          continuation.yield(image)
+        }
+        continuation.onTermination = { state in
+          if case .cancelled = state { PHImageManager.default().cancelImageRequest(id) }
         }
       }
+      for await image in previews { return image }
+      return nil
     }
 
     private static func encodeJPEGWithAssetMetadata(cgImage: CGImage, asset: PHAsset) -> Data? {

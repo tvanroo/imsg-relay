@@ -2,54 +2,10 @@ import Foundation
 import RelayCore
 
 #if os(macOS)
-  import AppKit
   import CoreLocation
-  import ImageIO
   import Photos
   import UniformTypeIdentifiers
 #endif
-
-public protocol PhotosLibraryProviding: Sendable {
-  func authorizationStatus() async -> PhotosAuthorizationState
-  func requestAuthorizationIfNeeded() async -> PhotosAuthorizationState
-  func fetchAssets(albumName: String?) async throws -> [PhotosAssetDescriptor]
-  func fetchRecentAssets(limit: Int) async throws -> [PhotosAssetDescriptor]
-  func fetchAsset(localIdentifier: String) async throws -> PhotosAssetDescriptor?
-  func searchAssets(query: String, limit: Int) async throws -> [PhotosAssetDescriptor]
-  func exportResource(
-    _ resource: PhotosResourceDescriptor,
-    forAssetID assetID: String,
-    to destinationURL: URL,
-    allowNetworkAccess: Bool
-  ) async throws
-  func loadLocalCachedPreviewData(
-    forAssetID assetID: String,
-    maxPixelDimension: Int
-  ) async throws -> Data?
-}
-
-extension PhotosLibraryProviding {
-  public func fetchRecentAssets(limit: Int) async throws -> [PhotosAssetDescriptor] {
-    let all = try await fetchAssets(albumName: nil)
-    return Array(all.sorted { $0.creationDate > $1.creationDate }.prefix(max(1, limit)))
-  }
-
-  public func fetchAsset(localIdentifier: String) async throws -> PhotosAssetDescriptor? {
-    let all = try await fetchAssets(albumName: nil)
-    return all.first(where: { $0.localIdentifier == localIdentifier })
-  }
-
-  public func searchAssets(query: String, limit: Int) async throws -> [PhotosAssetDescriptor] {
-    []
-  }
-
-  public func loadLocalCachedPreviewData(
-    forAssetID assetID: String,
-    maxPixelDimension: Int
-  ) async throws -> Data? {
-    nil
-  }
-}
 
 #if os(macOS)
   public final class LivePhotosLibraryProvider: PhotosLibraryProviding, @unchecked Sendable {
@@ -115,7 +71,7 @@ extension PhotosLibraryProviding {
         ($0.localIdentifier.split(separator: "/").first.map(String.init) ?? $0.localIdentifier)
           .uppercased()
       }
-      let enrichment = await metadataEnricher.metadataByUUID(for: uuids)
+      let enrichment = await metadataEnricher.metadataForArchive(for: uuids)
 
       for phAsset in fetchedAssets {
         let uuidKey =
@@ -159,89 +115,69 @@ extension PhotosLibraryProviding {
     }
 
     public func fetchRecentAssets(limit: Int) async throws -> [PhotosAssetDescriptor] {
-      let auth = await authorizationStatus()
-      guard auth.canReadAssets else {
-        throw PhotosExtractionError.permissionDenied
-      }
+      try await requireVisibleAccess()
       let options = PHFetchOptions()
       options.includeHiddenAssets = false
       options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-      options.fetchLimit = max(1, min(limit, 1000))
-      let result = PHAsset.fetchAssets(with: options)
-      var phAssets: [PHAsset] = []
-      phAssets.reserveCapacity(result.count)
-      result.enumerateObjects { phAsset, _, _ in
-        phAssets.append(phAsset)
+      options.fetchLimit = max(1, min(limit, 500))
+      return try await visibleDescriptors(
+        PHAsset.fetchAssets(with: options), limit: options.fetchLimit)
+    }
+
+    public func fetchAsset(localIdentifier: String) async throws -> PhotosAssetDescriptor? {
+      try await fetchVisibleAssets(localIdentifiers: [localIdentifier]).first
+    }
+
+    public func fetchVisibleAssets(localIdentifiers: [String]) async throws
+      -> [PhotosAssetDescriptor]
+    {
+      let ids = try visibleLookupIDs(localIdentifiers)
+      guard !ids.isEmpty else { return [] }
+      try await requireVisibleAccess()
+      let options = PHFetchOptions()
+      options.includeHiddenAssets = false
+      options.fetchLimit = ids.count
+      let result = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: options)
+      return try await visibleDescriptors(result, limit: ids.count, requested: ids)
+    }
+
+    public func searchAssets(query: String, limit: Int) async throws -> [PhotosAssetDescriptor] {
+      try await requireVisibleAccess()
+      let count = max(1, min(limit, 350))
+      let uuids = await metadataEnricher.searchMatchingUUIDs(query: query, limit: count)
+      return try await fetchVisibleAssets(
+        localIdentifiers: uuids.prefix(count).map { "\($0)/L0/001" })
+    }
+
+    // Assistant reads share the fast projection. Never enumerate albums or export resources.
+    private func visibleDescriptors(
+      _ result: PHFetchResult<PHAsset>, limit: Int, requested: [String]? = nil
+    ) async throws -> [PhotosAssetDescriptor] {
+      var remaining = requested.map { Set($0.map { Data($0.utf8) }) }
+      var assets: [PHAsset] = []
+      for index in 0..<min(result.count, limit) {
+        try Task.checkCancellation()
+        let asset = result.object(at: index)
+        guard !asset.isHidden,
+          remaining == nil || remaining?.remove(Data(asset.localIdentifier.utf8)) != nil
+        else { continue }
+        assets.append(asset)
       }
-      let uuids = phAssets.map {
+      guard !assets.isEmpty else { return [] }
+      let uuids = assets.map {
         ($0.localIdentifier.split(separator: "/").first.map(String.init) ?? $0.localIdentifier)
           .uppercased()
       }
       let enrichment = await metadataEnricher.metadataByUUID(for: uuids)
-      return phAssets.map { phAsset in
-        let uuidKey =
-          (phAsset.localIdentifier.split(separator: "/").first.map(String.init)
-          ?? phAsset.localIdentifier).uppercased()
+      try await requireVisibleAccess()
+      let descriptors = try zip(assets, uuids).map { asset, uuid in
+        try Task.checkCancellation()
         return Self.buildFastDescriptor(
-          for: phAsset,
-          extra: enrichment.records[uuidKey],
-          overallStatus: enrichment.overallStatus
-        )
+          for: asset, extra: enrichment.records[uuid], overallStatus: enrichment.overallStatus)
       }
-    }
-
-    public func fetchAsset(localIdentifier: String) async throws -> PhotosAssetDescriptor? {
-      let auth = await authorizationStatus()
-      guard auth.canReadAssets else {
-        throw PhotosExtractionError.permissionDenied
-      }
-      let result = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
-      guard let phAsset = result.firstObject else {
-        return nil
-      }
-      let uuidKey =
-        (phAsset.localIdentifier.split(separator: "/").first.map(String.init)
-        ?? phAsset.localIdentifier).uppercased()
-      let enrichment = await metadataEnricher.metadataByUUID(for: [uuidKey])
-      return Self.buildFastDescriptor(
-        for: phAsset,
-        extra: enrichment.records[uuidKey],
-        overallStatus: enrichment.overallStatus
-      )
-    }
-
-    public func searchAssets(query: String, limit: Int) async throws -> [PhotosAssetDescriptor] {
-      let auth = await authorizationStatus()
-      guard auth.canReadAssets else {
-        throw PhotosExtractionError.permissionDenied
-      }
-      let uuids = await metadataEnricher.searchMatchingUUIDs(query: query, limit: limit)
-      guard !uuids.isEmpty else { return [] }
-      let localIDs = uuids.map { "\($0)/L0/001" }
-      let result = PHAsset.fetchAssets(withLocalIdentifiers: localIDs, options: nil)
-      var phAssets: [PHAsset] = []
-      phAssets.reserveCapacity(result.count)
-      result.enumerateObjects { phAsset, _, _ in
-        if !phAsset.isHidden {
-          phAssets.append(phAsset)
-        }
-      }
-      guard !phAssets.isEmpty else { return [] }
-      let foundUUIDs = phAssets.map {
-        ($0.localIdentifier.split(separator: "/").first.map(String.init) ?? $0.localIdentifier)
-          .uppercased()
-      }
-      let enrichment = await metadataEnricher.metadataByUUID(for: foundUUIDs)
-      return phAssets.map { phAsset in
-        let uuidKey =
-          (phAsset.localIdentifier.split(separator: "/").first.map(String.init)
-          ?? phAsset.localIdentifier).uppercased()
-        return Self.buildFastDescriptor(
-          for: phAsset,
-          extra: enrichment.records[uuidKey],
-          overallStatus: enrichment.overallStatus
-        )
-      }
+      guard let requested else { return descriptors }
+      let byID = Dictionary(uniqueKeysWithValues: descriptors.map { ($0.localIdentifier, $0) })
+      return requested.compactMap { byID[$0] }
     }
 
     private static func buildFastDescriptor(
@@ -249,8 +185,7 @@ extension PhotosLibraryProviding {
       extra: PhotosMetadataRecord? = nil,
       overallStatus: MetadataEnrichmentStatus = .notRequested
     ) -> PhotosAssetDescriptor {
-      let phResources = PHAssetResource.assetResources(for: phAsset)
-      let resourceDescriptors = Self.mapResources(phResources)
+      let resourceDescriptors = Self.mapResources(PHAssetResource.assetResources(for: phAsset))
       let loc = phAsset.location
       return PhotosAssetDescriptor(
         localIdentifier: phAsset.localIdentifier,
@@ -284,6 +219,25 @@ extension PhotosLibraryProviding {
       to destinationURL: URL,
       allowNetworkAccess: Bool
     ) async throws {
+      try await writeResource(
+        resource, assetID: assetID, to: destinationURL,
+        allowNetworkAccess: allowNetworkAccess, preview: false)
+    }
+
+    public func exportVisibleStill(
+      _ resource: PhotosResourceDescriptor, forAssetID assetID: String, to url: URL
+    ) async throws {
+      try await requireVisibleAccess()
+      try await writeResource(
+        resource, assetID: assetID, to: url,
+        allowNetworkAccess: false, preview: true)
+      try await requireVisibleAccess()
+    }
+
+    private func writeResource(
+      _ resource: PhotosResourceDescriptor, assetID: String, to destinationURL: URL,
+      allowNetworkAccess: Bool, preview: Bool
+    ) async throws {
       let auth = await authorizationStatus()
       guard auth.canReadAssets else {
         throw PhotosExtractionError.permissionDenied
@@ -299,9 +253,18 @@ extension PhotosLibraryProviding {
         throw PhotosExtractionError.exportFailed("Asset no longer present: \(assetID)")
       }
       let resources = PHAssetResource.assetResources(for: asset)
+      if preview {
+        try Task.checkCancellation()
+        guard !asset.isHidden, asset.localIdentifier.utf8.elementsEqual(assetID.utf8),
+          asset.mediaType == .image,
+          Self.permitsPreviewExport(resource, current: Self.mapResources(resources))
+        else { throw PhotosExtractionError.exportFailed("Photo changed") }
+      }
+      // Only an explicit backup may recover resources by filename.
       guard
         let matched = resources.first(where: { Self.resourceKey($0) == resource.resourceID })
-          ?? resources.first(where: { $0.originalFilename == resource.originalFilename })
+          ?? (preview
+            ? nil : resources.first(where: { $0.originalFilename == resource.originalFilename }))
       else {
         throw PhotosExtractionError.cloudOriginalMissing(missingComponents: [
           resource.archivedFilename
@@ -343,6 +306,18 @@ extension PhotosLibraryProviding {
   }
 
   extension LivePhotosLibraryProvider {
+    static func permitsPreviewExport(
+      _ requested: PhotosResourceDescriptor, current: [PhotosResourceDescriptor]
+    ) -> Bool {
+      let candidates = current.filter { $0.resourceID == requested.resourceID }
+      guard requested.isLocallyAvailable, candidates == [requested] else { return false }
+      if requested.kind == .editedFullSizePhoto { return true }
+      return requested.kind == .originalPhoto
+        && !current.contains {
+          $0.kind == .editedFullSizePhoto || $0.kind == .adjustmentData
+        }
+    }
+
     private static func mapStatus(_ status: PHAuthorizationStatus) -> PhotosAuthorizationState {
       switch status {
       case .notDetermined: return .notDetermined

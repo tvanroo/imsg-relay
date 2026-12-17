@@ -196,7 +196,7 @@ extension LiveReadModelService {
       }
     }
 
-    let page = try buildPage(
+    let page = try await buildPage(
       from: matched,
       source: source,
       query: cursorQuery,
@@ -255,6 +255,9 @@ extension LiveReadModelService {
       throw MCPErrorPayload.itemUnavailable()
     }
 
+    if source == .photos, let live = photos as? PhotosSourceAdapter {
+      try await live.requireCurrent([record])
+    }
     let detail = record.toItemDetail(
       id: id,
       previewPermitted: policy.isPhotoPreviewAllowed(
@@ -401,7 +404,7 @@ extension LiveReadModelService {
     cursor: MCPCursorPayload?,
     caller: MCPCallerKind,
     policy: MCPPolicySnapshot
-  ) throws -> MCPItemsPage {
+  ) async throws -> MCPItemsPage {
     let previewPermitted = policy.isPhotoPreviewAllowed(for: caller, source: source)
     let sorted =
       records
@@ -458,6 +461,9 @@ extension LiveReadModelService {
       nextCursor = nil
     }
 
+    if source == .photos, let live = photos as? PhotosSourceAdapter {
+      try await live.requireCurrent(pageRecords)
+    }
     return MCPItemsPage(items: pageItems, nextCursor: nextCursor)
   }
 

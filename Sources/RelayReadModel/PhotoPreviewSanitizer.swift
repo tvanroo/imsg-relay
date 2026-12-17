@@ -25,6 +25,12 @@ public enum PhotoPreviewSanitizer {
   private static let qualitySteps: [CGFloat] = [0.75, 0.60, 0.45, 0.30, 0.18]
 
   public static func sanitizeStillImage(data: Data) throws -> SanitizedJPEGPreview {
+    try sanitizeStillImage(data: data, photoVersion: nil)
+  }
+
+  static func sanitizeStillImage(data: Data, photoVersion: PhotoReadVersion?) throws
+    -> SanitizedJPEGPreview
+  {
     #if os(macOS)
       guard !data.isEmpty else {
         throw MCPErrorPayload.itemUnavailable()
@@ -76,7 +82,8 @@ public enum PhotoPreviewSanitizer {
       }
 
       let sourceProps =
-        CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any] ?? [:]
+        photoVersion?.currentMetadata
+        ?? (CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any]) ?? [:]
 
       for quality in qualitySteps {
         let outData = NSMutableData()
@@ -175,7 +182,10 @@ public enum PhotoPreviewSanitizer {
         let y = CGFloat(canvasH - gap - (row + 1) * cellSize - row * gap)
         let tileRect = CGRect(x: x, y: y, width: CGFloat(cellSize), height: CGFloat(cellSize))
 
+        try Task.checkCancellation()
         if let src = CGImageSourceCreateWithData(tile.data as CFData, nil),
+          let type = CGImageSourceGetType(src) as String?, let uti = UTType(type),
+          !uti.conforms(to: .rawImage),
           let cgImg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOptions as CFDictionary)
         {
           ctx.saveGState()
@@ -193,6 +203,8 @@ public enum PhotoPreviewSanitizer {
           )
           ctx.draw(cgImg, in: drawRect)
           ctx.restoreGState()
+        } else {
+          throw MCPErrorPayload.previewBlocked()
         }
 
         let badgeW: CGFloat = 52
@@ -261,6 +273,9 @@ public enum PhotoPreviewSanitizer {
     #endif
   }
 
+}
+
+extension PhotoPreviewSanitizer {
   #if os(macOS)
     private static func redrawWithoutColorProfile(_ image: CGImage, width: Int, height: Int)
       -> CGImage?

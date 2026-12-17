@@ -209,6 +209,8 @@ public struct NormalizedSourceRecord: Sendable, Equatable {
   public let snippet: String
   public let hasPreview: Bool
   public let searchableFields: [String]
+  // Internal snapshot only. Never serialize the library identifier or resource names.
+  var photoVersion: PhotoReadVersion?
   public let resourceID: String?
   public let truncated: Bool
   public let payload: Payload

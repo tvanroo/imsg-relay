@@ -101,6 +101,8 @@ struct PhotoPreviewAndAdaptersTests {
       localIdentifier: "STILL-UUID-001/L0/001",
       creationDate: Date(timeIntervalSince1970: 1_765_740_300),
       mediaType: "image",
+      latitude: 37.3346,
+      longitude: -122.0090,
       pixelWidth: 1800,
       pixelHeight: 1200,
       albumNames: ["Favorites", "Trips"],
@@ -240,7 +242,9 @@ struct PhotoPreviewAndAdaptersTests {
 
     let src = try #require(CGImageSourceCreateWithData(decodedJPEG as CFData, nil))
     let props = try #require(CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any])
-    #expect(props[kCGImagePropertyExifDictionary] != nil)
+    let exif = try #require(props[kCGImagePropertyExifDictionary] as? [CFString: Any])
+    #expect(exif[kCGImagePropertyExifDateTimeOriginal] != nil)
+    #expect(exif[kCGImagePropertyExifUserComment] == nil)
     #expect(props[kCGImagePropertyGPSDictionary] != nil)
     #expect(props[kCGImagePropertyPixelWidth] as? Int == preview.width)
     #expect(props[kCGImagePropertyPixelHeight] as? Int == preview.height)
@@ -249,6 +253,12 @@ struct PhotoPreviewAndAdaptersTests {
     let livePreview = try await service.previewPhoto(id: page.items[2].id, caller: caller)
     #expect(livePreview.mimeType == "image/jpeg")
     #expect(livePreview.bytes >= 1 && livePreview.bytes <= 500_000)
+
+    let liveBytes = try #require(Data(base64Encoded: livePreview.base64Data))
+    let liveSource = try #require(CGImageSourceCreateWithData(liveBytes as CFData, nil))
+    let liveMetadata = try #require(
+      CGImageSourceCopyPropertiesAtIndex(liveSource, 0, nil) as? [CFString: Any])
+    #expect(liveMetadata[kCGImagePropertyGPSDictionary] == nil)
 
     // RAW and Video are rejected with PREVIEW_BLOCKED.
     for blockedIdx in [1, 3] {

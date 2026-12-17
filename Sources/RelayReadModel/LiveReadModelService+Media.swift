@@ -23,13 +23,21 @@ extension LiveReadModelService {
       policy: policy
     )
 
-    let rawImageData: Data
-    if targetSource == .immich {
-      rawImageData = try await immich.loadImmichPreviewData(matching: decodedID.keyMatch)
+    let sanitized: SanitizedJPEGPreview
+    if targetSource == .photos, let live = photos as? PhotosSourceAdapter {
+      let checked = try await live.checkedStill(matching: decodedID.keyMatch)
+      sanitized = try PhotoPreviewSanitizer.sanitizeStillImage(
+        data: checked.data, photoVersion: checked.record.photoVersion)
+      try await live.requireCurrent([checked.record])
     } else {
-      rawImageData = try await photos.loadLocalStillImageData(matching: decodedID.keyMatch)
+      let data: Data
+      if targetSource == .immich {
+        data = try await immich.loadImmichPreviewData(matching: decodedID.keyMatch)
+      } else {
+        data = try await photos.loadLocalStillImageData(matching: decodedID.keyMatch)
+      }
+      sanitized = try PhotoPreviewSanitizer.sanitizeStillImage(data: data)
     }
-    let sanitized = try PhotoPreviewSanitizer.sanitizeStillImage(data: rawImageData)
 
     try await reverifyAccess(
       source: targetSource, caller: caller, expectedPolicy: policy,
@@ -58,7 +66,7 @@ extension LiveReadModelService {
 
     var selected: [(id: String, keyMatch: MCPRecordKeyMatch, record: NormalizedSourceRecord)] = []
     if let ids, !ids.isEmpty {
-      for rawID in ids.prefix(9) {
+      for rawID in ids.prefix(clampedLimit) {
         let decoded = try decodeItemID(
           rawID,
           expectedSource: targetSource,
@@ -102,10 +110,19 @@ extension LiveReadModelService {
 
     var tileImages: [(index: Int, data: Data)] = []
     var tilesMeta: [MCPContactSheetTile] = []
+    let live = targetSource == .photos ? photos as? PhotosSourceAdapter : nil
+    var emitted: [NormalizedSourceRecord] = []
     for item in selected {
+      try Task.checkCancellation()
       let data: Data?
       if targetSource == .immich {
         data = try? await immich.loadImmichPreviewData(matching: item.keyMatch)
+      } else if let live {
+        guard let checked = try? await live.checkedStill(matching: item.keyMatch),
+          checked.record == item.record, !checked.data.isEmpty
+        else { continue }
+        emitted.append(checked.record)
+        data = checked.data
       } else {
         data = try? await photos.loadLocalStillImageData(matching: item.keyMatch)
       }
@@ -124,11 +141,13 @@ extension LiveReadModelService {
       }
     }
 
+    try Task.checkCancellation()
     guard !tileImages.isEmpty else {
       throw MCPErrorPayload.itemUnavailable()
     }
 
     let composed = try PhotoPreviewSanitizer.composeContactSheet(tiles: tileImages)
+    try await live?.requireCurrent(emitted)
     try await reverifyAccess(
       source: targetSource, caller: caller, expectedPolicy: policy,
       requirePreview: true)
