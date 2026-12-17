@@ -103,6 +103,16 @@ struct CallHistoryReaderTests {
       let hidden = try await CallHistoryReader(url: url, contacts: resolver).page(request)
       #expect(hidden.records.isEmpty)
     }
+    let consent = Counter()
+    let pending = MCPAuthorizationChecks()
+    let queued = CallHistoryReader(
+      url: url, contacts: .init(authorized: { consent.value == 0 }, matches: { _ in ["Avery"] }))
+    let page = try await MCPReadBudget.$checks.withValue(pending) { try await queued.page(request) }
+    #expect(page.records.count == 2)
+    try await pending.verify()
+    _ = consent.increment()
+    await #expect(throws: MCPErrorPayload.serviceUnavailable()) { try await pending.verify() }
+
     let checks = Counter()
     let revoked = CallHistoryReader(
       url: url,
@@ -260,6 +270,14 @@ extension CallHistoryReaderTests {
         }))
     let obsolete = try await revoking.read(rawRecordKey: key, request: request)
     #expect(obsolete == nil)
+    let mixed = "aBcDEf12-3456-4080-90AB-000000000000"
+    try ReaderFixture.database(
+      url, "UPDATE ZCALLRECORD SET ZUNIQUE_ID='\(mixed.uppercased())' WHERE Z_PK=2;")
+    try ReaderFixture.database(
+      url, "UPDATE ZCALLRECORD SET ZUNIQUE_ID='\(mixed)',ZISDELETED=1 WHERE Z_PK=3;")
+    let conflicts = try CallHistoryStore(url, deadline: .now.advanced(by: .seconds(1)))
+      .unambiguous([mixed.uppercased(), Self.incoming])
+    #expect(conflicts == [Self.incoming])
     try ReaderFixture.database(
       url, "UPDATE ZCALLRECORD SET ZUNIQUE_ID = '\(Self.incoming)' WHERE Z_PK = 2;")
     let ambiguous = try await reader.read(rawRecordKey: key, request: request)
@@ -408,3 +426,72 @@ extension CallHistoryReaderTests {
     }
   }
 #endif
+
+extension CallHistoryReaderTests {
+  @Test func discoveryRequiresARealServiceAndDirection() async throws {
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try seed()
+    let reader = CallHistoryReader(url: url)
+    for scope in [
+      MCPResourceSelection(resourceIDs: [], fields: ["incoming"]),
+      MCPResourceSelection(resourceIDs: ["phone"], fields: ["voicemail"]),
+      MCPResourceSelection(resourceIDs: ["other"], fields: ["outgoing"]),
+      MCPResourceSelection(resourceIDs: ["phone"], fields: ["incoming", "unknown"]),
+    ] {
+      #expect(await reader.status(for: scope) == .restricted)
+    }
+  }
+
+  @Test func checkExclusionsBeforeContactAndVoicemailLookup() async throws {
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try seed()
+    let reader = CallHistoryReader(url: url)
+    let request = ReaderFixture.request(
+      .callHistory, ids: ["phone", "facetime"], fields: ["incoming", "outgoing", "voicemail"],
+      full: true, contacts: true)
+    let keys = try await reader.page(request).records.map(\.rawRecordKey)
+    try #require(keys.count == 4)
+    try ReaderFixture.database(
+      url,
+      """
+      ALTER TABLE ZCALLRECORD ADD COLUMN ZUSEDEMERGENCYVIDEOSTREAMING INTEGER;
+      ALTER TABLE ZCALLRECORD ADD COLUMN ZJUNKIDENTIFICATIONCATEGORY TEXT;
+      ALTER TABLE ZCALLRECORD ADD COLUMN ZJUNKCONFIDENCE INTEGER;
+      UPDATE ZCALLRECORD SET ZUSEDEMERGENCYVIDEOSTREAMING=1 WHERE Z_PK=1;
+      UPDATE ZCALLRECORD SET ZJUNKIDENTIFICATIONCATEGORY='spam' WHERE Z_PK=2;
+      UPDATE ZCALLRECORD SET ZJUNKCONFIDENCE=1 WHERE Z_PK=3;
+      CREATE TABLE ZEMERGENCYMEDIAITEM (Z_PK INTEGER PRIMARY KEY, ZUPLOADEDFORCALL INTEGER);
+      CREATE INDEX byCall ON ZEMERGENCYMEDIAITEM(ZUPLOADEDFORCALL);
+      CREATE TABLE Z_2REMOTEPARTICIPANTHANDLES (
+        Z_2REMOTEPARTICIPANTCALLS INTEGER, Z_4REMOTEPARTICIPANTHANDLES INTEGER,
+        PRIMARY KEY(Z_2REMOTEPARTICIPANTCALLS,Z_4REMOTEPARTICIPANTHANDLES));
+      INSERT INTO Z_2REMOTEPARTICIPANTHANDLES VALUES (4,42),(4,43);
+      """)
+    let protected = CallHistoryReader(
+      url: url,
+      contacts: .init(
+        authorized: { true },
+        matches: { _ in
+          Issue.record("Unexpected name lookup")
+          return []
+        }),
+      voicemail: .init(
+        identities: { _ in
+          Issue.record("Unexpected voicemail lookup")
+          return [:]
+        }, text: { _, _ in nil }))
+    #expect(try await protected.page(request).records.isEmpty)
+    for key in keys {
+      #expect(try await protected.read(rawRecordKey: key, request: request) == nil)
+    }
+    try ReaderFixture.database(
+      url,
+      """
+      DELETE FROM Z_2REMOTEPARTICIPANTHANDLES WHERE Z_4REMOTEPARTICIPANTHANDLES=43;
+      INSERT INTO ZEMERGENCYMEDIAITEM VALUES (1,4);
+      """)
+    #expect(try await protected.page(request).records.isEmpty)
+    try ReaderFixture.database(url, "DROP INDEX byCall")
+    #expect(await reader.status() == .restricted)
+  }
+}

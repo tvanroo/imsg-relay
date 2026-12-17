@@ -27,7 +27,7 @@ struct CallHistoryReader: SQLiteAccessProbing {
   }
 
   func probeAccess(for selection: MCPResourceSelection?) async throws -> TCCAuthorizationStatus {
-    guard supportsPlatform else { return .restricted }
+    guard supportsPlatform, selection.map(Self.valid) ?? true else { return .restricted }
     let status = ReaderPrivacy.status([url])
     guard status == .authorized else { return status }
     _ = try await resources()
@@ -124,13 +124,16 @@ struct CallHistoryReader: SQLiteAccessProbing {
   private func begin(_ request: MCPScopedReadRequest) throws -> String {
     try request.checkDeadline()
     guard supportsPlatform else { throw ReaderError.unsupported }
-    let selection = request.selection
-    guard request.source == .callHistory, !selection.resourceIDs.isEmpty,
-      selection.resourceIDs.isSubset(of: ["phone", "facetime"]),
-      !selection.fields.isDisjoint(with: ["incoming", "outgoing"]),
-      selection.fields.isSubset(of: LiveScopedReaders.fields(for: .callHistory))
-    else { throw MCPErrorPayload.sourceDenied() }
+    guard request.source == .callHistory, Self.valid(request.selection) else {
+      throw MCPErrorPayload.sourceDenied()
+    }
     return try ReaderPrivacy.snapshot([url])
+  }
+
+  private static func valid(_ selection: MCPResourceSelection) -> Bool {
+    !selection.resourceIDs.isEmpty && selection.resourceIDs.isSubset(of: ["phone", "facetime"])
+      && !selection.fields.isDisjoint(with: ["incoming", "outgoing"])
+      && selection.fields.isSubset(of: LiveScopedReaders.fields(for: .callHistory))
   }
 
   private func finish(_ request: MCPScopedReadRequest, snapshot: String, usedContacts: Bool) throws
@@ -138,6 +141,11 @@ struct CallHistoryReader: SQLiteAccessProbing {
     guard try ReaderPrivacy.snapshot([url]) == snapshot, !usedContacts || contacts.authorized()
     else {
       throw MCPErrorPayload.consentChanged()
+    }
+    if usedContacts {
+      MCPReadBudget.checks?.requireInput { [contacts] in
+        guard contacts.authorized() else { throw MCPErrorPayload.consentChanged() }
+      }
     }
     MCPReadBudget.checks?.requireSnapshot([url], matching: snapshot)
     try request.checkDeadline()
@@ -155,13 +163,12 @@ struct CallHistoryReader: SQLiteAccessProbing {
     guard request.selection.canReadContent, request.selection.fields.contains("voicemail") else {
       return [:]
     }
-    var ids = [String]()
-    for call in calls where call.hasMessage {
-      try request.checkDeadline()
-      if (try? database.unambiguous(call.id)) == true { ids.append(call.id) }
-    }
-    guard !ids.isEmpty else { return [:] }
-    return (try? voicemail.identities(ids)) ?? [:]
+    try request.checkDeadline()
+    let candidates = calls.filter(\.hasMessage).map(\.id)
+    guard let ids = try? database.unambiguous(candidates), !ids.isEmpty else { return [:] }
+    try request.checkDeadline()
+    let links = (try? voicemail.identities(ids)) ?? [:]
+    return links.filter { ids.contains($0.key) }
   }
 }
 

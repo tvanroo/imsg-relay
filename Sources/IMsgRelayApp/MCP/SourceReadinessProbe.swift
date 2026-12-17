@@ -185,6 +185,11 @@ struct SourceReadinessProbe: Sendable {
       let items = try VoicemailSource.live.page(cursor: nil).items
       try Task.checkCancellation()
       return voicemailSample(items)
+    } catch ReaderError.tooLarge {
+      return SourceReadiness(
+        .limited,
+        "This Mac’s voicemail library is too large to check safely. You can still use Call History without voicemail."
+      )
     } catch ReaderError.unsupported {
       return SourceReadiness(
         .unsupported, "Voicemail requires a supported Phone database on macOS 26 or later.")

@@ -131,7 +131,7 @@
       self.requiresPhoneApp = requiresPhoneApp
     }
 
-    private func open() throws -> ReadOnlyStore {
+    private func open() throws -> Store {
       if requiresPhoneApp {
         guard #available(macOS 26, *),
           ProcessInfo.processInfo.operatingSystemVersion.majorVersion <= 27
@@ -146,40 +146,125 @@
           "ZPROVIDER", "ZMESSAGETYPE", "ZMAILBOXTYPE", "ZDATEDELETED", "ZISSENSITIVE", "ZFROM",
         ])
       let columns = try db.columns("ZSTOREDMESSAGE")
-      let protected = [
-        "JUNK", "LOCK", "CRYPT", "DELET", "TRASH", "HIDDEN", "HIDE", "RESTRICT", "EXPIR",
-        "PRIVATE", "PROTECT", "SENSITIVE", "REDACT", "VISIB", "SECUR",
-      ]
-      // The recording ID is also the audio filename. Verify uniqueness against
-      // the entire store, including deleted or sensitive rows, via an indexed seek.
-      let primary = try db.rows(
-        "SELECT name,type FROM pragma_table_info('ZSTOREDMESSAGE') WHERE pk>0 LIMIT 2")
-      guard primary.count == 1, primary.first?.string("name") == "Z_PK",
-        primary.first?.string("type")?.uppercased() == "INTEGER",
-        try db.hasIndex("ZSTOREDMESSAGE", prefix: ["ZRECORDUUID"]),
-        !columns.contains(where: { name in
-          name != "ZDATEDELETED" && name != "ZISSENSITIVE"
-            && protected.contains(where: { name.contains($0) })
-        })
-      else { throw ReaderError.unsupported }
-      return db
+      return try Store(db, columns: columns)
     }
 
-    private static let eligible = """
-      ZPROVIDER = 'com.apple.coretelephony' AND ZMESSAGETYPE = 0 AND ZMAILBOXTYPE = 0
-      AND ZDATEDELETED IS NULL AND ZISSENSITIVE = 0
-      AND typeof(ZRECORDUUID) = 'blob' AND length(ZRECORDUUID) = 16
-      AND ZDURATION > 0 AND ZDURATION <= 600 AND ZDATECREATED > 0
-      AND lower(ZFILETYPE) IN ('amr', 'm4a', 'mov')
-      AND NOT EXISTS (
-        SELECT 1 FROM ZSTOREDMESSAGE twin
-        WHERE twin.ZRECORDUUID = ZSTOREDMESSAGE.ZRECORDUUID AND twin.Z_PK <> ZSTOREDMESSAGE.Z_PK
-      )
-      """
-    private static let projection = """
-      Z_PK, ZRECORDUUID, ZDATECREATED, ZDURATION, ZFILETYPE, substr(ZFROM, 1, 128) AS caller,
-      CASE WHEN (\(Self.eligible)) AND length(ZTRANSCRIPT) <= 262144 THEN ZTRANSCRIPT END AS transcript
-      """
+    private struct Store {
+      let db: ReadOnlyStore
+      let prefix: String
+      let eligible: String
+      let canFindCall: Bool
+
+      var projection: String {
+        """
+        Z_PK, ZRECORDUUID, ZDATECREATED, ZDURATION, ZFILETYPE,
+        CASE WHEN (\(eligible)) THEN substr(ZFROM, 1, 128) END AS caller,
+        CASE WHEN (\(eligible)) AND typeof(ZTRANSCRIPT)='blob' AND length(ZTRANSCRIPT) <= 262144
+          THEN ZTRANSCRIPT END AS transcript
+        """
+      }
+
+      init(_ db: ReadOnlyStore, columns: Set<String>) throws {
+        let primary = try db.rows(
+          "SELECT name,type FROM pragma_table_info('ZSTOREDMESSAGE') WHERE pk>0 LIMIT 2")
+        guard primary.count == 1, primary.first?.string("name") == "Z_PK",
+          primary.first?.string("type")?.uppercased() == "INTEGER"
+        else { throw ReaderError.unsupported }
+        self.db = db
+        var conditions = [
+          "ZPROVIDER = 'com.apple.coretelephony'", "ZMESSAGETYPE = 0", "ZMAILBOXTYPE = 0",
+          "ZDATEDELETED IS NULL", "ZISSENSITIVE = 0", "Z_PK > 0",
+          "typeof(ZRECORDUUID) = 'blob'", "length(ZRECORDUUID) = 16", "ZRECORDUUID <> zeroblob(16)",
+          "typeof(ZDURATION) IN ('integer','real')", "ZDURATION > 0 AND ZDURATION <= 600",
+          "typeof(ZDATECREATED) IN ('integer','real')", "ZDATECREATED > 0",
+          "ZDATECREATED <= strftime('%s','now') - 978307200 + 300",
+          "lower(ZFILETYPE) IN ('amr', 'm4a', 'mov')",
+        ]
+        let optional = [
+          "ZMAILBOXTYPEV2": "ZMAILBOXTYPEV2 = -1",
+          "ZSPAMVERDICTDATA": "ZSPAMVERDICTDATA IS NULL",
+          "ZSENSITIVITYANALYSISDATA": "ZSENSITIVITYANALYSISDATA IS NULL",
+        ]
+        let markers = [
+          "JUNK", "LOCK", "CRYPT", "DELET", "TRASH", "HIDDEN", "HIDE", "RESTRICT", "EXPIR",
+          "PRIVATE", "PROTECT", "SENSITIV", "REDACT", "VISIB", "SECUR", "MAILBOX", "SPAM",
+          "TOMBSTONE", "EMERGENCY", "FILTERED",
+        ]
+        for column in columns.subtracting(["ZDATEDELETED", "ZISSENSITIVE", "ZMAILBOXTYPE"]) {
+          if let condition = optional[column] {
+            conditions.append(condition)
+          } else if markers.contains(where: { column.contains($0) }) {
+            throw ReaderError.unsupported
+          }
+        }
+
+        let recordIndex = try db.hasIndex("ZSTOREDMESSAGE", prefix: ["ZRECORDUUID"])
+        let callIndex = try db.hasIndex("ZSTOREDMESSAGE", prefix: ["ZCALLUUID"])
+        let bounded = !recordIndex || !callIndex ? try Self.checkLayout(db, columns) : false
+        canFindCall = callIndex || bounded
+        if recordIndex {
+          prefix = ""
+          conditions.append(
+            """
+            NOT EXISTS (
+              SELECT 1 FROM ZSTOREDMESSAGE twin
+              WHERE twin.ZRECORDUUID = ZSTOREDMESSAGE.ZRECORDUUID AND twin.Z_PK <> ZSTOREDMESSAGE.Z_PK
+            )
+            """)
+        } else {
+          guard bounded else { throw ReaderError.unsupported }
+          // Group the identifiers once. Include deleted and ineligible twins,
+          // even when they fall outside the requested page. Never load their content.
+          prefix = """
+            WITH duplicates AS MATERIALIZED (
+              SELECT ZRECORDUUID FROM ZSTOREDMESSAGE
+              WHERE typeof(ZRECORDUUID)='blob' AND length(ZRECORDUUID)=16
+              GROUP BY ZRECORDUUID HAVING count(*)>1
+            )
+            """
+          conditions.append("ZRECORDUUID NOT IN (SELECT ZRECORDUUID FROM duplicates)")
+        }
+        eligible = conditions.joined(separator: " AND ")
+      }
+
+      // The bundled StoredMessage model can have neither UUID index. Only
+      // allow the known layout, within a single bounded read transaction.
+      // Never treat a partial index or a prefix of a large store as complete.
+      private static func checkLayout(_ db: ReadOnlyStore, _ columns: Set<String>) throws -> Bool {
+        let expected: [String: [String]] = [
+          "INTEGER": [
+            "Z_PK", "Z_ENT", "Z_OPT", "ZISRTT", "ZISREAD", "ZISSENSITIVE", "ZMAILBOXTYPE",
+            "ZMAILBOXTYPEV2", "ZMESSAGETYPE", "ZTRANSCRIPTIONSTATUS",
+          ],
+          "TIMESTAMP": ["ZDATECREATED", "ZDATEDELETED", "ZDATEMODIFIED"],
+          "FLOAT": ["ZDURATION"],
+          "VARCHAR": [
+            "ZFILETYPE", "ZFROM", "ZPROVIDER", "ZQUALITY", "ZRECIPIENT", "ZSIMID",
+            "ZTHUMBNAILTYPE", "ZTRANSCRIPTTYPE",
+          ],
+          "BLOB": [
+            "ZCALLUUID", "ZCONVERSATIONID", "ZRECORDUUID", "ZREMINDERUUID", "ZMESSAGEFILE",
+            "ZMESSAGETHUMBNAIL", "ZSENSITIVITYANALYSISDATA", "ZSPAMVERDICTDATA", "ZSUMMARYDATA",
+            "ZTRANSCRIPT", "ZTRANSCRIPTDATA",
+          ],
+        ]
+        guard columns == Set(expected.values.joined()),
+          try db.rows("SELECT 1 FROM pragma_index_list('ZSTOREDMESSAGE') WHERE partial=1 LIMIT 1")
+            .isEmpty
+        else { return false }
+        let fields = try db.rows("SELECT name,type FROM pragma_table_info('ZSTOREDMESSAGE')")
+        guard fields.count == columns.count,
+          fields.allSatisfy({ row in
+            guard let name = row.string("name"), let type = row.string("type") else { return false }
+            return expected[type]?.contains(name) == true
+          })
+        else { return false }
+        guard try db.rows("SELECT 1 FROM ZSTOREDMESSAGE LIMIT 1 OFFSET 8192").isEmpty else {
+          throw ReaderError.tooLarge
+        }
+        return true
+      }
+    }
 
     private func message(_ row: ReaderRow) -> LocalVoicemail? {
       guard let id = Self.uuid(row.data("ZRECORDUUID")),
@@ -200,10 +285,10 @@
     }
 
     public func page(cursor: Int64?) throws -> (items: [LocalVoicemail], next: Int64?) {
-      let db = try open()
-      let rows = try db.rows(
+      let store = try open()
+      let rows = try store.db.rows(
         """
-        SELECT \(Self.projection), (\(Self.eligible)) AS eligible FROM ZSTOREDMESSAGE
+        \(store.prefix) SELECT \(store.projection), (\(store.eligible)) AS eligible FROM ZSTOREDMESSAGE
         WHERE Z_PK < ? ORDER BY Z_PK DESC LIMIT 25
         """, [.int(cursor ?? Int64.max)])
       let items = rows.filter { $0.int("eligible") == 1 }.compactMap(message)
@@ -213,8 +298,8 @@
     // Only the Gmail batch boundary needs lookahead. The transcription worker
     // independently verifies a complete, stable pass before deleting cached text.
     func hasRows(before cursor: Int64) throws -> Bool {
-      let db = try open()
-      return try !db.rows(
+      let store = try open()
+      return try !store.db.rows(
         "SELECT Z_PK FROM ZSTOREDMESSAGE WHERE Z_PK < ? ORDER BY Z_PK DESC LIMIT 1",
         [.int(cursor)]
       ).isEmpty
@@ -225,13 +310,13 @@
 
     private func entry(_ column: String, _ value: String) throws -> LocalVoicemail? {
       guard let key = Self.bytes(value) else { return nil }
-      let db = try open()
-      guard try column == "ZRECORDUUID" || db.hasIndex("ZSTOREDMESSAGE", prefix: [column]) else {
+      let store = try open()
+      guard column == "ZRECORDUUID" || store.canFindCall else {
         throw ReaderError.unsupported
       }
-      let rows = try db.rows(
+      let rows = try store.db.rows(
         """
-        SELECT \(Self.projection), (\(Self.eligible)) AS eligible FROM ZSTOREDMESSAGE
+        \(store.prefix) SELECT \(store.projection), (\(store.eligible)) AS eligible FROM ZSTOREDMESSAGE
         WHERE \(column) = ? LIMIT 2
         """, [.blob(key)])
       guard rows.count == 1, rows[0].int("eligible") == 1 else { return nil }
@@ -241,15 +326,15 @@
     func identities(callIDs: [String]) throws -> [String: String] {
       let keys = Set(callIDs.compactMap(Self.bytes))
       guard !keys.isEmpty, keys.count <= 25 else { return [:] }
-      let db = try open()
-      guard try db.hasIndex("ZSTOREDMESSAGE", prefix: ["ZCALLUUID"]) else {
+      let store = try open()
+      guard store.canFindCall else {
         throw ReaderError.unsupported
       }
       let placeholders = Array(repeating: "?", count: keys.count).joined(separator: ",")
-      let rows = try db.rows(
+      let rows = try store.db.rows(
         """
-        SELECT ZCALLUUID, ZRECORDUUID FROM ZSTOREDMESSAGE WHERE ZCALLUUID IN (\(placeholders))
-        GROUP BY ZCALLUUID HAVING count(*) = 1 AND (\(Self.eligible))
+        \(store.prefix) SELECT ZCALLUUID, ZRECORDUUID FROM ZSTOREDMESSAGE WHERE ZCALLUUID IN (\(placeholders))
+        GROUP BY ZCALLUUID HAVING count(*) = 1 AND (\(store.eligible))
         """, keys.map { .blob($0) })
       var result: [String: String] = [:]
       for row in rows {

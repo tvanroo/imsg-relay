@@ -41,6 +41,11 @@ struct CallHistoryStore {
         "ZPARTICIPANTGROUPUUID", "ZNUMBER_AVAILABILITY",
       ])
     guard try db.hasIndex("ZCALLRECORD", prefix: ["ZDATE"]) else { throw ReaderError.unsupported }
+    let primary = try db.rows(
+      "SELECT name,type FROM pragma_table_info('ZCALLRECORD') WHERE pk>0 LIMIT 2")
+    guard primary.count == 1, primary.first?.string("name") == "Z_PK",
+      primary.first?.string("type")?.uppercased() == "INTEGER"
+    else { throw ReaderError.unsupported }
     let columns = try db.columns("ZCALLRECORD")
     var conditions = [
       "Z_PK = rowid", "Z_PK > 0", "ZCOMMUNICATIONTRUSTSCORE IN (4,5,6,7,8,9)",
@@ -54,22 +59,36 @@ struct CallHistoryStore {
       "ZISBLOCKED", "ZFILTERED_OUT_REASON", "ZISHIDDEN", "ZISPRIVATE",
     ]
     let absent: Set<String> = [
-      "ZBLOCKEDBYEXTENSION", "ZBLOCKEDBYEXTENSIONNAME", "ZDATEDELETED", "ZDELETIONDATE",
+      "ZJUNKIDENTIFICATIONCATEGORY", "ZBLOCKEDBYEXTENSION", "ZBLOCKEDBYEXTENSIONNAME",
+      "ZDATEDELETED", "ZDELETIONDATE",
     ]
     let sensitive = [
-      "DELET", "LOCK", "SENSITIVE", "ENCRYPT", "TRASH", "PRIVAT", "HIDDEN", "EXPIRE", "RESTRICT",
-      "REVOK", "PROTECTED",
+      "DELET", "LOCK", "SENSITIV", "ENCRYPT", "TRASH", "PRIVAT", "HIDDEN", "EXPIR", "RESTRICT",
+      "SECUR", "FILTER",
+      "REVOK", "PROTECT", "HIDE", "VISIB", "JUNK", "SPAM", "EMERGENCY", "REDACT", "TOMBSTONE",
     ]
-    for column in columns {
+    for column in columns where column != "ZWASEMERGENCYCALL" {
       if flags.contains(column) {
         conditions.append("\(column) = 0")
       } else if absent.contains(column) {
         conditions.append("\(column) IS NULL")
+      } else if ["ZUSEDEMERGENCYVIDEOSTREAMING", "ZJUNKCONFIDENCE"].contains(column) {
+        // These optional indicators have no default on Apple's 44–46 models.
+        conditions.append("(\(column) IS NULL OR \(column) = 0)")
       } else if sensitive.contains(where: { column.contains($0) }) {
         throw ReaderError.unsupported
       }
     }
-    idIndexed = try db.hasIndex("ZCALLRECORD", prefix: ["ZUNIQUE_ID"])
+    conditions += try Self.linkedExclusions(
+      db, modern: columns.contains("ZUSEDEMERGENCYVIDEOSTREAMING"))
+    idIndexed = try !db.rows(
+      """
+      SELECT 1 FROM pragma_index_list('ZCALLRECORD') AS idx
+      JOIN pragma_index_xinfo(idx.name) AS part ON part.seqno = 0
+      WHERE idx.partial = 0 AND part.name = 'ZUNIQUE_ID' AND part.coll = 'BINARY'
+      LIMIT 1
+      """
+    ).isEmpty
     self.db = db
     self.conditions = conditions
     messageColumn = columns.contains("ZHASMESSAGE") ? "ZHASMESSAGE" : "0"
@@ -112,19 +131,73 @@ struct CallHistoryStore {
     return try db.rows(
       """
       SELECT Z_PK, ZUNIQUE_ID, ZDATE, ZDURATION, ZORIGINATED, ZANSWERED, ZCALLTYPE,
-        CASE WHEN length(CAST(ZADDRESS AS BLOB)) <= 254 THEN CAST(ZADDRESS AS TEXT) END AS handle,
+        CASE WHEN typeof(ZADDRESS) = 'text' AND length(CAST(ZADDRESS AS BLOB)) <= 254
+          AND instr(ZADDRESS,char(0)) = 0 AND ZADDRESS NOT GLOB '*[^ -~]*' THEN ZADDRESS END AS handle,
         \(messages) AS has_message
       FROM ZCALLRECORD WHERE \(predicate.joined(separator: " AND "))
       ORDER BY ZDATE DESC, rowid DESC LIMIT ?
       """, values, limit: limit)
   }
 
-  /// A caller address and time are never a substitute for a unique call ID.
-  func unambiguous(_ uuid: String) throws -> Bool {
-    guard idIndexed else { return false }
+  private static func linkedExclusions(_ db: ReadOnlyStore, modern: Bool) throws -> [String] {
+    let tables = try db.rows(
+      """
+      SELECT name FROM sqlite_master WHERE type IN ('table','view')
+        AND (name LIKE '%EMERGENCYMEDIA%' OR name LIKE '%REMOTEPARTICIPANTHANDLES%')
+      """)
+    if tables.isEmpty, !modern { return [] }
+    let media = "ZEMERGENCYMEDIAITEM"
+    let handles = "Z_2REMOTEPARTICIPANTHANDLES"
+    let calls = "Z_2REMOTEPARTICIPANTCALLS"
+    guard Set(tables.compactMap { $0.string("name") }) == [media, handles] else {
+      throw ReaderError.unsupported
+    }
+    try db.require(media, columns: ["ZUPLOADEDFORCALL"])
+    try db.require(handles, columns: [calls, "Z_4REMOTEPARTICIPANTHANDLES"])
+    guard try db.hasIndex(media, prefix: ["ZUPLOADEDFORCALL"]),
+      try db.hasIndex(handles, prefix: [calls])
+    else { throw ReaderError.unsupported }
+    return [
+      "NOT EXISTS (SELECT 1 FROM \(media) WHERE ZUPLOADEDFORCALL=ZCALLRECORD.Z_PK)",
+      "NOT EXISTS (SELECT 1 FROM \(handles) WHERE \(calls)=ZCALLRECORD.Z_PK LIMIT 1 OFFSET 1)",
+    ]
+  }
+
+  /// A binary unique index still allows two spellings of the same UUID.
+  /// Read only matching prefix ranges, never the entire call log. The first
+  /// three hex letters have at most eight case variants. Digits are unchanged.
+  private func prefixes(_ uuid: String) -> [String] {
+    var ranges = [""]
+    for character in uuid {
+      if character.isLetter {
+        if ranges.count == 8 { break }
+        ranges = ranges.flatMap { [$0 + character.uppercased(), $0 + character.lowercased()] }
+      } else {
+        for index in ranges.indices { ranges[index].append(character) }
+      }
+    }
+    return ranges
+  }
+
+  func unambiguous(_ candidates: [String]) throws -> [String] {
+    guard idIndexed, !candidates.isEmpty, candidates.count <= 25 else { return [] }
+    let ranges = Set(candidates.flatMap(prefixes))
+    let bounds = Array(repeating: "(?)", count: ranges.count).joined(separator: ",")
+    let ids = Array(repeating: "?", count: candidates.count).joined(separator: ",")
+    // The prefixes are disjoint. '~' sorts above every UUID character in
+    // binary order. Count excluded calls too and never use a partial result.
     return try db.rows(
-      "SELECT Z_PK FROM ZCALLRECORD WHERE ZUNIQUE_ID IN (?,?) LIMIT 2",
-      [.text(uuid), .text(uuid.lowercased())], limit: 2
-    ).count == 1
+      """
+      WITH bounds(lo) AS (VALUES \(bounds)), possible AS MATERIALIZED (
+        SELECT ZUNIQUE_ID AS uuid FROM bounds CROSS JOIN ZCALLRECORD
+        WHERE ZUNIQUE_ID COLLATE BINARY >= lo AND ZUNIQUE_ID COLLATE BINARY < (lo || '~')
+          AND typeof(ZUNIQUE_ID) = 'text' AND length(CAST(ZUNIQUE_ID AS BLOB)) = 36
+        LIMIT 8193
+      )
+      SELECT upper(uuid) AS matched FROM possible
+      WHERE (SELECT count(*) FROM possible) <= 8192 AND uuid COLLATE NOCASE IN (\(ids))
+      GROUP BY uuid COLLATE NOCASE HAVING count(*) = 1
+      """, ranges.map(ReaderValue.text) + candidates.map(ReaderValue.text)
+    ).compactMap { $0.string("matched") }
   }
 }
