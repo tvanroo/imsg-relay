@@ -17,6 +17,20 @@ struct LiveNodeIntegrationTests {
       "Set MAC_RELAY_TEST_CLOUD_DIR to the platform cloud directory with npm ci installed."
     ), arguments: [false, true])
   func liveSwiftToNodeRoundTrip(usePairCode: Bool) async throws {
+    try await runRoundTrip(usePairCode: usePairCode, originalsOnly: false)
+  }
+
+  @Test(
+    "All six original sources over independent OAuth and direct grants",
+    .enabled(
+      if: LocalCloudHarness.override != nil || LocalCloudHarness.available,
+      "Set MAC_RELAY_TEST_CLOUD_DIR to the platform cloud directory with npm ci installed."
+    ))
+  func liveSwiftToNodeRoundTripOriginalSources() async throws {
+    try await runRoundTrip(usePairCode: false, originalsOnly: true)
+  }
+
+  private func runRoundTrip(usePairCode: Bool, originalsOnly: Bool) async throws {
     try #require(LocalCloudHarness.available, "Missing local gateway test script or tsx runner")
     let cloudDir = LocalCloudHarness.directory
     let harnessPath = LocalCloudHarness.script
@@ -108,12 +122,26 @@ struct LiveNodeIntegrationTests {
     try fixtures.write(to: fixtureDir)
     let expanded = CloudScopeFixtures.sources
     try #require(expanded.count == 7)
-    let service = LiveReadModelService(
-      policyStore: env.policyStore, tccChecker: env.tcc,
-      tokenCodec: MCPTokenCodec(key: SymmetricKey(size: .bits256)),
-      fixtureBackend: try FixtureDirectoryLoader.load(from: fixtureDir))
+    let backend = try FixtureDirectoryLoader.load(from: fixtureDir)
+    let codec = MCPTokenCodec(key: SymmetricKey(size: .bits256))
+    let service: LiveReadModelService
+    if originalsOnly {
+      service = LiveReadModelService(
+        policyStore: env.policyStore, tccChecker: env.tcc, tokenCodec: codec,
+        messages: backend, photos: backend, notes: backend, voiceMemos: backend, contacts: backend,
+        immich: CloudFixtureImmich(
+          jpeg: try MCPTestFixtures.makeSyntheticJPEGData(width: 24, height: 32)))
+    } else {
+      service = LiveReadModelService(
+        policyStore: env.policyStore, tccChecker: env.tcc, tokenCodec: codec,
+        fixtureBackend: backend)
+    }
     let server = MCPServer(service: service, policyStore: env.policyStore)
     let policySnap = try env.policyStore.update {
+      if originalsOnly {
+        $0.remote = Set(MCPCatalogRevision.legacy.sources)
+        return
+      }
       $0.remote = expanded.union([.notes, .messages, .photos])
       $0.folderBookmarks = [
         fixtures.oauthResource: Data("oauth".utf8), fixtures.directResource: Data("direct".utf8),
@@ -165,8 +193,16 @@ struct LiveNodeIntegrationTests {
     let (clientId, accessToken) = try await authorize(
       http: http, baseURL: baseURL, bridgeClient: bridgeClient, deviceId: deviceId,
       codeStr: codeStr, pairingInbox: usePairCode ? pairingInbox : nil,
-      expanded: usePairCode ? [] : expanded)
+      expanded: usePairCode || originalsOnly ? [] : expanded, originalsOnly: originalsOnly)
     let mcpResource = "\(baseURLStr)/mcp"
+    if originalsOnly {
+      let endpoint = try #require(URL(string: mcpResource))
+      let probe = CloudOriginalSourceProbe(
+        client: bridgeClient, deviceId: deviceId, http: http, mcpURL: endpoint)
+      try await probe.verify(clientId: clientId, accessToken: accessToken)
+      await tunnel.stop()
+      return
+    }
 
     // 5. Execute remote MCP tools over HPKE + WebSocket + Swift MCPServer!
     let notesRes = try await callRemoteMCP(
@@ -287,7 +323,8 @@ struct LiveNodeIntegrationTests {
 extension LiveNodeIntegrationTests {
   private func authorize(
     http: NoRedirectHTTPSession, baseURL: URL, bridgeClient: LiveCloudBridgeClient,
-    deviceId: String, codeStr: String, pairingInbox: PendingTestPair?, expanded: Set<MCPSource>
+    deviceId: String, codeStr: String, pairingInbox: PendingTestPair?, expanded: Set<MCPSource>,
+    originalsOnly: Bool
   ) async throws -> (String, String) {
     let callbackURI = "https://claude.example.com/e2e/callback"
     let regRes = try await http.postJSON(
@@ -363,6 +400,10 @@ extension LiveNodeIntegrationTests {
         ("sources", "photos"),
         ("preview", "true"),
       ] + expanded.flatMap { [("sources", $0.rawValue), ("contentSources", $0.rawValue)] }
+    let requested =
+      originalsOnly
+      ? approval + [("sources", "contacts"), ("sources", "voice_memos"), ("sources", "immich")]
+      : approval
     let approvalHeaders = ["Cookie": "__Host-consent=\(cookie2)", "Origin": baseURLStr]
     if let pairingInbox {
       let pending = try await pairingInbox.waitForRequest()
@@ -372,7 +413,7 @@ extension LiveNodeIntegrationTests {
       let beforeConfirmation = try await bridgeClient.fetchStatus(deviceId: deviceId)
       let unconfirmed = try await http.postForm(
         url: baseURL.appendingPathComponent("authorize"),
-        headers: approvalHeaders, body: formBody(approval))
+        headers: approvalHeaders, body: formBody(requested))
       try #require(unconfirmed.status == 403)
       #expect(unconfirmed.header("Location") == nil)
       try await bridgeClient.confirmPairing(
@@ -385,14 +426,14 @@ extension LiveNodeIntegrationTests {
     let rejected = try await http.postForm(
       url: baseURL.appendingPathComponent("authorize"),
       headers: approvalHeaders,
-      body: formBody(approval + [("sources", "contacts")])
+      body: formBody(requested + [("sources", originalsOnly ? "mail" : "contacts")])
     )
     #expect(rejected.status == 403)
     #expect(rejected.header("Location") == nil)
     let decideRes = try await http.postForm(
       url: baseURL.appendingPathComponent("authorize"),
       headers: approvalHeaders,
-      body: formBody(approval)
+      body: formBody(requested)
     )
     #expect(decideRes.status == 303)
     let location = try #require(decideRes.header("Location"))

@@ -119,6 +119,9 @@ struct CloudGrantProbe {
     #expect(!leaked, "Restricted field in \(context)")
     let envelope = try MCPJSONValue.parse(text)
     let failed = envelope["result"]?["isError"] == .bool(true)
+    if failed, expectedStatus == 200 {
+      try SourceProbeChecks.denial(try #require(envelope["result"]), tool: tool)
+    }
     if failed || expectedStatus != 200 {
       #expect(envelope["result"]?["structuredContent"] == nil)
       #expect(!text.contains("payload-"))
