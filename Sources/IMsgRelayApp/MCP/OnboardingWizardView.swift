@@ -197,7 +197,7 @@ private struct OnboardingStepFourView: View {
       RelayCard(
         title: "Optional Cloud Bridge",
         subtitle:
-          "Remote assistants use an encrypted tunnel. Review each request in Cloud Bridge after pairing.",
+          "Review what direct pairing shares in Cloud Bridge before connecting. You can limit each assistant separately.",
         systemImage: "lock.icloud",
         tint: .purple
       ) {

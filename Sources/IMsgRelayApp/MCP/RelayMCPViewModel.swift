@@ -107,6 +107,9 @@ final class RelayMCPViewModel: ObservableObject {
   @Published var licenseCodeInput: String = ""
   @Published var selectedActivationSlot: Int? = nil
   @Published var isCloudBusy: Bool = false
+  @Published var isEndingTrial = false
+  @Published var trialEndIssue: String?
+  var activatingCloud = false
   @Published var isTunnelConnected: Bool = false
   @Published var tunnelState: CloudTunnelConnectionState = .disconnected
   @Published var isUsingMockCloudClient: Bool
@@ -235,7 +238,10 @@ final class RelayMCPViewModel: ObservableObject {
       }
     }
 
-    if snapshot.deviceId != nil && snapshot.cloudBridgeEnabled && initialEnvironment.isLive {
+    if snapshot.trialExpiresAtEpoch != nil { scheduleTrialExpiryWatchdog() }
+    if snapshot.deviceId != nil && (snapshot.cloudBridgeEnabled || snapshot.trialEndPending)
+      && initialEnvironment.isLive
+    {
       Task { [weak self] in
         await self?.refreshCloudStatus()
       }
@@ -244,6 +250,7 @@ final class RelayMCPViewModel: ObservableObject {
 
   deinit {
     grantExpiryTask?.cancel()
+    trialExpiryTask?.cancel()
     safariIndexTask?.cancel()
     localMCPSocketServer?.stop()
     let wsCenter = NSWorkspace.shared.notificationCenter
@@ -332,6 +339,7 @@ extension RelayMCPViewModel {
   }
 
   func setRemoteSource(_ source: MCPSource, enabled: Bool) {
+    guard !trialShutdownRequired else { return }
     guard !enabled || policy.local.contains(source) else {
       cloudErrorMessage =
         "Approve \(source.displayName) locally in Local MCP before enabling it in Cloud Bridge."
@@ -367,6 +375,7 @@ extension RelayMCPViewModel {
   }
 
   func setPhotoPreviewAllowed(_ allowed: Bool) {
+    guard !trialShutdownRequired else { return }
     if allowed && policy.remote.isDisjoint(with: [.photos, .immich]) {
       cloudErrorMessage =
         "Allow Photos or Immich on this Mac and in Cloud Bridge first."

@@ -12,7 +12,11 @@ extension RelayMCPViewModel {
   func refreshCloudStatus(
     fetch: (String) async throws -> CloudRemoteStatus
   ) async -> Bool {
-    guard !isTornDown else { return false }
+    guard !isTornDown, !isEndingTrial, !activatingCloud else { return false }
+    if trialShutdownRequired {
+      await endCloudTrial(expired: !isCloudTrialActive)
+      return false
+    }
     let request = UUID()
     cloudStatusRequest = request
     defer { if cloudStatusRequest == request { cloudStatusRequest = nil } }
@@ -75,7 +79,11 @@ extension RelayMCPViewModel {
   }
 
   func unbindSlot(_ slotSummary: CloudSlotSummary) async {
-    guard let currentDeviceID = cloudState.deviceId else { return }
+    guard !trialShutdownRequired, let currentDeviceID = cloudState.deviceId else { return }
+    if slotSummary.isCurrentDevice, activeTrialExpiresAt != nil {
+      await endCloudTrial(expired: false)
+      return
+    }
     isCloudBusy = true
     defer { isCloudBusy = false }
 
@@ -116,6 +124,7 @@ extension RelayMCPViewModel {
   }
 
   func setCloudBridgeEnabled(_ enabled: Bool) {
+    guard !trialShutdownRequired else { return }
     do {
       let updated = try identityStore.updateSnapshot { snapshot in
         snapshot.cloudBridgeEnabled = enabled
@@ -133,7 +142,8 @@ extension RelayMCPViewModel {
 
   @discardableResult
   func issuePairingCode() async -> CloudPairingRequest? {
-    guard !isCloudBusy, let deviceID = cloudState.deviceId, !policy.supportedRemoteSources.isEmpty
+    guard !isCloudBusy, !trialShutdownRequired, cloudState.cloudBridgeEnabled,
+      let deviceID = cloudState.deviceId, !policy.supportedRemoteSources.isEmpty
     else {
       return nil
     }
@@ -144,7 +154,8 @@ extension RelayMCPViewModel {
     clearPairingRequest()
     do {
       let request = try await cloudClient.issuePairingCode(deviceId: deviceID)
-      guard !Task.isCancelled, deviceID == cloudState.deviceId, policy == before,
+      guard !Task.isCancelled, !trialShutdownRequired, cloudState.cloudBridgeEnabled,
+        deviceID == cloudState.deviceId, policy == before,
         activeEndpointResolution.apiOrigin == endpoint, request.expiresAt > Date()
       else { return nil }
       activePairingRequest = request

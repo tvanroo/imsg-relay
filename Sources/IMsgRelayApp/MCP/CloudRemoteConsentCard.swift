@@ -16,7 +16,7 @@ struct CloudRemoteConsentCard: View {
     RelayCard(
       title: "Cloud permissions",
       subtitle:
-        "Choose what assistants can read. Each assistant needs its own approval.",
+        "Check what direct pairing shares before copying the prompt. Review each assistant in Connected assistants.",
       systemImage: "lock.shield",
       tint: .teal
     ) {

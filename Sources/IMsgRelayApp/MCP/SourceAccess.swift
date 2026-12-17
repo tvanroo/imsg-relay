@@ -43,6 +43,7 @@ extension RelayMCPViewModel {
   }
 
   func setLimit(_ level: SourceAccess, source: MCPSource, remote: Bool) {
+    guard !remote || !trialShutdownRequired else { return }
     guard level == .off || LiveScopedReaders.isSupportedInBuild(source) else { return }
     guard source.isExpanded, !remote || level <= accessLimit(source, remote: false) else { return }
     do {

@@ -27,8 +27,14 @@ extension RelayMCPViewModel {
 
   func confirmPendingDeepLinkActivation(slot: Int? = nil) async {
     guard let ticket = pendingDeepLinkTicket else { return }
+    guard !isCloudBusy, !activatingCloud, !trialShutdownRequired else { return }
     isCloudBusy = true
-    defer { isCloudBusy = false }
+    activatingCloud = true
+    defer {
+      isCloudBusy = false
+      activatingCloud = false
+      scheduleTrialExpiryWatchdog()
+    }
 
     do {
       let deviceID = try resolvedOrCreatedDeviceID()
@@ -55,8 +61,14 @@ extension RelayMCPViewModel {
       cloudErrorMessage = "Enter a MRLY-XXXX-XXXX-XXXX-XXXX license code."
       return
     }
+    guard !isCloudBusy, !activatingCloud, !trialShutdownRequired else { return }
     isCloudBusy = true
-    defer { isCloudBusy = false }
+    activatingCloud = true
+    defer {
+      isCloudBusy = false
+      activatingCloud = false
+      scheduleTrialExpiryWatchdog()
+    }
 
     do {
       let parsedCode = try CrockfordLicenseCode(parsing: trimmed)
@@ -79,8 +91,14 @@ extension RelayMCPViewModel {
   }
 
   func startCloudTrial() async {
+    guard !isCloudBusy, !activatingCloud, !trialShutdownRequired else { return }
     isCloudBusy = true
-    defer { isCloudBusy = false }
+    activatingCloud = true
+    defer {
+      isCloudBusy = false
+      activatingCloud = false
+      scheduleTrialExpiryWatchdog()
+    }
 
     do {
       let deviceID = try resolvedOrCreatedDeviceID()
@@ -91,81 +109,11 @@ extension RelayMCPViewModel {
       )
       try applyActivationResult(result)
       await reconcileCloudTunnel()
-      scheduleTrialExpiryWatchdog()
       cloudStatusMessage =
         "90-minute Free Test Drive active! Enable remote sources below and pair your AI client."
       cloudErrorMessage = nil
     } catch {
       cloudErrorMessage = error.localizedDescription
-    }
-  }
-
-  func endCloudTrial(expired: Bool) async {
-    resetCloudAccessSync()
-    trialExpiryTask?.cancel()
-    trialExpiryTask = nil
-
-    if let deviceID = cloudState.deviceId {
-      try? await cloudClient.unbindSlot(deviceId: deviceID, targetDeviceId: deviceID)
-    }
-
-    await stopCloudTunnelNow()
-
-    // Deactivate all remote MCP opt-ins so each new test drive requires explicit manual setup.
-    for source in policy.remote {
-      _ = try? policyStore.setRemoteEnabled(source, enabled: false)
-    }
-    policy = policyStore.reload()
-
-    let nowEpoch = Int64(Date().timeIntervalSince1970)
-    _ = try? identityStore.updateSnapshot { snapshot in
-      snapshot.selectedSlot = nil
-      snapshot.maskedCode = nil
-      snapshot.plan = nil
-      snapshot.entitlementState = nil
-      snapshot.periodEndEpoch = nil
-      snapshot.graceEndEpoch = nil
-      snapshot.trialExpiresAtEpoch = nil
-      snapshot.cachedEntitlementJWT = nil
-      snapshot.cloudBridgeEnabled = false
-      for idx in snapshot.pairingAuditLog.indices
-      where snapshot.pairingAuditLog[idx].revokedAtEpoch == nil {
-        snapshot.pairingAuditLog[idx].revokedAtEpoch = nowEpoch
-      }
-    }
-    cloudState = identityStore.snapshot()
-    remoteStatus = nil
-    verifiedEntitlement = nil
-    slots = []
-    grants = []
-    clearPairingRequest()
-    clearIncomingPairRequest()
-    clearBrowserHandoff()
-    tunnelState = .disconnected
-    refreshKeepAwakeConditions()
-    cloudErrorMessage = nil
-    cloudStatusMessage =
-      expired
-      ? "Your 90-minute Cloud Bridge test drive ended. All temporary OAuth grants and remote source opt-ins were deactivated."
-      : "Test drive ended. All temporary OAuth grants and remote source opt-ins were deactivated."
-  }
-
-  func scheduleTrialExpiryWatchdog() {
-    trialExpiryTask?.cancel()
-    guard let expiresAt = activeTrialExpiresAt else {
-      trialExpiryTask = nil
-      return
-    }
-    trialExpiryTask = Task { [weak self] in
-      let remaining = expiresAt.timeIntervalSinceNow
-      if remaining > 0 {
-        let nanos = UInt64(min(remaining, 24 * 3600) * 1_000_000_000)
-        try? await Task.sleep(nanoseconds: nanos)
-      }
-      guard !Task.isCancelled, let self else { return }
-      if let currentExp = self.activeTrialExpiresAt, currentExp <= Date() {
-        await self.endCloudTrial(expired: true)
-      }
     }
   }
 
@@ -187,6 +135,7 @@ extension RelayMCPViewModel {
       snapshot.deviceId = result.deviceId
       snapshot.selectedSlot = result.slot
       snapshot.maskedCode = result.maskedCode
+      snapshot.trialEndPending = false
       snapshot.trialExpiresAtEpoch = result.trialExpiresAt.map {
         Int64($0.timeIntervalSince1970.rounded(.down))
       }

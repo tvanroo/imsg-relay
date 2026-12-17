@@ -34,6 +34,12 @@ struct CloudDeepLinkConfirmSheet: View {
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
 
+      if mcpVM.trialShutdownRequired {
+        Text("Cancel and finish ending the test drive in Cloud Bridge before activating this Mac.")
+          .font(.callout)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+
       Picker("Target Slot", selection: $chosenSlot) {
         Text("First Open Slot").tag(Int?.none)
         ForEach(1...3, id: \.self) { slot in
@@ -53,7 +59,7 @@ struct CloudDeepLinkConfirmSheet: View {
           }
         }
         .buttonStyle(.borderedProminent)
-        .disabled(mcpVM.isCloudBusy)
+        .disabled(mcpVM.isCloudBusy || mcpVM.trialShutdownRequired)
       }
     }
     .padding(20)

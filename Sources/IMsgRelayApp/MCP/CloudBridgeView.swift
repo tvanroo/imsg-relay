@@ -53,24 +53,38 @@ struct CloudBridgeView: View {
         }
       }
 
-      if let trialExpiresAt = mcpVM.activeTrialExpiresAt, mcpVM.isCloudTrialActive {
-        CloudTrialActiveBanner(expiresAt: trialExpiresAt, mcpVM: mcpVM)
-      }
+      if mcpVM.trialShutdownRequired {
+        RelayCard(
+          title: "Ending test drive",
+          subtitle: mcpVM.trialEndIssue ?? "Stopping remote access on this Mac…",
+          systemImage: "timer", tint: .orange
+        ) {
+          if !mcpVM.isEndingTrial {
+            Button("Try again") {
+              Task { await mcpVM.endCloudTrial(expired: !mcpVM.isCloudTrialActive) }
+            }
+          }
+        }
+      } else {
+        if let trialExpiresAt = mcpVM.activeTrialExpiresAt, mcpVM.isCloudTrialActive {
+          CloudTrialActiveBanner(expiresAt: trialExpiresAt, mcpVM: mcpVM)
+        }
 
-      if !mcpVM.isCloudDeviceBound {
-        CloudGetStartedCard(mcpVM: mcpVM)
-      }
+        if !mcpVM.isCloudDeviceBound {
+          CloudGetStartedCard(mcpVM: mcpVM)
+        }
 
-      if let review = mcpVM.incomingReview {
-        CloudIncomingPairRequestCard(review: review, mcpVM: mcpVM)
-          .id(review.id)
-      }
+        if let review = mcpVM.incomingReview {
+          CloudIncomingPairRequestCard(review: review, mcpVM: mcpVM)
+            .id(review.id)
+        }
 
-      CloudActivationCard(mcpVM: mcpVM)
-      CloudStatusAndSlotsCard(mcpVM: mcpVM)
-      ConnectedAssistants(mcpVM: mcpVM)
-      CloudRemoteConsentCard(vm: vm, mcpVM: mcpVM)
-      CloudPairingAndGrantsCard(mcpVM: mcpVM)
+        CloudActivationCard(mcpVM: mcpVM)
+        CloudStatusAndSlotsCard(mcpVM: mcpVM)
+        ConnectedAssistants(mcpVM: mcpVM)
+        CloudRemoteConsentCard(vm: vm, mcpVM: mcpVM)
+        CloudPairingAndGrantsCard(mcpVM: mcpVM)
+      }
       CloudKeepAwakeCard(mcpVM: mcpVM)
 
       DisclosureGroup(
@@ -177,7 +191,7 @@ private struct CloudTrialActiveBanner: View {
             .foregroundStyle(.orange)
         }
         Text(
-          "All temporary OAuth grants and remote source opt-ins automatically deactivate when the timer ends."
+          "When the timer ends, browser and direct connections lose access. Your local settings stay in place."
         )
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -192,9 +206,9 @@ private struct CloudTrialActiveBanner: View {
       Button("End Test Drive") {
         Task { await mcpVM.endCloudTrial(expired: false) }
       }
+      .disabled(mcpVM.isCloudBusy || mcpVM.isEndingTrial)
       .buttonStyle(.bordered)
       .controlSize(.small)
-      .disabled(mcpVM.isCloudBusy)
     }
     .padding(12)
     .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))

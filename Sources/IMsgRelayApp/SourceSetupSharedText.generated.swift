@@ -26,18 +26,19 @@ extension SourceSetupGuide {
   static let step12 =
     """
     Before you choose Copy AI Prompt, review the sources that direct pairing can share immediately. Paste the \
-    prompt only into the assistant you want to connect.
+    prompt only into the assistant you want to connect. Start setup before the countdown ends.
     """
   static let step13 =
     """
-    If your browser asks for a pairing code, enter it there. Open Connections → Cloud Bridge on your Mac. Check \
-    that the assistant’s address matches and choose Confirm Mac. Return to the browser to choose what to share and \
-    select Connect for your Mac.
+    If your browser asks for a pairing code, enter the code from the prompt there. Open Connections → Cloud Bridge \
+    on your Mac. Check that the assistant’s address matches and choose Confirm Mac. Return to the browser to \
+    choose what to share and select Connect for your Mac.
     """
   static let step14 =
     """
-    For direct pairing, the assistant can reuse the code for up to 30 days. Revoke that connection in Cloud Bridge \
-    to end access sooner. Other sources need your approval on the Mac.
+    For direct pairing, the assistant can reuse the code for up to 30 days. During a test drive, access stops when \
+    the test drive ends. A new code doesn’t disconnect an assistant. Revoke that connection in Cloud Bridge to end \
+    access sooner. Other sources need your approval on the Mac.
     """
   static let step15 =
     """

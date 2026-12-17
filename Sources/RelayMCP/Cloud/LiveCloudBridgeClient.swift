@@ -72,11 +72,8 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
       let assigned = res["slot"]?.intValue, let jwt = res["entitlement"]?["jwt"]?.stringValue
     else { throw badRes("Missing /v1/devices/trial fields.") }
     let trialExp = res["trialExpiresAt"]?.epochDate ?? now().addingTimeInterval(90 * 60)
-    let v = try verifyAndPersist(jwt, deviceId: resDev, slot: Int(assigned), masked: "TRIAL-90MIN")
-    try identityStore.updateSnapshot { snapshot in
-      snapshot.trialExpiresAtEpoch = Int64(trialExp.timeIntervalSince1970)
-      snapshot.periodEndEpoch = Int64(trialExp.timeIntervalSince1970)
-    }
+    let v = try verifyAndPersist(
+      jwt, deviceId: resDev, slot: Int(assigned), masked: "TRIAL-90MIN", trialEnd: trialExp)
     return CloudActivationResult(
       licenseId: licId, deviceId: resDev, slot: Int(assigned), maskedCode: "TRIAL-90MIN",
       status: makeStatus(v, devId: resDev, slot: Int(assigned), jwt: jwt, snap: nil),
@@ -120,9 +117,10 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
 
   public func refreshEntitlement(deviceId: String) async throws -> VerifiedEntitlement {
     let devId = try validateDevice(id: deviceId)
+    let previous = identityStore.snapshot()
     let res = try await req("POST", "/v1/entitlement", [:], try deviceAuth(devId), .ent)
     guard let jwt = res["jwt"]?.stringValue else { throw badRes("Missing jwt.") }
-    return try verifyAndPersist(jwt, deviceId: devId)
+    return try verifyAndPersist(jwt, deviceId: devId, previous: previous)
   }
 
   public func requestManageLink(deviceId: String) async throws -> URL {
@@ -136,9 +134,10 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
 
   public func fetchStatus(deviceId: String) async throws -> CloudRemoteStatus {
     let devId = try validateDevice(id: deviceId)
+    let previous = identityStore.snapshot()
     let res = try await req("POST", "/v1/entitlement", [:], try deviceAuth(devId), .ent)
     guard let jwt = res["jwt"]?.stringValue else { throw badRes("Missing jwt.") }
-    let v = try verifyAndPersist(jwt, deviceId: devId)
+    let v = try verifyAndPersist(jwt, deviceId: devId, previous: previous)
     let snap = identityStore.snapshot()
     if let s = managementSession {
       let m = try await req("GET", "/v1/manage", nil, .mgmt(s), .manage)
@@ -168,17 +167,21 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
   public func unbindSlot(deviceId: String, targetDeviceId: String) async throws {
     let devId = try validateDevice(id: deviceId)
     let target = try validateDevice(id: targetDeviceId)
+    let original = identityStore.snapshot()
+    let trial = original.trialExpiresAtEpoch
+    let auth = try trial == nil ? resolveMgmtOrDevice(devId) : deviceAuth(devId)
     _ = try await req(
-      "DELETE", "/v1/devices/\(target)", nil, try resolveMgmtOrDevice(devId), .unbind,
+      "DELETE", "/v1/devices/\(target)", nil, auth, .unbind,
       idempotent: true)
     if target == devId {
-      cachedLicenseId = nil
       try identityStore.updateSnapshot {
+        guard $0.matchesBinding(original) else { throw CancellationError() }
         $0.selectedSlot = nil
         $0.entitlementState = nil
         $0.cachedEntitlementJWT = nil
         $0.cloudBridgeEnabled = false
       }
+      cachedLicenseId = nil
     }
   }
 
@@ -334,9 +337,6 @@ extension LiveCloudBridgeClient {
       let assigned = res["slot"]?.intValue, let jwt = res["entitlement"]?["jwt"]?.stringValue
     else { throw badRes("Missing /v1/devices fields.") }
     let v = try verifyAndPersist(jwt, deviceId: resDev, slot: Int(assigned), masked: masked)
-    try identityStore.updateSnapshot { snapshot in
-      snapshot.trialExpiresAtEpoch = nil
-    }
     return CloudActivationResult(
       licenseId: licId, deviceId: resDev, slot: Int(assigned), maskedCode: masked,
       status: makeStatus(v, devId: resDev, slot: Int(assigned), jwt: jwt, snap: nil))
@@ -360,21 +360,17 @@ extension LiveCloudBridgeClient {
   }
 
   private func verifyAndPersist(
-    _ jwt: String, deviceId: String, slot: Int? = nil, masked: String? = nil
+    _ jwt: String, deviceId: String, slot: Int? = nil, masked: String? = nil,
+    trialEnd: Date? = nil, previous: CloudStateSnapshot? = nil
   ) throws -> VerifiedEntitlement {
     let v = try entitlementVerifier.verify(
       jwt, expectedThumbprint: try identityStore.jwkThumbprint(), expectedDeviceId: deviceId,
       now: now())
-    cachedLicenseId = v.licenseId
     try identityStore.updateSnapshot {
-      $0.deviceId = v.deviceId
-      $0.plan = v.plan
-      $0.entitlementState = v.state
-      $0.cachedEntitlementJWT = jwt
-      $0.serverEpoch = v.epoch
-      if let slot { $0.selectedSlot = slot }
-      if let masked { $0.maskedCode = masked }
+      try $0.applyBinding(
+        v, jwt: jwt, previous: previous, slot: slot, masked: masked, trialEnd: trialEnd)
     }
+    cachedLicenseId = v.licenseId
     return v
   }
 

@@ -4,7 +4,7 @@ import RelayReadModel
 
 extension RelayMCPViewModel {
   func setAllSources(_ enabled: Bool, remote: Bool) {
-    guard !isCloudBusy else { return }
+    guard !isCloudBusy, !remote || !trialShutdownRequired else { return }
     do {
       let previous = policy.policyVersion
       policy = try policyStore.update { snapshot in
@@ -29,7 +29,9 @@ extension RelayMCPViewModel {
 
   @discardableResult
   func syncRemotePolicyIfBound() async -> Bool {
-    guard let deviceID = cloudState.deviceId, isCloudDeviceBound, !isTornDown else { return false }
+    guard !trialShutdownRequired, let deviceID = cloudState.deviceId, isCloudDeviceBound,
+      !isTornDown
+    else { return false }
     let requested = policy
     let endpoint = activeEndpointResolution.apiOrigin
     let attempt = UUID()

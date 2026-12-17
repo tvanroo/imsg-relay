@@ -6,8 +6,8 @@ import Testing
 
 @testable import RelayMCP
 
-private let testDevId = "11111111-2222-4333-8444-555555555555"
-private let testLicId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+let testDevId = "11111111-2222-4333-8444-555555555555"
+let testLicId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 private let testReplyGrp = "reply_grp_0123456789abcdef"
 
 private final class MockKeychain: KeychainBackend, @unchecked Sendable {
@@ -39,7 +39,7 @@ private final class MockPower: PowerAssertionProviding, @unchecked Sendable {
   func releaseAssertion(id: UInt32) {}
 }
 
-private actor MockTransport: CloudHTTPTransport {
+actor MockTransport: CloudHTTPTransport {
   private let handler: @Sendable (URLRequest) async throws -> CloudHTTPResponse
   init(_ h: @escaping @Sendable (URLRequest) async throws -> CloudHTTPResponse) { self.handler = h }
   func send(_ r: URLRequest) async throws -> CloudHTTPResponse { try await handler(r) }
@@ -117,7 +117,7 @@ private func makeMCPServer(_ dir: URL) throws -> MCPServer {
   return MCPServer(service: svc, policyStore: store, caller: .local)
 }
 
-private func signEnt(
+func signEnt(
   _ issuer: Curve25519.Signing.PrivateKey, pub: Curve25519.Signing.PublicKey, now: Date,
   st: CloudEntitlementState = .active, epoch: Int = 1
 ) throws -> String {

@@ -209,6 +209,7 @@ public struct CloudStateSnapshot: Codable, Equatable, Sendable {
   public var graceEndEpoch: Int64?
   public var periodEndEpoch: Int64?
   public var trialExpiresAtEpoch: Int64?
+  public var trialEndPending = false
   public var cachedEntitlementJWT: String?
   public var keepAwakeOnAC: Bool
   public var cloudBridgeEnabled: Bool
@@ -286,6 +287,8 @@ public struct CloudStateSnapshot: Codable, Equatable, Sendable {
       Int64.self,
       forKey: .trialExpiresAtEpoch
     )
+    self.trialEndPending =
+      try container.decodeIfPresent(Bool.self, forKey: .trialEndPending) ?? false
     self.cachedEntitlementJWT = try container.decodeIfPresent(
       String.self,
       forKey: .cachedEntitlementJWT

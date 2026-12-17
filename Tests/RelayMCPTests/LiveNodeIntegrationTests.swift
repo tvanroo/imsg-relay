@@ -30,7 +30,9 @@ struct LiveNodeIntegrationTests {
     try await runRoundTrip(usePairCode: false, originalsOnly: true)
   }
 
-  private func runRoundTrip(usePairCode: Bool, originalsOnly: Bool) async throws {
+  private func runRoundTrip(usePairCode: Bool, originalsOnly: Bool, trial: Bool = false)
+    async throws
+  {
     try #require(LocalCloudHarness.available, "Missing local gateway test script or tsx runner")
     let cloudDir = LocalCloudHarness.directory
     let harnessPath = LocalCloudHarness.script
@@ -107,6 +109,25 @@ struct LiveNodeIntegrationTests {
 
     let deviceId = UUID().uuidString.lowercased()
     let pubKey = try identityStore.publicKey()
+    if trial {
+      let result = try await bridgeClient.startTrial(deviceId: deviceId, publicKey: pubKey)
+      let end = try #require(result.trialExpiresAt)
+      #expect(end > Date() && end.timeIntervalSinceNow <= 5401)
+      #expect(
+        identityStore.reloadSnapshot().trialExpiresAtEpoch == Int64(end.timeIntervalSince1970))
+      let oldSession = LiveCloudBridgeClient(
+        baseURL: baseURL, proofAudience: baseURLStr, identityStore: identityStore,
+        entitlementVerifier: verifier, initialLicenseId: result.licenseId)
+      let prior = try await oldSession.fetchStatus(deviceId: deviceId)
+      #expect(prior.devices.contains { $0.deviceId == deviceId })
+      try await bridgeClient.unbindSlot(deviceId: deviceId, targetDeviceId: deviceId)
+      #expect(identityStore.reloadSnapshot().selectedSlot == nil)
+      do {
+        _ = try await oldSession.fetchStatus(deviceId: deviceId)
+        Issue.record("The server still accepted the disconnected trial Mac.")
+      } catch CloudBridgeError.invalidCredentials {}
+      return
+    }
     let parsedCode = try CrockfordLicenseCode(parsing: codeStr)
     let activation = try await bridgeClient.activate(
       licenseCode: parsedCode, slot: nil, deviceId: deviceId, publicKey: pubKey
@@ -460,5 +481,17 @@ extension LiveNodeIntegrationTests {
     let accessToken = try #require(tokJSON["access_token"] as? String)
 
     return (clientId, accessToken)
+  }
+}
+
+extension LiveNodeIntegrationTests {
+  @Test(
+    "A trial Mac can disconnect early and its former device proof stops working",
+    .enabled(
+      if: LocalCloudHarness.override != nil || LocalCloudHarness.available,
+      "Set MAC_RELAY_TEST_CLOUD_DIR to the platform cloud directory with npm ci installed."
+    ))
+  func trialDisconnectRoundTrip() async throws {
+    try await runRoundTrip(usePairCode: false, originalsOnly: false, trial: true)
   }
 }

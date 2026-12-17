@@ -37,7 +37,7 @@ extension RelayMCPViewModel {
   }
 
   var shouldRunCloudTunnel: Bool {
-    guard !isTornDown, !isSystemSleeping else { return false }
+    guard !isTornDown, !isSystemSleeping, !trialShutdownRequired else { return false }
     guard cloudBridgeEnvironment.isLive else { return false }
     guard cloudState.cloudBridgeEnabled, cloudState.selectedSlot != nil else { return false }
     guard let deviceID = cloudState.deviceId,
@@ -102,6 +102,10 @@ extension RelayMCPViewModel {
   }
 
   func selectEnvironment(_ newEnvironment: CloudBridgeEnvironment) async {
+    guard activeTrialExpiresAt == nil, !activatingCloud, !trialShutdownRequired else {
+      cloudErrorMessage = "Finish the test drive before switching servers."
+      return
+    }
     let previous = cloudBridgeEnvironment
     await stopCloudTunnelNow()
     clearAllTransientCloudUIState()
@@ -136,6 +140,10 @@ extension RelayMCPViewModel {
   }
 
   func applyCustomEndpointOverride(_ rawValue: String) async {
+    guard activeTrialExpiresAt == nil, !activatingCloud, !trialShutdownRequired else {
+      cloudErrorMessage = "Finish the test drive before switching servers."
+      return
+    }
     switch CloudBridgeEnvironmentStore.validateCustomEndpoint(rawValue) {
     case .failure(let error):
       cloudErrorMessage = error.errorDescription
@@ -197,6 +205,7 @@ extension RelayMCPViewModel {
 
   func teardownKeepAwake() {
     isTornDown = true
+    trialExpiryTask?.cancel()
     grantExpiryTask?.cancel()
     resetCloudAccessSync()
     localMCPSocketServer?.stop()
