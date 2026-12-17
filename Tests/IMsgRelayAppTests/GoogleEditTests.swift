@@ -63,4 +63,70 @@ struct GoogleEditTests {
     let saved = try JSONEncoder().encode(ready)
     #expect(try JSONDecoder().decode(VoicemailCopyConsent.self, from: saved).needsSetup == nil)
   }
+
+  @Test func voicemailOptInChecksTheTransportWithoutBlockingMessageDelivery() {
+    var messages = GoogleDestination()
+    messages.config.userEmail = "synthetic@example.invalid"
+    messages.config.relayIMessages = true
+    messages.config.gmailTransport = .imapAppPassword
+    messages.config.imapHost = "mail.example.invalid"
+    #expect(messages.voicemailEditIssue(previousSelection: nil) == nil)
+    var optedIn = messages
+    optedIn.hasVoicemail = true
+    #expect(optedIn.voicemailEditIssue(previousSelection: nil)?.contains("993") == true)
+    #expect(
+      optedIn.voicemailEditIssue(previousSelection: messages)?.contains("turn off Voicemail")
+        == true)
+    optedIn.config.imapHost = "IMAP.GMAIL.COM"
+    optedIn.config.imapPort = 993
+    #expect(optedIn.voicemailEditIssue(previousSelection: messages) == nil)
+    optedIn.config.imapPort = 143
+    #expect(optedIn.voicemailEditIssue(previousSelection: messages) != nil)
+    optedIn.config.gmailTransport = .gmailAPI
+    #expect(optedIn.voicemailEditIssue(previousSelection: messages) == nil)
+    optedIn.config.voicemailLabel = optedIn.config.rootLabel
+    #expect(optedIn.voicemailEditIssue(previousSelection: messages) != nil)
+  }
+
+  @Test func blockedVoicemailCanBeDisabledOrLeftAloneWhenEditingOtherSettings() {
+    var old = GoogleDestination(isEnabled: true)
+    old.config.userEmail = "synthetic@example.invalid"
+    old.config.gmailTransport = .imapAppPassword
+    old.config.relayIMessages = true
+    old.config.imapHost = "mail.example.invalid"
+    old.hasVoicemail = true
+    old.sendVoicemail = true
+    var edited = old
+    edited.name = "New name"
+    #expect(edited.voicemailEditIssue(previousSelection: old) == nil)
+    #expect(edited.config.voicemailTransportIssue(primary: false) != nil)
+    edited.config.imapHost = "another.example.invalid"
+    #expect(edited.voicemailEditIssue(previousSelection: old) != nil)
+    edited = old
+    edited.config.voicemailLabel = "Incoming calls"
+    #expect(edited.voicemailEditIssue(previousSelection: old) != nil)
+    edited.hasVoicemail = false
+    #expect(edited.voicemailEditIssue(previousSelection: old) == nil)
+    edited = old
+    edited.config.imapHost = "imap.gmail.com"
+    edited.config.imapPort = 993
+    #expect(edited.voicemailEditIssue(previousSelection: old) == nil)
+  }
+
+  @MainActor @Test func legacyPermissionDoesNotBypassVoicemailOptInChecks() throws {
+    let suite = "GoogleEditTests." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let controller = VoicemailGmailController(defaults: defaults)
+    var old = GoogleDestination()
+    old.config.userEmail = "synthetic@example.invalid"
+    old.config.gmailTransport = .imapAppPassword
+    old.config.imapHost = "mail.example.invalid"
+    old.hasVoicemail = true
+    let previous = controller.selection(for: old)
+    #expect(!previous.hasVoicemail)
+    var candidate = previous
+    candidate.hasVoicemail = true
+    #expect(candidate.voicemailEditIssue(previousSelection: previous) != nil)
+  }
 }

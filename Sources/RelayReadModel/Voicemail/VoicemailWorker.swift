@@ -10,6 +10,7 @@
       public let total: Int
       public let completed: Int
       public let failed: Int
+      public let hasDueWork: Bool
     }
 
     private let source: VoicemailSource
@@ -47,17 +48,22 @@
       self.recognize = recognize
     }
 
-    public func progress() throws -> Progress {
+    public func progress(now: Date = Date()) throws -> Progress {
       try transcripts.withCache { store in
         var count = 0
         var completed = 0
         var failed = 0
-        try store.sql("SELECT count(*),sum(state),sum(state=2) FROM jobs") { row in
+        var due = false
+        try store.sql(
+          "SELECT count(*),sum(state),sum(state=2),max(state=0 AND available<=?) FROM jobs",
+          [String(Int(now.timeIntervalSince1970))]
+        ) { row in
+          due = sqlite3_column_int64(row, 3) == 1
           count = Int(sqlite3_column_int64(row, 0))
           failed = Int(sqlite3_column_int64(row, 2))
           completed = Int(sqlite3_column_int64(row, 1)) - (failed * 2)
         }
-        return Progress(total: count, completed: completed, failed: failed)
+        return Progress(total: count, completed: completed, failed: failed, hasDueWork: due)
       }
     }
 
@@ -182,7 +188,7 @@
       let transcript = try? result.get()
       let cleaned = transcript.flatMap(VoicemailTranscripts.redact)
       try transcripts.withCache {
-        try $0.complete(job, text: cleaned, failed: cleaned == nil, now: now)
+        try $0.complete(job, text: cleaned, now: now)
       }
       return true
     }

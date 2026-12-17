@@ -195,6 +195,38 @@
       #expect(try await worker.progress().total == 0)
     }
 
+    @Test func newestJobCanRunBeforeHistorySettlesWithoutIgnoringPauseOrBackoff() async throws {
+      let fixture = try VoicemailFixture()
+      defer { fixture.cleanup() }
+      let db = fixture.source.database
+      try ReaderFixture.database(
+        db,
+        """
+        UPDATE ZSTOREDMESSAGE SET Z_PK=28;
+        WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 27)
+        INSERT INTO ZSTOREDMESSAGE (Z_PK,ZMAILBOXTYPE,ZISSENSITIVE) SELECT n,2,1 FROM seq;
+        """)
+      let worker = fixture.worker { _ in throw ReaderError.busy }
+      let now = Date()
+      #expect(try await worker.reconcile())
+      #expect(try await worker.progress(now: now).hasDueWork)
+      await worker.setPaused(true)
+      #expect(try await !worker.processOne(now: now))
+      try ReaderFixture.database(db, "UPDATE ZSTOREDMESSAGE SET ZMAILBOXTYPE=1 WHERE Z_PK=27")
+      #expect(try await worker.reconcile())
+      await worker.setPaused(false)
+      #expect(try await worker.processOne(now: now))
+      #expect(try await !worker.progress(now: now).hasDueWork)
+      #expect(try await !worker.processOne(now: now.addingTimeInterval(59)))
+      #expect(try await worker.progress(now: now.addingTimeInterval(60)).hasDueWork)
+      let resumed = fixture.worker()
+      #expect(try await resumed.reconcile())
+      #expect(try await resumed.processOne(now: now.addingTimeInterval(60)))
+      #expect(try await resumed.progress().completed == 1)
+      #expect(try await !resumed.reconcile())
+      #expect(try await !resumed.progress().hasDueWork)
+    }
+
     @Test func incompleteReconciliationNeverPurgesOlderRows() async throws {
       let fixture = try VoicemailFixture()
       defer { fixture.cleanup() }

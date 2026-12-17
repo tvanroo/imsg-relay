@@ -213,7 +213,8 @@ extension RelayViewModel {
       account.config.imapHost = IMAPGmailClient.defaultGmailHost
     }
     account.config.restrictToSelectedServices = true
-    if account.hasVoicemail, let issue = account.config.voicemailLabelIssue {
+    let previous = old.map { VoicemailGmailController.shared.selection(for: $0) }
+    if let issue = account.voicemailEditIssue(previousSelection: previous) {
       googleError = issue
       return false
     }

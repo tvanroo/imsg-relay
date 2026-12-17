@@ -5,43 +5,13 @@
   import IMsgRelayCore
   import RelayCore
 
-  public struct VoicemailCopyConsent: Codable, Equatable, Sendable {
-    public let revision: UUID
-    public let since: Date
-    public let reviewAudio: Bool
-    // Legacy ledgers use the initial consent revision. A change in audio preference
-    // invalidates previews and recording decisions, but keeps approved history.
-    private var historyAuthorization: UUID?
-    fileprivate var historyRevision: UUID { historyAuthorization ?? revision }
-
-    public func reviewingAudio(_ enabled: Bool) -> Self {
-      guard reviewAudio != enabled else { return self }
-      var updated = Self(since: since, reviewAudio: enabled, needsSetup: needsSetup == true)
-      updated.historyAuthorization = historyRevision
-      return updated
-    }
-
-    // Old consents already have a ledger. Never recreate it if it disappears.
-    public private(set) var needsSetup: Bool?
-    public func ready() -> Self {
-      var saved = self
-      saved.needsSetup = nil
-      return saved
-    }
-    public init(since: Date = Date(), reviewAudio: Bool, needsSetup: Bool = false) {
-      self.needsSetup = needsSetup ? true : nil
-      self.revision = UUID()
-      self.since = since
-      self.reviewAudio = reviewAudio
-    }
-  }
-
   public struct VoicemailHistoryPreview: Sendable {
     fileprivate let revision: UUID
     fileprivate let mailbox: String
     fileprivate var keys = Set<String>()
     fileprivate var next: Int64?
     public var hasMore: Bool { next != nil }
+    public fileprivate(set) var waiting = 0
     public fileprivate(set) var estimatedBytes: Int64 = 0
     public var count: Int { keys.count }
   }
@@ -156,12 +126,6 @@
       }
     }
 
-    private static func transcript(_ raw: String) -> String? {
-      guard raw.utf8.count <= 262_144 else { return nil }
-      let clean = ReaderPrivacy.clean(raw)
-      return clean.rangeOfCharacter(from: .alphanumerics) == nil ? nil : clean
-    }
-
     private func reference(_ item: LocalVoicemail) -> String {
       HMAC<SHA256>.authenticationCode(for: Data((mailbox + "/" + item.id).utf8), using: key)
         .map { String(format: "%02x", $0) }.joined()
@@ -196,14 +160,18 @@
           guard ledger.receipts[ref] == nil, ledger.history[ref] != consent.historyRevision,
             preview.keys.insert(ref).inserted
           else { continue }
-          let text = item.appleText?.utf8.count ?? 0
-          let size =
-            consent.reviewAudio
-            ? (try? item.audioURL?.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 : 0
-          preview.estimatedBytes += Int64(
-            2048 + min(262144, text + 2048) * 3 + min(10_000_000, size) * 14 / 10)
+          try Task.checkCancellation()
+          guard let content = VoicemailArchiveContent(item, cached: lookup(item)) else {
+            preview.waiting += 1
+            continue
+          }
+          preview.estimatedBytes += try content.estimatedBytes(
+            reference: ref, reviewAudio: consent.reviewAudio)
         }
-        guard let next = page.next else { return preview }
+        guard let next = page.next else {
+          cursor = nil
+          break
+        }
         cursor = next
       }
       guard await allowed(), !Task.isCancelled else { throw Failure.expired }
@@ -305,17 +273,12 @@
             continue
           }
           let cached = lookup(item)
-          let whisper = cached.whisper.flatMap(Self.transcript)
-          let apple = item.appleText.flatMap(Self.transcript)
-          guard !cached.pending, apple != nil || whisper != nil else {
+          guard let content = VoicemailArchiveContent(item, cached: cached) else {
             progress.pending += 1
             continue
           }
-          let sensitive =
-            cached.withholdAudio || (item.appleText != nil && apple == nil)
-            || (cached.whisper != nil && whisper == nil)
           var audio: Data?
-          if consent.reviewAudio, !sensitive, let stamp = item.fingerprint {
+          if consent.reviewAudio, content.canReviewAudio, let stamp = item.fingerprint {
             let review = VoicemailAudioReview(
               id: item.id, revision: consent.revision, reference: ref,
               fingerprint: stamp, date: item.date)
@@ -334,10 +297,7 @@
               audio = bytes
             }
           }
-          let mime = try EmailBuilder.voicemail(
-            reference: ref, date: item.date, duration: item.duration, maskedCaller: item.caller,
-            whisper: whisper, apple: apple, audio: audio,
-            fileExtension: item.audioURL?.pathExtension.lowercased())
+          let mime = try content.message(reference: ref, audio: audio)
           let stamp = item.fingerprint
           let client = transport {
             try await self.reserve(
@@ -433,7 +393,9 @@
         case .withheld:
           progress.confirmed += 1
           progress.withheld += 1
-        case .uncertain: progress.uncertainReference = reference
+        case .uncertain:
+          // Keep the displayed reference stable while a person checks Gmail.
+          progress.uncertainReference = min(reference, progress.uncertainReference ?? reference)
         case .resolved: break
         }
       }

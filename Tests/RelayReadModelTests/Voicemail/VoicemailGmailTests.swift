@@ -437,4 +437,46 @@
       #expect(await client.copies.count == 1)
     }
   }
+
+  extension VoicemailGmailTests {
+    @Test func previewMeasuresReadyCopiesAndDefersWaitingJobs() async throws {
+      let fixture = try VoicemailFixture()
+      defer { fixture.cleanup() }
+      let consent = VoicemailCopyConsent(reviewAudio: false)
+      let mailbox = SyntheticMailbox()
+      let busy = try archive(fixture, pending: true)
+      let preview = try await busy.preview(consent: consent, allowed: { true })
+      #expect(preview.count == 1 && preview.waiting == 1 && preview.estimatedBytes == 0)
+      try await busy.approve(preview, consent: consent)
+      #expect(try await process(busy, mailbox, consent).pending == 1)
+      #expect(await mailbox.copies.isEmpty)
+      let resumed = try archive(fixture, create: false)
+      #expect(try await process(resumed, mailbox, consent).confirmed == 1)
+      #expect(try await process(resumed, mailbox, consent).confirmed == 1)
+      #expect(await mailbox.copies.count == 1)
+    }
+
+    @Test func previewUsesOnlySafeTranscriptsAndMatchesTheEncodedMessage() async throws {
+      let fixture = try VoicemailFixture()
+      defer { fixture.cleanup() }
+      try ReaderFixture.database(
+        fixture.source.database, "UPDATE ZSTOREDMESSAGE SET ZTRANSCRIPT=NULL")
+      let consent = VoicemailCopyConsent(reviewAudio: false)
+      let missing = try archive(fixture, whisper: nil)
+      let empty = try await missing.preview(consent: consent, allowed: { true })
+      #expect(empty.count == 1 && empty.waiting == 1 && empty.estimatedBytes == 0)
+      let hidden = try archive(fixture, whisper: "verification code is 654321")
+      let sensitive = try await hidden.preview(consent: consent, allowed: { true })
+      #expect(sensitive.waiting == 1 && sensitive.estimatedBytes == 0)
+      let ready = try archive(
+        fixture, whisper: String(repeating: "Notes & plans <today> ", count: 500))
+      let preview = try await ready.preview(consent: consent, allowed: { true })
+      #expect(preview.waiting == 0 && preview.count == 1)
+      let mailbox = SyntheticMailbox()
+      try await ready.approve(preview, consent: consent)
+      #expect(try await process(ready, mailbox, consent).confirmed == 1)
+      let bytes = try #require(await mailbox.copies.first)
+      #expect(preview.estimatedBytes == Int64(bytes.count))
+    }
+  }
 #endif

@@ -7,6 +7,7 @@
   /// Indexed by device-keyed opaque digests only. The payload, including the source locator,
   /// is encrypted and authenticated for its row. DELETE journaling avoids persistent WAL copies.
   final class VoicemailCache {
+    private static let payloadSize = 28...524288
     let db: OpaquePointer
     let key: SymmetricKey
     let version: String
@@ -126,21 +127,61 @@
       return data
     }
 
-    func fetch(_ filter: String, _ args: [String]) throws -> Job? {
-      var job: Job?
-      try sql("SELECT id,fingerprint,payload FROM jobs WHERE \(filter) LIMIT 1", args) { cursor in
-        let id = String(cString: sqlite3_column_text(cursor, 0))
-        let stamp = String(cString: sqlite3_column_text(cursor, 1))
-        let count = Int(sqlite3_column_bytes(cursor, 2))
-        guard count > 0, count <= 524288, let bytes = sqlite3_column_blob(cursor, 2) else {
-          throw ReaderError.invalid
-        }
+    // A bad payload cannot supply a source locator. Only observe(), with a fresh
+    // source row and a matching device-keyed ID, can rebuild a damaged job.
+    private func decodedJob(_ cursor: OpaquePointer) throws -> Job? {
+      guard sqlite3_column_type(cursor, 0) == SQLITE_TEXT,
+        sqlite3_column_type(cursor, 1) == SQLITE_TEXT,
+        sqlite3_column_type(cursor, 2) == SQLITE_BLOB,
+        sqlite3_column_type(cursor, 3) == SQLITE_INTEGER,
+        sqlite3_column_bytes(cursor, 0) == 44, sqlite3_column_bytes(cursor, 1) == 44
+      else { return nil }
+      let count = Int(sqlite3_column_bytes(cursor, 2))
+      guard Self.payloadSize.contains(count) else { return nil }
+      guard let rowID = sqlite3_column_text(cursor, 0),
+        let fingerprint = sqlite3_column_text(cursor, 1),
+        let bytes = sqlite3_column_blob(cursor, 2)
+      else { throw ReaderError.unavailable }
+      let id = String(cString: rowID)
+      let stamp = String(cString: fingerprint)
+      do {
         let box = try AES.GCM.SealedBox(combined: Data(bytes: bytes, count: count))
         let data = try AES.GCM.open(
-          box, using: self.key, authenticating: Data("\(id)|\(stamp)".utf8))
-        job = try JSONDecoder().decode(Job.self, from: data)
+          box, using: key, authenticating: Data("\(id)|\(stamp)".utf8))
+        let job = try JSONDecoder().decode(Job.self, from: data)
+        guard reference(job.id) == id, job.fingerprint == stamp, (0...6).contains(job.attempts)
+        else { return nil }
+        let state = sqlite3_column_int64(cursor, 3)
+        if let text = job.transcript {
+          guard state == 1, job.attempts < 6, !text.isEmpty else { return nil }
+        } else if state != (job.attempts < 6 ? 0 : 2) {
+          return nil
+        }
+        return job
+      } catch CryptoKitError.authenticationFailure {
+        return nil
+      } catch is DecodingError {
+        return nil
       }
-      return job
+    }
+
+    func fetch(_ filter: String, _ args: [String]) throws -> Job? {
+      // Exact-ID lookups match at most one row. For the ordered work queue,
+      // skip a damaged head until the next reconciliation. Keep lookahead
+      // bounded and avoid loading additional payloads on a healthy read.
+      for offset in 0..<8 {
+        var found = false
+        var job: Job?
+        try sql(
+          "SELECT id,fingerprint,payload,state FROM jobs WHERE \(filter) LIMIT 1 OFFSET \(offset)",
+          args
+        ) { cursor in
+          found = true
+          job = try self.decodedJob(cursor)
+        }
+        if !found || job != nil { return job }
+      }
+      return nil
     }
 
     func observe(_ item: LocalVoicemail, generation: Int64, since: Date) throws {
@@ -149,10 +190,10 @@
         try sql("DELETE FROM jobs WHERE id=?", [id])
         return
       }
-      if try sql(
-        "UPDATE jobs SET generation=? WHERE id=? AND fingerprint=?",
-        [String(generation), id, stamp]) > 0
-      {
+      if try fetch("id=? AND fingerprint=?", [id, stamp]) != nil {
+        try sql(
+          "UPDATE jobs SET generation=? WHERE id=? AND fingerprint=?",
+          [String(generation), id, stamp])
         return
       }
       let priority = item.date >= since ? 2 : (item.appleText == nil ? 1 : 0)
@@ -165,17 +206,29 @@
         payload: encode(Job(id: item.id, fingerprint: stamp)))
     }
 
-    func complete(_ job: Job, text: String?, failed: Bool, now: Date) throws {
+    func complete(_ job: Job, text: String?, now: Date) throws {
       var updated = job
       updated.updated = now
       updated.transcript = text
-      if failed { updated.attempts += 1 }
-      let state = failed ? (updated.attempts < 6 ? "0" : "2") : "1"
+      // JSON escaping and sealing can expand text beyond the cache read limit.
+      // Never commit an unreadable success that a later scan would requeue.
+      let encoded = try text.map { _ in try encode(updated) }
+      let payload: Data
+      let state: String
+      if let encoded, Self.payloadSize.contains(encoded.count) {
+        payload = encoded
+        state = "1"
+      } else {
+        updated.transcript = nil
+        updated.attempts += 1
+        payload = try encode(updated)
+        state = updated.attempts < 6 ? "0" : "2"
+      }
       let retry = now.addingTimeInterval(30 * pow(2, Double(updated.attempts)))
       try sql(
         "UPDATE jobs SET state=?1,available=?2,payload=?5 WHERE id=?3 AND fingerprint=?4 AND state=0",
         [state, String(Int(retry.timeIntervalSince1970)), reference(job.id), job.fingerprint],
-        payload: encode(updated))
+        payload: payload)
     }
   }
 

@@ -14,8 +14,9 @@ struct VoicemailGmailSettings: View {
   @State private var busy = false
   @State private var preview: VoicemailHistoryPreview?
   @State private var lastBatch: VoicemailHistoryPreview?
-  @State private var operationIssue: String?
-  @State private var confirmRetry = false
+  @State private var operationIssue: VoicemailReviewAction?
+  @State private var confirmRetry: VoicemailRetryConfirmation?
+  @State private var session = UUID()
   @StateObject private var player = VoicemailReviewPlayer()
 
   private var target: VoicemailGmailController.Target {
@@ -33,9 +34,9 @@ struct VoicemailGmailSettings: View {
             set: { value in
               if value {
                 controller.select(target)
-                run { current in await controller.refresh(current, vm: vm) }
+                run { current, _ in await controller.refresh(current, vm: vm) }
               } else {
-                run { current in await controller.disable(current) }
+                run { current, _ in await controller.disable(current) }
               }
             }
           )
@@ -55,11 +56,13 @@ struct VoicemailGmailSettings: View {
         if let blocker = target.blocker(vm) {
           Label(blocker, systemImage: "pause.circle").foregroundStyle(.secondary)
         } else {
-          if let issue = operationIssue ?? controller.issues[target.key] {
+          if let issue = controller.issues[target.key] {
             HStack {
               Label(issue, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-              Button("Retry") { run { current in await controller.refresh(current, vm: vm) } }
-                .disabled(busy)
+              Button("Check again") {
+                run { current, _ in await controller.refresh(current, vm: vm) }
+              }
+              .disabled(busy)
             }
           } else if consent.needsSetup == true {
             Text("Starting voicemail…").foregroundStyle(.secondary)
@@ -79,9 +82,13 @@ struct VoicemailGmailSettings: View {
       reset()
     }
     .onChange(of: controller.consent(target)) { reset() }
-    .onChange(of: target.blocker(vm)) { if target.blocker(vm) != nil { player.stop() } }
+    .onChange(of: target.blocker(vm)) { if target.blocker(vm) != nil { endInteraction() } }
+    .onChange(of: controller.progress[target.key]?.uncertainReference) {
+      confirmRetry = nil
+      if operationIssue == .resolve { operationIssue = nil }
+    }
     .onChange(of: controller.progress[target.key]?.needsReview) { player.stop() }
-    .onChange(of: expanded) { if !expanded { reset() } }
+    .onChange(of: expanded) { if !expanded { endInteraction() } }
     .onDisappear { reset() }
   }
 
@@ -98,20 +105,30 @@ struct VoicemailGmailSettings: View {
             get: { consent.reviewAudio },
             set: { value in
               controller.changeReview(target, audio: value)
-              run { current in await controller.refresh(current, vm: vm) }
+              run { current, _ in await controller.refresh(current, vm: vm) }
             }))
         if let progress {
           Text(
             VoicemailFlowStatus.copySummary(
               sent: progress.confirmed, pending: progress.pending, partial: progress.isPartial))
+          if let detail = VoicemailFlowStatus.transcriptOnlySummary(progress.withheld) {
+            Text(detail).foregroundStyle(.secondary)
+          }
           if progress.hasMore {
             Text("Mac Relay checks older voicemail in batches.").foregroundStyle(.secondary)
           }
-          if let reference = progress.uncertainReference { uncertainty(reference) }
+          if let reference = progress.uncertainReference {
+            uncertainty(
+              .init(targetKey: target.key, revision: consent.revision, reference: reference))
+          }
           if let review = progress.needsReview { reviewControls(review) }
         }
         history(consent)
-        Button("Check now") { run { current in await controller.refresh(current, vm: vm) } }
+        if let operationIssue {
+          Label(operationIssue.recovery, systemImage: "info.circle")
+            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        Button("Check now") { run { current, _ in await controller.refresh(current, vm: vm) } }
       }.padding(.top, 6).disabled(busy)
     }
     .onChange(of: needsReview, initial: true) { _, value in
@@ -119,63 +136,54 @@ struct VoicemailGmailSettings: View {
     }
   }
 
-  private func reset() {
-    preview = nil
-    lastBatch = nil
+  private func endInteraction() {
+    session = UUID()
+    confirmRetry = nil
     operationIssue = nil
     player.stop()
   }
 
+  private func reset() {
+    preview = nil
+    lastBatch = nil
+    endInteraction()
+  }
+
   private func run(
-    _ action: @escaping @MainActor (VoicemailGmailController.Target) async throws -> Void
+    _ operation: VoicemailReviewAction? = nil,
+    _ action: @escaping @MainActor (VoicemailGmailController.Target, UUID) async throws -> Void
   ) {
     guard !busy else { return }
     let captured = target
+    let original = session
     busy = true
-    operationIssue = nil
+    if operation != nil { operationIssue = nil }
     Task {
       defer { busy = false }
-      do { try await action(captured) } catch {
-        operationIssue =
-          "Couldn’t finish. Check access to Phone, local storage and the account, then try again."
+      guard operation == nil || session == original else { return }
+      do { try await action(captured, original) } catch {
+        if session == original { operationIssue = operation }
       }
     }
   }
+}
 
+extension VoicemailGmailSettings {
   @ViewBuilder
   private func history(_ consent: VoicemailCopyConsent) -> some View {
     if let preview {
-      let size = ByteCountFormatter.string(fromByteCount: preview.estimatedBytes, countStyle: .file)
       Text(
-        "\(preview.count) earlier voicemails · About \(size) · \(consent.reviewAudio ? "Review each recording" : "Transcripts only")"
-      )
+        VoicemailFlowStatus.historySummary(
+          count: preview.count, waiting: preview.waiting, bytes: preview.estimatedBytes,
+          reviewAudio: consent.reviewAudio)
+      ).fixedSize(horizontal: false, vertical: true)
       if preview.hasMore {
         Text("This is one batch. You can review older voicemail separately.")
           .foregroundStyle(.secondary)
       }
-      HStack {
-        if preview.count > 0 {
-          Button(preview.hasMore ? "Copy this batch" : "Copy earlier voicemails") {
-            run { current in
-              guard controller.consent(current) == consent, current.blocker(vm) == nil else {
-                return
-              }
-              try await controller.archive(current).approve(preview, consent: consent)
-              self.preview = nil
-              lastBatch = preview.hasMore ? preview : nil
-              await controller.refresh(current, vm: vm)
-            }
-          }
-        }
-        if preview.hasMore {
-          Button(preview.count > 0 ? "Skip to older voicemail" : "Check older voicemail") {
-            loadPreview(consent, after: preview)
-          }
-        }
-        Button("Cancel") {
-          self.preview = nil
-          lastBatch = nil
-        }
+      ViewThatFits(in: .horizontal) {
+        HStack { historyActions(consent, preview: preview) }.fixedSize()
+        VStack(alignment: .leading) { historyActions(consent, preview: preview) }
       }
     } else {
       Button(lastBatch == nil ? "Preview earlier voicemails…" : "Preview next batch…") {
@@ -184,38 +192,79 @@ struct VoicemailGmailSettings: View {
     }
   }
 
+  @ViewBuilder
+  private func historyActions(_ consent: VoicemailCopyConsent, preview: VoicemailHistoryPreview)
+    -> some View
+  {
+    if preview.count > 0 {
+      Button(preview.hasMore ? "Copy this batch" : "Copy earlier voicemails") {
+        run(.approve) { current, original in
+          let archive = try await controller.archive(current)
+          let check = controller.recheck(current, vm: vm, consent: consent)
+          guard await check(), session == original else {
+            throw VoicemailGmailArchive.Failure.expired
+          }
+          try await archive.approve(preview, consent: consent)
+          guard session == original, controller.consent(current) == consent else { return }
+          self.preview = nil
+          lastBatch = preview.hasMore ? preview : nil
+          await controller.refresh(current, vm: vm)
+        }
+      }
+    }
+    if preview.hasMore {
+      Button(preview.count > 0 ? "Skip to older voicemail" : "Check older voicemail") {
+        loadPreview(consent, after: preview)
+      }
+    }
+    Button("Cancel") {
+      self.preview = nil
+      lastBatch = nil
+      operationIssue = nil
+    }
+  }
+
   private func loadPreview(
     _ consent: VoicemailCopyConsent, after previous: VoicemailHistoryPreview?
   ) {
-    run { current in
+    run(.preview) { current, original in
       let check = controller.recheck(current, vm: vm, consent: consent)
       let result = try await controller.archive(current).preview(
         consent: consent, after: previous, allowed: check)
-      guard await check() else { return }
+      guard await check(), session == original else { return }
       preview = result
     }
   }
 
   @ViewBuilder
-  private func uncertainty(_ reference: String) -> some View {
-    Text("Gmail didn’t confirm an insert. Check the label before retrying. Search Gmail for")
-    Text("rfc822msgid:\(reference)@voicemail.mac-relay.invalid").textSelection(.enabled)
+  private func uncertainty(_ delivery: VoicemailRetryConfirmation) -> some View {
+    Text("Gmail didn’t confirm this copy. Before retrying, search Gmail for")
+    Text("rfc822msgid:\(delivery.reference)@voicemail.mac-relay.invalid").textSelection(.enabled)
     HStack {
-      Button("Don’t retry") { resolve(reference, missing: false) }
-      Button("Retry missing copy…") { confirmRetry = true }
-        .alert("Have you checked Gmail?", isPresented: $confirmRetry) {
-          Button("Cancel", role: .cancel) {}
-          Button("I confirmed it’s missing") { resolve(reference, missing: true) }
-        } message: {
-          Text("An earlier copy may still arrive. Retrying could create a duplicate.")
+      Button("Don’t retry") { resolve(delivery, missing: false) }
+      Button("Retry missing copy…") { confirmRetry = delivery }
+        .alert(item: $confirmRetry) { pending in
+          Alert(
+            title: Text("Have you checked Gmail?"),
+            message: Text("An earlier copy may still arrive. Retrying could create a duplicate."),
+            primaryButton: .default(Text("I confirmed it’s missing")) {
+              resolve(pending, missing: true)
+            },
+            secondaryButton: .cancel())
         }
     }
   }
 
-  private func resolve(_ reference: String, missing: Bool) {
-    run { current in
-      try await controller.archive(current).markReviewed(
-        reference: reference, confirmedMissing: missing)
+  private func resolve(_ delivery: VoicemailRetryConfirmation, missing: Bool) {
+    run(.resolve) { current, original in
+      let archive = try await controller.archive(current)
+      guard session == original, expanded, current.blocker(vm) == nil,
+        !vm.googleBusy, !vm.isAuthenticating,
+        delivery.matches(
+          key: current.key, revision: controller.consent(current)?.revision,
+          reference: controller.progress[current.key]?.uncertainReference)
+      else { throw VoicemailGmailArchive.Failure.expired }
+      try await archive.markReviewed(reference: delivery.reference, confirmedMissing: missing)
       await controller.refresh(current, vm: vm)
     }
   }
@@ -226,9 +275,9 @@ struct VoicemailGmailSettings: View {
       "Check the recording from \(review.date.formatted()) for passwords, codes and other private speech."
     )
     Button("Listen on this Mac") {
-      run { current in
+      run(.listen) { current, original in
         let data = try await controller.archive(current).playback(review)
-        guard current.blocker(vm) == nil, expanded,
+        guard session == original, current.blocker(vm) == nil, expanded,
           controller.progress[current.key]?.needsReview == review
         else { return }
         try player.play(data, review: review)
@@ -242,8 +291,12 @@ struct VoicemailGmailSettings: View {
 
   private func decide(_ review: VoicemailAudioReview, digest: Data?) {
     player.stop()
-    run { current in
-      try await controller.archive(current).decide(review, approvedDigest: digest)
+    run(.decide) { current, original in
+      let archive = try await controller.archive(current)
+      guard session == original, expanded, current.blocker(vm) == nil,
+        controller.progress[current.key]?.needsReview == review
+      else { return }
+      await archive.decide(review, approvedDigest: digest)
       await controller.refresh(current, vm: vm)
     }
   }

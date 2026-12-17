@@ -52,6 +52,8 @@ struct GoogleAccountEditor: View {
     account.config.userEmail = account.config.userEmail.trimmingCharacters(
       in: .whitespacesAndNewlines)
     account.config.oauthClientID = clientID
+    let host = account.config.imapHost.trimmingCharacters(in: .whitespacesAndNewlines)
+    account.config.imapHost = host.isEmpty ? IMAPGmailClient.defaultGmailHost : host
     account.config.rootLabel = account.config.rootLabel.trimmingCharacters(
       in: .whitespacesAndNewlines)
     account.config.voicemailLabel = account.config.voicemailLabel.trimmingCharacters(
@@ -69,7 +71,8 @@ struct GoogleAccountEditor: View {
     // Check the policy as it would run, before opening the browser. Saving does not activate it.
     var candidate = prepared
     candidate.isEnabled = true
-    if candidate.hasVoicemail, let issue = candidate.config.voicemailLabelIssue { return issue }
+    let previous = original.map { VoicemailGmailController.shared.selection(for: $0) }
+    if let issue = candidate.voicemailEditIssue(previousSelection: previous) { return issue }
     let others = vm.googleDestinations.filter { $0.id != candidate.id }
     do {
       try GoogleDestinationsStore.validate(others + [candidate], primaryEmail: vm.config.userEmail)

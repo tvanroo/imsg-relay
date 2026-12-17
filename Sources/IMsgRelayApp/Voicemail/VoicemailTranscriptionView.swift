@@ -75,6 +75,7 @@
     private var memoryLimited = false
     private var listeners: [DispatchSourceFileSystemObject] = []
     private var wake: NSObjectProtocol?
+    private var checkingHistory = false
     private var changed = true
     private var running = false
     private let model = try? VoicemailModel.approved()
@@ -253,10 +254,17 @@
             attachHints()
             do {
               let more = try await worker.reconcile()
-              progress = try await worker.progress()
+              let current = try await worker.progress()
+              guard !Task.isCancelled else { return }
+              progress = current
+              checkingHistory = more
               next = Date().addingTimeInterval(more ? 0 : 90)
-              if !more && modelReady && !Task.isCancelled {
+              // A busy Phone store can restart the history scan repeatedly. A job
+              // is checked against its live source before and after recognition.
+              if modelReady && (!more || current.hasDueWork) {
                 scheduleProcessing(worker, engine: engine)
+              } else if modelReady && processing == nil && !paused && canProcess {
+                status = "Checking earlier voicemail…"
               }
             } catch {
               if Task.isCancelled { return }
@@ -295,6 +303,7 @@
           {
             status = "Waiting to retry incomplete recordings"
           }
+          if checkingHistory && !paused && canProcess { status = "Checking earlier voicemail…" }
           needsRetry = (progress?.failed ?? 0) > 0
         } catch {
           await engine.release()

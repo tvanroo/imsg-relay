@@ -147,11 +147,19 @@
         ])
       let columns = try db.columns("ZSTOREDMESSAGE")
       let protected = [
-        "BLOCK", "JUNK", "LOCKED", "ENCRYPT", "DELET", "TRASH", "HIDDEN", "RESTRICT", "EXPIRE",
+        "JUNK", "LOCK", "CRYPT", "DELET", "TRASH", "HIDDEN", "HIDE", "RESTRICT", "EXPIR",
+        "PRIVATE", "PROTECT", "SENSITIVE", "REDACT", "VISIB", "SECUR",
       ]
-      guard
+      // The recording ID is also the audio filename. Verify uniqueness against
+      // the entire store, including deleted or sensitive rows, via an indexed seek.
+      let primary = try db.rows(
+        "SELECT name,type FROM pragma_table_info('ZSTOREDMESSAGE') WHERE pk>0 LIMIT 2")
+      guard primary.count == 1, primary.first?.string("name") == "Z_PK",
+        primary.first?.string("type")?.uppercased() == "INTEGER",
+        try db.hasIndex("ZSTOREDMESSAGE", prefix: ["ZRECORDUUID"]),
         !columns.contains(where: { name in
-          name != "ZDATEDELETED" && protected.contains(where: { name.contains($0) })
+          name != "ZDATEDELETED" && name != "ZISSENSITIVE"
+            && protected.contains(where: { name.contains($0) })
         })
       else { throw ReaderError.unsupported }
       return db
@@ -159,9 +167,14 @@
 
     private static let eligible = """
       ZPROVIDER = 'com.apple.coretelephony' AND ZMESSAGETYPE = 0 AND ZMAILBOXTYPE = 0
-      AND ZDATEDELETED IS NULL AND ZISSENSITIVE = 0 AND length(ZRECORDUUID) = 16
+      AND ZDATEDELETED IS NULL AND ZISSENSITIVE = 0
+      AND typeof(ZRECORDUUID) = 'blob' AND length(ZRECORDUUID) = 16
       AND ZDURATION > 0 AND ZDURATION <= 600 AND ZDATECREATED > 0
       AND lower(ZFILETYPE) IN ('amr', 'm4a', 'mov')
+      AND NOT EXISTS (
+        SELECT 1 FROM ZSTOREDMESSAGE twin
+        WHERE twin.ZRECORDUUID = ZSTOREDMESSAGE.ZRECORDUUID AND twin.Z_PK <> ZSTOREDMESSAGE.Z_PK
+      )
       """
     private static let projection = """
       Z_PK, ZRECORDUUID, ZDATECREATED, ZDURATION, ZFILETYPE, substr(ZFROM, 1, 128) AS caller,
@@ -213,7 +226,7 @@
     private func entry(_ column: String, _ value: String) throws -> LocalVoicemail? {
       guard let key = Self.bytes(value) else { return nil }
       let db = try open()
-      guard try db.hasIndex("ZSTOREDMESSAGE", prefix: [column]) else {
+      guard try column == "ZRECORDUUID" || db.hasIndex("ZSTOREDMESSAGE", prefix: [column]) else {
         throw ReaderError.unsupported
       }
       let rows = try db.rows(
