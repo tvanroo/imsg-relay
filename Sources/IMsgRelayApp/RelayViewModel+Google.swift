@@ -359,7 +359,7 @@ private enum GoogleSettingsError: LocalizedError {
     case .identity: "Add a separate account for a different email address."
     case .reconnect: "Sign in again to authorize these sources."
     case .reload: "Saved settings changed. Reopen Mac Relay before editing accounts."
-    case .globalOff: "Turn on Messages Relay in Overview first."
+    case .globalOff: GoogleSync.recovery
     }
   }
 }

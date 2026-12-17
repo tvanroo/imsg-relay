@@ -78,12 +78,11 @@ public final class MCPStdioTransport: @unchecked Sendable {
 
   private let server: MCPServer
   private let inputHandle: FileHandle
-  private let outputHandle: FileHandle
+  private let output: MCPStdioOutput
   private let errorHandle: FileHandle
   private let verbose: Bool
   private let maxConcurrentRequests: Int
   private let maxLineBytes: Int
-  private let outputLock = NSLock()
 
   public init(
     server: MCPServer,
@@ -96,7 +95,7 @@ public final class MCPStdioTransport: @unchecked Sendable {
   ) {
     self.server = server
     self.inputHandle = inputHandle
-    self.outputHandle = outputHandle
+    self.output = MCPStdioOutput(handle: outputHandle)
     self.errorHandle = errorHandle
     self.verbose = verbose
     self.maxConcurrentRequests = max(1, maxConcurrentRequests)
@@ -116,7 +115,7 @@ public final class MCPStdioTransport: @unchecked Sendable {
         switch frame {
         case .oversizedLine:
           if let errorBytes = Self.oversizedRequestEnvelopeData() {
-            writeResponseFrame(errorBytes)
+            await output.write(MCPStdioReply(errorBytes))
           }
           logDiagnostic("rejected oversized request line")
 
@@ -129,8 +128,8 @@ public final class MCPStdioTransport: @unchecked Sendable {
               _ = await group.next()
               inFlight -= 1
             }
-            if let responseData = await server.handleLine(lineData) {
-              writeResponseFrame(responseData)
+            if let reply = await server.prepareLine(lineData) {
+              await output.write(reply)
             }
           } else {
             while inFlight >= maxConcurrentRequests {
@@ -139,8 +138,8 @@ public final class MCPStdioTransport: @unchecked Sendable {
             }
             inFlight += 1
             group.addTask { [server] in
-              if let responseData = await server.handleLine(lineData) {
-                self.writeResponseFrame(responseData)
+              if let reply = await server.prepareLine(lineData) {
+                await self.output.write(reply)
               }
             }
           }
@@ -287,29 +286,10 @@ extension MCPStdioTransport {
 
   // MARK: - Output & Helpers
 
-  private func writeResponseFrame(_ jsonBytes: Data) {
-    // Guarantee strict single-line framing on stdout.
-    guard !jsonBytes.isEmpty,
-      !jsonBytes.contains(0x0A),
-      !jsonBytes.contains(0x0D)
-    else {
-      return
-    }
-    var frame = Data()
-    frame.reserveCapacity(jsonBytes.count + 1)
-    frame.append(jsonBytes)
-    frame.append(0x0A)
-    outputLock.withLock {
-      try? outputHandle.write(contentsOf: frame)
-    }
-  }
-
   private func logDiagnostic(_ message: String) {
     guard verbose else { return }
     let line = Data("[mcp] \(message)\n".utf8)
-    outputLock.withLock {
-      try? errorHandle.write(contentsOf: line)
-    }
+    try? errorHandle.write(contentsOf: line)
   }
 
   private static func stripTrailingCR(_ data: Data) -> Data {

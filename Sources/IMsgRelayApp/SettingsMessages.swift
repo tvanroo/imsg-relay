@@ -38,6 +38,10 @@ private struct AccountTabView: View {
 
   var body: some View {
     Form {
+      Section {
+        GoogleSyncControl(vm: vm)
+      }
+
       Section("Primary account sources") {
         MessagesSourceControl(config: $vm.config, save: vm.saveConfig)
         Toggle("Apple Contacts → Google Contacts", isOn: $vm.config.enableContactEnrichmentSync)

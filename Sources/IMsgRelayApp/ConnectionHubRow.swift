@@ -124,12 +124,12 @@ extension MultiRelayConfig {
     for route: CopyRoute, enabled: Bool, connected: Bool, settings: RelayConfig
   ) -> [String] {
     var issues = [String]()
-    if !messagesGmailEnabled { issues.append("Turn on Messages Relay in Overview.") }
+    if !messagesGmailEnabled { issues.append(GoogleSync.recovery) }
     if !enabled {
       if route.to == .google("primary") || route.from == .google("primary") {
-        if route.from != .voicemail { issues.append("Resume Messages in Google accounts.") }
+        if route.from != .voicemail { issues.append("Choose Resume Primary in Backfill & Logs.") }
       } else {
-        issues.append("Resume this account in Google accounts.")
+        issues.append("Choose Enable in this Google account.")
       }
     }
     if !connected { issues.append("Sign in to this Google account.") }

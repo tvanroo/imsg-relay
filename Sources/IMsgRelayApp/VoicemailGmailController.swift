@@ -34,9 +34,8 @@ final class VoicemailGmailController: ObservableObject {
     @MainActor
     func blocker(_ vm: RelayViewModel) -> String? {
       guard !email.isEmpty else { return "Sign in to Google first." }
-      guard vm.multiConfig.messagesGmailEnabled, !vm.googleStopping else {
-        return "Turn on Messages Relay in Overview to resume Google routes."
-      }
+      guard vm.multiConfig.messagesGmailEnabled else { return GoogleSync.recovery }
+      guard !vm.googleStopping else { return "Google sync is stopping." }
       guard vm.multiConfig.routePolicy.permits(from: .voicemail, to: .google(id)) else {
         return "Review Voicemail permissions and pauses in Configure routes."
       }

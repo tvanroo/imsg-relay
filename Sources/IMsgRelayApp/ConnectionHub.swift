@@ -193,7 +193,7 @@ extension ConnectionHub {
     let address = config.userEmail.isEmpty ? "Primary account" : config.userEmail
     let state =
       !vm.multiConfig.messagesGmailEnabled
-      ? "Google off"
+      ? GoogleSync.offBadge
       : !enabled
         ? "Paused"
         : !connected ? "Sign in" : config.dryRun ? "Dry run" : running ? "Running" : "Stopped"
@@ -227,7 +227,8 @@ extension ConnectionHub {
       return [
         HubRow(
           id: prefix, scope: .google, icon: "envelope", tint: .blue, title: address,
-          detail: label + summary, status: accountStatus,
+          detail: label + summary,
+          status: vm.multiConfig.messagesGmailEnabled ? accountStatus : GoogleSync.offBadge,
           target: target, endpoint: account, guidance: voice?.guidance)
       ]
     }

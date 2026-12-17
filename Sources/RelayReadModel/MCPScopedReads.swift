@@ -92,9 +92,10 @@ struct MCPScopedReads: Sendable {
     if access.contacts, await checker.status(for: .contacts) != .authorized {
       throw MCPErrorPayload.consentChanged()
     }
-    let current = policy.snapshot()
+    let current = policy.freshSnapshot()
     guard current.policyVersion == access.version,
       current.generation(for: caller) == access.generation,
+      !access.contacts || current.isAllowed(source: .contacts, for: caller),
       current.effectiveSelection(for: caller, source: request.source) == request.selection
     else { throw MCPErrorPayload.consentChanged() }
     try request.checkDeadline()

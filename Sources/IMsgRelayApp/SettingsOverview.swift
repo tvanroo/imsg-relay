@@ -111,21 +111,11 @@ struct OverviewDashboardView: View {
           }
 
           Spacer()
-
-          Toggle(
-            "Messages Relay · All Google accounts",
-            isOn: Binding(
-              get: { vm.multiConfig.messagesGmailEnabled },
-              set: { enabled in
-                vm.multiConfig.messagesGmailEnabled = enabled
-                vm.googleRelaySwitchChanged()
-              })
-          )
-          .toggleStyle(.switch)
-          .disabled(
-            vm.changingGoogleSwitch || vm.googleBusy || vm.isAuthenticating || vm.isRunningSmokeTest
-              || vm.isSyncingContacts)
         }
+      }
+
+      RelayCard {
+        GoogleSyncControl(vm: vm)
       }
 
       RelayCard(

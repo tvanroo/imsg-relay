@@ -311,3 +311,56 @@ struct MCPPolicyAndTokenTests {
     #expect(itemObj["source"] as? String == "voice_memos")
   }
 }
+
+extension MCPPolicyAndTokenTests {
+  @Test("An unreadable policy cannot retain first-version grants", arguments: [false, true])
+  func firstVersionRevocation(remote: Bool) async throws {
+    let temp = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: temp) }
+    let file = temp.appendingPathComponent("mcp-policy.json")
+    let legacy = MCPPolicySnapshot(policyVersion: 1, local: [.messages], remote: [.messages])
+    try JSONEncoder().encode(legacy).write(to: file)
+    let store = MCPPolicyStore(fileURL: file)
+    let caller: MCPCallerKind =
+      remote
+      ? .remote(grantID: "grant", approvedSources: [.messages], previewAllowed: false)
+      : .local
+    let service = LiveReadModelService(
+      policyStore: store, fixtureBackend: InMemoryFixtureReadBackend())
+    #expect(store.snapshot().isAllowed(source: .messages, for: caller))
+    let check = service.makeReturnCheck(caller: caller)
+    try Data("{".utf8).write(to: file, options: .atomic)
+    #expect(store.reload().policyVersion == legacy.policyVersion)
+    #expect(store.lastLoadWasCorrupt)
+    await #expect(throws: MCPErrorPayload.consentChanged()) { try await check() }
+  }
+
+  @Test("Same-version edits are compared within the caller’s effective access")
+  func sameVersionScope() throws {
+    let preview = MCPPolicySnapshot(
+      local: [.photos, .notes], remote: [.photos, .notes], photoPreviewAllowed: true)
+    let remote = MCPCallerKind.remote(
+      grantID: "grant", approvedSources: [.photos], previewAllowed: true)
+    var changed = preview
+    changed.remote.remove(.notes)
+    #expect(changed.preservesAccess(of: preview, for: remote))
+    changed.remote.remove(.photos)
+    #expect(!changed.preservesAccess(of: preview, for: remote))
+    #expect(changed.preservesAccess(of: preview, for: .local))
+    changed = preview
+    changed.photoPreviewAllowed = false
+    #expect(!changed.preservesAccess(of: preview, for: remote))
+
+    let token = UUID().uuidString
+    let caller = MCPCallerKind.localAssistant(id: token, catalogRevision: .expanded)
+    let assistant = MCPAssistantIdentity.local(token: token)
+    var scoped = MCPPolicySnapshot(local: [.mail], localContentSources: [.mail])
+    scoped.grants[assistant] = MCPAssistantGrant(
+      revision: 1,
+      selections: [.mail: MCPResourceSelection(resourceIDs: ["A"], canReadContent: true)])
+    changed = scoped
+    changed.grants[assistant]?.selections[.mail]?.resourceIDs = ["B"]
+    #expect(!changed.preservesAccess(of: scoped, for: caller))
+    #expect(changed.preservesAccess(of: scoped, for: .local))
+  }
+}

@@ -37,12 +37,8 @@ struct GoogleAccountsView: View {
         .disabled(busy)
       }
 
-      if !vm.multiConfig.messagesGmailEnabled {
-        Label(
-          "All Google routes are off. Turn on Messages Relay in Overview to resume enabled accounts and copy missed messages.",
-          systemImage: "pause.circle"
-        )
-        .foregroundStyle(.orange)
+      RelayCard {
+        GoogleSyncControl(vm: vm)
       }
 
       if let error = vm.googleError, editing == nil {
@@ -68,8 +64,12 @@ struct GoogleAccountsView: View {
               Text(vm.config.userEmail.isEmpty ? "Primary account" : vm.config.userEmail)
                 .font(.headline)
                 .textSelection(.enabled)
-              Text(vm.isSignedIn ? vm.statusMessage : "Sign in on the Primary tab")
-                .foregroundStyle(.secondary)
+              Text(
+                vm.isSignedIn
+                  ? (vm.multiConfig.messagesGmailEnabled ? vm.statusMessage : GoogleSync.offBadge)
+                  : "Sign in on the Primary tab"
+              )
+              .foregroundStyle(.secondary)
             }
             Spacer()
             RelayPill(text: "Primary", tint: .blue)
@@ -141,8 +141,14 @@ struct GoogleAccountsView: View {
         }
         Spacer()
         RelayPill(
-          text: !connected ? "Sign in required" : account.isEnabled ? "Enabled" : "Off",
-          tint: !connected ? .orange : account.isEnabled ? .green : .secondary)
+          text: GoogleSync.accountBadge(
+            connected: connected, enabled: account.isEnabled,
+            syncing: vm.multiConfig.messagesGmailEnabled),
+          tint: !connected
+            ? .orange
+            : account.isEnabled && vm.multiConfig.messagesGmailEnabled ? .green : .secondary
+        )
+        .fixedSize()
       }
       let selection = VoicemailGmailController.shared.selection(for: account)
       Text(selection.googleSourceSummary)

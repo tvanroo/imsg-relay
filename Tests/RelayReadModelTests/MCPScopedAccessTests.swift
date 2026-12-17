@@ -427,3 +427,71 @@ extension MCPScopedAccessTests {
     #expect(store.snapshot().selections(for: other) == grant("A"))
   }
 }
+
+private actor ExternalPolicyChange: TCCAuthorizationChecking {
+  private var change: (@Sendable () throws -> Void)?
+
+  func onNextCheck(_ action: @escaping @Sendable () throws -> Void) {
+    change = action
+  }
+
+  func status(for source: MCPSource) async -> TCCAuthorizationStatus {
+    guard let change else { return .authorized }
+    self.change = nil
+    do {
+      try change()
+      return .authorized
+    } catch {
+      Issue.record(error)
+      return .denied
+    }
+  }
+}
+
+extension MCPScopedAccessTests {
+  @Test("Another writer revokes access during the final check", arguments: [false, true])
+  func externalReturnRevocation(remoteAccess: Bool) async throws {
+    let reader = try store()
+    defer { try? FileManager.default.removeItem(at: reader.fileURL) }
+    let caller = remoteAccess ? remote(1) : local
+    let assistant = try #require(caller.identity)
+    let approved = try reader.setSelections(grant("A"), for: assistant)
+    let writer = MCPPolicyStore(fileURL: reader.fileURL)
+    let permissions = ExternalPolicyChange()
+    let service = LiveReadModelService(
+      policyStore: reader, tccChecker: permissions,
+      fixtureBackend: InMemoryFixtureReadBackend(scopedRecords: [mail("first")]))
+    try await MCPReadBudget.$checks.withValue(MCPAuthorizationChecks()) {
+      let check = service.makeReturnCheck(caller: caller)
+      let result = try await service.listItems(source: .mail, limit: 1, cursor: nil, caller: caller)
+      #expect(result.items.count == 1)
+      #expect(reader.reload() == approved)
+      await permissions.onNextCheck { try writer.setSelections([:], for: assistant) }
+      await #expect(throws: MCPErrorPayload.consentChanged()) { try await check() }
+      #expect(writer.snapshot().policyVersion == approved.policyVersion)
+      #expect(!writer.snapshot().isAllowed(source: .mail, for: caller))
+    }
+  }
+
+  @Test("Revoke discovery and direct reads from a second store", arguments: [false, true])
+  func externalSourceRevocation(discover: Bool) async throws {
+    for source in [MCPSource.messages, .mail] {
+      let reader = try store([source])
+      defer { try? FileManager.default.removeItem(at: reader.fileURL) }
+      if source == .mail { try reader.setSelections(grant("A"), for: identity) }
+      let writer = MCPPolicyStore(fileURL: reader.fileURL)
+      let permissions = ExternalPolicyChange()
+      let service = LiveReadModelService(
+        policyStore: reader, tccChecker: permissions,
+        fixtureBackend: InMemoryFixtureReadBackend(scopedRecords: [mail("first")]))
+      await permissions.onNextCheck { try writer.setLocalEnabled(source, enabled: false) }
+      await #expect(throws: MCPErrorPayload.consentChanged()) {
+        if discover {
+          _ = try await service.listSources(caller: local)
+        } else {
+          _ = try await service.listItems(source: source, limit: 1, cursor: nil, caller: local)
+        }
+      }
+    }
+  }
+}

@@ -78,14 +78,14 @@ extension LiveReadModelService {
     let checks = MCPReadBudget.checks
     return { [policyStore] in
       try await checks?.verify()
+      let current = policyStore.freshSnapshot()
       try Task.checkCancellation()
       if let deadline = MCPReadBudget.deadline, ContinuousClock.now >= deadline {
         throw MCPErrorPayload.serviceUnavailable()
       }
-      let current = policyStore.snapshot()
-      guard expected.policyVersion == current.policyVersion,
-        expected.generation(for: caller) == current.generation(for: caller)
-      else { throw MCPErrorPayload.consentChanged() }
+      guard current.preservesAccess(of: expected, for: caller) else {
+        throw MCPErrorPayload.consentChanged()
+      }
     }
   }
 
@@ -115,11 +115,11 @@ extension LiveReadModelService {
       approved.append(MCPApprovedSourceEntry(source: source, canPreview: canPreview))
     }
     try await checks.verify()
+    let current = policyStore.freshSnapshot()
     try Task.checkCancellation()
-    let current = policyStore.snapshot()
-    guard current.policyVersion == policy.policyVersion,
-      current.generation(for: caller) == policy.generation(for: caller)
-    else { throw MCPErrorPayload.consentChanged() }
+    guard current.preservesAccess(of: policy, for: caller) else {
+      throw MCPErrorPayload.consentChanged()
+    }
     if caller.catalogRevision == .expanded && ContinuousClock.now >= deadline {
       throw MCPErrorPayload.serviceUnavailable()
     }
@@ -322,7 +322,11 @@ extension LiveReadModelService {
     expectedVersion: Int,
     requirePreview: Bool
   ) async throws {
-    let latest = policyStore.snapshot()
+    guard await tccChecker.status(for: source) == .authorized else {
+      throw MCPErrorPayload.tccRequired()
+    }
+    let latest = policyStore.freshSnapshot()
+    try Task.checkCancellation()
     guard latest.policyVersion == expectedVersion,
       latest.isAllowed(source: source, for: caller)
     else {
@@ -330,9 +334,6 @@ extension LiveReadModelService {
     }
     if requirePreview && !latest.isPhotoPreviewAllowed(for: caller, source: source) {
       throw MCPErrorPayload.consentChanged()
-    }
-    guard await tccChecker.status(for: source) == .authorized else {
-      throw MCPErrorPayload.tccRequired()
     }
   }
 

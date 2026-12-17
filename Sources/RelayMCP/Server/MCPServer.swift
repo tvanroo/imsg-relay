@@ -90,39 +90,54 @@ public actor MCPServer {
   }
 
   public func handleLine(_ lineData: Data) async -> Data? {
+    await prepareLine(lineData)?.resolve()
+  }
+
+  // The transport runs the last check only once the previous reply has finished
+  // writing. Parsing, tool execution and serialization can still run concurrently.
+  func prepareLine(_ lineData: Data) async -> MCPStdioReply? {
     let parsed: MCPJSONValue
     do {
       parsed = try MCPJSONValue.parse(lineData, rejectDuplicateKeys: true)
     } catch {
-      return try? makeErrorEnvelope(id: .null, code: -32700, message: "Parse error")
-        .serializedData()
+      return try? MCPStdioReply(
+        makeErrorEnvelope(id: .null, code: -32700, message: "Parse error").serializedData())
     }
     guard parsed["method"] == .string("tools/call"), let id = parsed["id"] else {
-      return try? await handleMessage(parsed)?.serializedData()
+      guard let bytes = try? await handleMessage(parsed)?.serializedData() else { return nil }
+      return MCPStdioReply(bytes)
     }
-    // A local frame is serialized separately from the size check in the tool handler.
-    // Recheck the same permissions after those bytes have been prepared for stdio.
     let deadline = ContinuousClock.now.advanced(by: configuration.requestTimeout)
-    return await MCPReadBudget.$checks.withValue(MCPAuthorizationChecks()) {
+    let checks = MCPAuthorizationChecks()
+    return await MCPReadBudget.$checks.withValue(checks) {
+      // Capture the same per-request override as dispatchRequest before any
+      // suspension. Invalid metadata never produces a structured success.
+      let version =
+        parsed["params"]?["_meta"]?[Self.metaProtocolVersionKey]?.stringValue
+        .flatMap(MCPProtocolVersion.init(rawValue:)) ?? activeProtocolVersion
       let caller = callerProvider()
       policyReloadHandler?()
       let verify = service.makeReturnCheck(caller: caller)
       guard let response = await handleMessage(parsed), let bytes = try? response.serializedData()
       else { return nil }
-      guard response["result"]?["structuredContent"] != nil else { return bytes }
-      do {
-        try await MCPRequestDeadline.run(until: deadline) {
-          self.policyReloadHandler?()
-          try await verify()
-          guard self.callerProvider() == caller else { throw MCPErrorPayload.consentChanged() }
+      guard response["result"]?["structuredContent"] != nil else { return MCPStdioReply(bytes) }
+      return MCPStdioReply {
+        do {
+          try await MCPReadBudget.$checks.withValue(checks) {
+            try await MCPRequestDeadline.run(until: deadline) {
+              self.policyReloadHandler?()
+              try await verify()
+              guard self.callerProvider() == caller else { throw MCPErrorPayload.consentChanged() }
+            }
+          }
+          return bytes
+        } catch {
+          if Task.isCancelled { return nil }
+          let payload = error as? MCPErrorPayload ?? .serviceUnavailable()
+          return try? await self.makeToolErrorEnvelope(
+            id: id, payload: payload, protocolVersion: version
+          ).serializedData()
         }
-        return bytes
-      } catch {
-        if Task.isCancelled { return nil }
-        let payload = error as? MCPErrorPayload ?? .serviceUnavailable()
-        return try? makeToolErrorEnvelope(
-          id: id, payload: payload, protocolVersion: activeProtocolVersion
-        ).serializedData()
       }
     }
   }

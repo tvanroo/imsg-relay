@@ -116,6 +116,24 @@ public struct MCPPolicySnapshot: Codable, Equatable, Sendable {
     return true
   }
 
+  // A missing or unreadable file resets to version 1. A restored file can also
+  // reuse a version. Compare effective permissions without depending on other grants.
+  func preservesAccess(of previous: Self, for caller: MCPCallerKind) -> Bool {
+    guard policyVersion == previous.policyVersion,
+      generation(for: caller) == previous.generation(for: caller)
+    else { return false }
+    return caller.catalogRevision.sources.allSatisfy { source in
+      if source.isExpanded {
+        return effectiveSelection(for: caller, source: source)
+          == previous.effectiveSelection(for: caller, source: source)
+      }
+      return isAllowed(source: source, for: caller)
+        == previous.isAllowed(source: source, for: caller)
+        && isPhotoPreviewAllowed(for: caller, source: source)
+          == previous.isPhotoPreviewAllowed(for: caller, source: source)
+    }
+  }
+
   public func isPhotoPreviewAllowed(
     for caller: MCPCallerKind,
     source: MCPSource = .photos
@@ -131,6 +149,13 @@ public struct MCPPolicySnapshot: Codable, Equatable, Sendable {
 
 public protocol MCPPolicyProviding: Sendable {
   func snapshot() -> MCPPolicySnapshot
+
+  /// Read the authoritative policy after the last asynchronous permission check.
+  func freshSnapshot() -> MCPPolicySnapshot
+}
+
+extension MCPPolicyProviding {
+  public func freshSnapshot() -> MCPPolicySnapshot { snapshot() }
 }
 
 public final class MCPPolicyStore: MCPPolicyProviding, @unchecked Sendable {
@@ -154,6 +179,9 @@ public final class MCPPolicyStore: MCPPolicyProviding, @unchecked Sendable {
   public func snapshot() -> MCPPolicySnapshot {
     lock.withLock { current }
   }
+
+  // The app and standalone CLI may hold distinct stores for the same policy file.
+  public func freshSnapshot() -> MCPPolicySnapshot { reload() }
 
   @discardableResult
   public func reload() -> MCPPolicySnapshot {
