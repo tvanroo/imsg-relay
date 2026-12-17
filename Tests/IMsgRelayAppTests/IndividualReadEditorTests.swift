@@ -7,10 +7,13 @@ import Testing
 
 @MainActor
 struct IndividualReadEditorTests {
-  private func fixture(_ root: URL) throws -> RelayMCPViewModel {
+  private func fixture(_ root: URL, fresh: Bool = false) throws -> RelayMCPViewModel {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    let store = MCPPolicyStore(fileURL: root.appendingPathComponent("policy.json"))
-    try store.setLocalSources([.messages, .contacts, .mail])
+    let file = root.appendingPathComponent("policy.json")
+    if !fresh {
+      try MCPPolicyStore(fileURL: file).setLocalSources([.messages, .contacts, .mail])
+    }
+    let store = MCPPolicyStore.appStore(at: file)
     return RelayMCPViewModel(
       policyStore: store,
       harnessService: HarnessInstallerService(
@@ -20,6 +23,70 @@ struct IndividualReadEditorTests {
       receiptStore: HarnessReceiptStore(fileURL: root.appendingPathComponent("receipts.json")),
       identityStore: DeviceIdentityStore(stateFileURL: root.appendingPathComponent("cloud.json")),
       cloudClient: MockCloudBridgeClient())
+  }
+
+  @Test func firstRunRequiresExplicitApprovalPerAssistant() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = try fixture(root, fresh: true)
+    try #require(model.policy.usesIndividualLocalAccess)
+    model.policy = try model.policyStore.setLocalSources([.messages])
+    await model.installHarness(.claudeDesktop)
+    await model.installHarness(.codexCLI)
+    let first = try #require(model.localIdentity(for: .claudeDesktop))
+    let second = try #require(model.localIdentity(for: .codexCLI))
+    #expect(first != second)
+    #expect(model.effectiveLocalSources(for: .claudeDesktop).isEmpty)
+    #expect(model.effectiveLocalSources(for: .codexCLI).isEmpty)
+    var draft = AssistantDraft(local: first, policy: model.policy)
+    draft.setAll(true, grant: nil, policy: model.policy)
+    #expect(draft.enabled == [.messages])
+    draft.changeRead(true, source: .notes, local: true)
+    let saved = await model.saveLocalAccess(
+      draft, harness: .claudeDesktop, identity: first, original: model.policy)
+    try #require(saved)
+    let reloaded = MCPPolicyStore.appStore(at: model.policyStore.fileURL).snapshot()
+    #expect(reloaded.localReadSources(for: first) == [.messages, .notes])
+    #expect(reloaded.localReadSources(for: second).isEmpty)
+    #expect(reloaded.localReadSources(for: nil).isEmpty)
+    #expect(reloaded.remote.isEmpty)
+  }
+
+  @Test func staleChecksCannotOutliveSourceOrAssistantRevocation() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = try fixture(root, fresh: true)
+    let harness = HarnessID.claudeDesktop
+    await model.installHarness(harness)
+    let id = try #require(model.localIdentity(for: harness))
+    var draft = AssistantDraft(local: id, policy: model.policy)
+    draft.changeRead(true, source: .messages, local: true)
+    let saved = await model.saveLocalAccess(
+      draft, harness: harness, identity: id, original: model.policy)
+    try #require(saved)
+    let original = model.policy
+    model.finishAssistantCheck([.messages], for: harness, identity: id, original: original)
+    #expect(model.assistantChecks[harness]?.contains("Messages") == true)
+    draft.changeRead(false, source: .messages, local: true)
+    let changed = await model.saveLocalAccess(
+      draft, harness: harness, identity: id, original: original)
+    try #require(changed)
+    #expect(model.assistantChecks[harness] == nil)
+    #expect(model.policy.policyVersion == original.policyVersion)
+    model.finishAssistantCheck([.messages], for: harness, identity: id, original: original)
+    #expect(model.assistantChecks[harness] == nil)
+    let beforeLimit = model.policy
+    model.finishAssistantCheck([], for: harness, identity: id, original: beforeLimit)
+    #expect(model.assistantChecks[harness] != nil)
+    let external = MCPPolicyStore.appStore(at: model.policyStore.fileURL)
+    try external.setLocalEnabled(.messages, enabled: false)
+    model.finishAssistantCheck([], for: harness, identity: id, original: beforeLimit)
+    #expect(model.assistantChecks[harness] == nil)
+    #expect(model.policy.local.isEmpty)
+    let beforeRemoval = model.policy
+    model.revokeLocalAccess(harness)
+    model.finishAssistantCheck(nil, for: harness, identity: id, original: beforeRemoval)
+    #expect(model.assistantChecks[harness] == nil)
   }
 
   @Test(arguments: [HarnessID.claudeDesktop, HarnessID.codexCLI])

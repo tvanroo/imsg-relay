@@ -135,9 +135,9 @@ private struct OnboardingStepThreeView: View {
       LocalMCPSourcesCard(vm: vm, mcpVM: mcpVM)
       if let error = mcpVM.mcpErrorMessage { Text(error).foregroundStyle(.orange) }
       RelayCard(
-        title: "Detected Local AI Clients",
+        title: "Local assistants",
         subtitle:
-          "Choose Review access for each assistant. Even Full content is read only. You control saved copies separately.",
+          "Choose what each assistant can read. Saved copies are separate.",
         systemImage: "server.rack",
         tint: .indigo
       ) {
@@ -151,19 +151,36 @@ private struct OnboardingStepThreeView: View {
         } else {
           VStack(alignment: .leading, spacing: 8) {
             ForEach(detected, id: \.harness) { item in
-              HStack {
-                Text(item.harness.displayName)
-                  .font(.subheadline)
-                Spacer()
-                if item.status == .configured {
-                  RelayPill(text: "Configured", tint: .green)
-                } else {
-                  Button("Install") {
-                    Task { await mcpVM.installHarness(item.harness) }
+              VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                  Text(item.harness.displayName).font(.subheadline.weight(.semibold))
+                  Spacer()
+                  switch item.status {
+                  case .configured:
+                    if mcpVM.effectiveLocalSources(for: item.harness).isEmpty {
+                      RelayPill(text: "Access off", tint: .secondary)
+                    } else {
+                      RelayPill(text: "Read only", tint: .green)
+                    }
+                  case .availableNotConfigured:
+                    Button("Install") {
+                      Task { await mcpVM.installHarness(item.harness) }
+                    }
+                    .disabled(mcpVM.harnessBusyID != nil)
+                    .controlSize(.small)
+                    .accessibilityLabel("Install Mac Relay for \(item.harness.displayName)")
+                  case .notInstalled, .conflict, .unsupportedRemote, .error:
+                    Text("Review in Connections → Local access").foregroundStyle(.secondary)
                   }
-                  .controlSize(.small)
+                }
+                if item.status == .configured {
+                  LocalAssistantAccess(detection: item, mcpVM: mcpVM, showLegacyMenu: false)
+                  if let note = mcpVM.connectionNote(for: item.harness) {
+                    Text(note).font(.caption).foregroundStyle(.secondary)
+                  }
                 }
               }
+              .padding(.vertical, 4)
             }
           }
         }

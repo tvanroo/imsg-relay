@@ -33,7 +33,14 @@ final class RelayMCPViewModel: ObservableObject {
   static let previewDemoTicket = "demo-ticket"
 
   // MARK: - Policy & Permissions
-  @Published var policy: MCPPolicySnapshot
+  @Published var policy: MCPPolicySnapshot {
+    didSet {
+      if policy != oldValue {
+        assistantChecks.removeAll()
+        serverProbeResult = nil
+      }
+    }
+  }
   @Published var sourceReadiness: [MCPSource: SourceReadiness] = [:]
   @Published var tccStatuses: [MCPSource: TCCAuthorizationStatus] = [:]
   @Published var fullDiskAccessGranted: Bool = false
@@ -42,7 +49,12 @@ final class RelayMCPViewModel: ObservableObject {
   @Published var mcpErrorMessage: String? = nil
 
   // MARK: - Local Harnesses
-  @Published var harnessDetections: [HarnessDetectionResult] = []
+  @Published var harnessDetections: [HarnessDetectionResult] = [] {
+    didSet {
+      if oldValue != harnessDetections { assistantChecks.removeAll() }
+    }
+  }
+  @Published var assistantChecks: [HarnessID: String] = [:]
   @Published var receiptsByHarness: [HarnessID: HarnessInstallReceipt] = [:]
   @Published var activePlan: HarnessInstallPlan? = nil {
     didSet {
@@ -131,7 +143,7 @@ final class RelayMCPViewModel: ObservableObject {
   nonisolated(unsafe) private var observerTokens: [NSObjectProtocol] = []
 
   init(
-    policyStore: MCPPolicyStore = MCPPolicyStore(),
+    policyStore: MCPPolicyStore = .appStore(),
     harnessService: HarnessInstallerService = HarnessInstallerService(),
     receiptStore: HarnessReceiptStore = HarnessReceiptStore(),
     identityStore: DeviceIdentityStore = DeviceIdentityStore(),

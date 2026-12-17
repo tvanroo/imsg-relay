@@ -61,11 +61,12 @@ extension SourceSetupGuide {
     """
   static let step12 =
     """
-    In shared mode, enabling this source under Access on this Mac lets all local clients read it. For individual \
-    choices, open Local AI clients → Review access → Separate access by assistant. Choose sources, then Save \
-    access → Separate and save. Unidentified clients lose access until you update them. For a remote assistant, \
-    open Cloud Bridge → Cloud permissions. Under Connected assistants, choose Edit access, allow the requested \
-    source and choose Save access.
+    In a new setup, each local assistant starts with access off. If your saved settings use shared mode, all local \
+    clients can read enabled shared sources. In step 3 of setup or under Local AI clients, choose Review access \
+    for the connected assistant. Choose this source and select Save access. To leave shared mode, choose Separate \
+    access by assistant, then Save access → Separate and save. Unidentified clients lose access until you update \
+    them. For a remote assistant, open Cloud Bridge → Cloud permissions. Under Connected assistants, choose Edit \
+    access, allow the source and select Save access.
     """
   static let step13 =
     """
@@ -262,8 +263,9 @@ extension SourceSetupGuide {
     """
   static let step52 =
     """
-    For a local assistant, find it under Local AI clients and choose Review access. For a remote assistant, open \
-    Connections → Cloud Bridge → Connected assistants and choose Edit access.
+    In a new setup, each local assistant starts with access off. In step 3 of setup or under Local AI clients, \
+    choose Review access for the connected assistant. For a remote assistant, open Connections → Cloud Bridge → \
+    Connected assistants and choose Edit access.
     """
   static let step53 =
     """

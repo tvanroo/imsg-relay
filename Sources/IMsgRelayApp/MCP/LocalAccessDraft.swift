@@ -27,6 +27,10 @@ extension AssistantDraft {
     if registering { policy.localAssistants[harness.rawValue] = identity }
     try prepare(&policy, remote: false)
     if policy.usesIndividualLocalAccess {
+      // Only an explicit local choice can raise a limit. Bulk reads stay within existing limits.
+      guard legacy.subtracting(policy.local).isSubset(of: LiveScopedReaders.supportedSources)
+      else { throw MCPErrorPayload.sourceDenied() }
+      policy.local.formUnion(legacy)
       try policy.setLocalReadSources(legacy, for: identity)
     }
     try policy.setLocalSelections(selections, for: identity)
@@ -77,7 +81,10 @@ extension RelayMCPViewModel {
         mcpErrorMessage = "The connection changed. Reopen this assistant and review its access."
         return false
       }
-      return saveLocal(draft, harness: harness, identity: identity, original: original)
+      guard saveLocal(draft, harness: harness, identity: identity, original: original)
+      else { return false }
+      harnessMessages[harness] = "Access saved. \(harness.restartHint)"
+      return true
     }
     guard let pending = localAccessDraft, pending.identity == identity else { return false }
     guard

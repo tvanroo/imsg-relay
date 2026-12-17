@@ -167,12 +167,20 @@ public final class MCPPolicyStore: MCPPolicyProviding, @unchecked Sendable {
   public let fileURL: URL
 
   private let lock = NSLock()
+  private let fallback: MCPPolicySnapshot
   private var current: MCPPolicySnapshot
   private var corruptOnLastLoad: Bool = false
 
-  public init(fileURL: URL = RelayCorePaths.mcpPolicyFile) {
+  /// The app starts with separate permissions when no usable policy exists.
+  /// A valid saved policy always wins, even if every shared source is off.
+  public init(
+    fileURL: URL = RelayCorePaths.mcpPolicyFile, individualAccessByDefault: Bool = false
+  ) {
     self.fileURL = fileURL
-    let loaded = Self.loadFromDisk(fileURL: fileURL)
+    var fallback = MCPPolicySnapshot.empty
+    if individualAccessByDefault { fallback.individualLocalReads = [:] }
+    self.fallback = fallback
+    let loaded = Self.loadFromDisk(fileURL: fileURL, fallback: fallback)
     self.current = loaded.snapshot
     self.corruptOnLastLoad = loaded.wasCorrupt
   }
@@ -191,7 +199,7 @@ public final class MCPPolicyStore: MCPPolicyProviding, @unchecked Sendable {
   @discardableResult
   public func reload() -> MCPPolicySnapshot {
     lock.withLock {
-      let loaded = Self.loadFromDisk(fileURL: fileURL)
+      let loaded = Self.loadFromDisk(fileURL: fileURL, fallback: fallback)
       current = loaded.snapshot
       corruptOnLastLoad = loaded.wasCorrupt
       return current
@@ -252,14 +260,7 @@ public final class MCPPolicyStore: MCPPolicyProviding, @unchecked Sendable {
   public func update(_ mutate: (inout MCPPolicySnapshot) throws -> Void) throws -> MCPPolicySnapshot
   {
     try lock.withLock {
-      // A stale settings window must not restore grants revoked by a different writer
-      // (including a downgrade that rewrote the legacy projection).
-      let persisted = Self.loadFromDisk(fileURL: fileURL)
-      guard persisted.snapshot == current, persisted.wasCorrupt == corruptOnLastLoad else {
-        current = persisted.snapshot
-        corruptOnLastLoad = persisted.wasCorrupt
-        throw MCPErrorPayload.consentChanged()
-      }
+      try checkCurrent()
       let previous = current
       var next = previous
       try mutate(&next)
@@ -295,27 +296,39 @@ public final class MCPPolicyStore: MCPPolicyProviding, @unchecked Sendable {
       if next == previous && FileManager.default.fileExists(atPath: fileURL.path)
         && !corruptOnLastLoad
       {
+        try checkCurrent()
         return current
       }
 
       try next.validate()
-      try Self.writeAtomically(next, to: fileURL)
+      try Self.writeAtomically(next, to: fileURL, verify: checkCurrent)
       current = next
       corruptOnLastLoad = false
       return next
     }
   }
 
+  // Compare the whole policy. Individual revocations need not change the global version.
+  private func checkCurrent() throws {
+    let persisted = Self.loadFromDisk(fileURL: fileURL, fallback: fallback)
+    guard persisted.snapshot == current, persisted.wasCorrupt == corruptOnLastLoad else {
+      current = persisted.snapshot
+      corruptOnLastLoad = persisted.wasCorrupt
+      throw MCPErrorPayload.consentChanged()
+    }
+  }
+
   private static let maxPolicyBytes = 16 * 1024 * 1024
 
-  private static func loadFromDisk(fileURL: URL) -> (snapshot: MCPPolicySnapshot, wasCorrupt: Bool)
+  private static func loadFromDisk(fileURL: URL, fallback: MCPPolicySnapshot)
+    -> (snapshot: MCPPolicySnapshot, wasCorrupt: Bool)
   {
     guard FileManager.default.fileExists(atPath: fileURL.path) else {
-      return (.empty, false)
+      return (fallback, false)
     }
     do {
       let descriptor = open(fileURL.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
-      guard descriptor >= 0 else { return (.empty, true) }
+      guard descriptor >= 0 else { return (fallback, true) }
       let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
       defer { try? handle.close() }
       var info = stat()
@@ -324,20 +337,22 @@ public final class MCPPolicyStore: MCPPolicyProviding, @unchecked Sendable {
         info.st_size <= maxPolicyBytes,
         let data = try handle.read(upToCount: Int(info.st_size)), data.count == info.st_size
       else {
-        return (.empty, true)
+        return (fallback, true)
       }
       let decoded = try JSONDecoder().decode(MCPPolicySnapshot.self, from: data)
       if info.st_mode & 0o077 != 0 && !MCPScopedPolicy(decoded).isEmpty {
-        return (.empty, true)
+        return (fallback, true)
       }
       return (decoded, false)
     } catch {
       // Fail closed to empty policy on unreadable or corrupt sidecar JSON.
-      return (.empty, true)
+      return (fallback, true)
     }
   }
 
-  private static func writeAtomically(_ snapshot: MCPPolicySnapshot, to fileURL: URL) throws {
+  private static func writeAtomically(
+    _ snapshot: MCPPolicySnapshot, to fileURL: URL, verify: () throws -> Void
+  ) throws {
     let dir = fileURL.deletingLastPathComponent()
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
@@ -397,6 +412,30 @@ public final class MCPPolicyStore: MCPPolicyProviding, @unchecked Sendable {
     }
     fdOpen = false
 
+    // Atomic rename changes the policy inode. Use an empty lock file per policy
+    // so unrelated settings in the same directory never delay or reject a save.
+    let lockURL = dir.appendingPathComponent(".\(fileURL.lastPathComponent).lock")
+    let writer = open(lockURL.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, mode)
+    guard writer >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+    defer { _ = close(writer) }
+    var info = stat()
+    guard fstat(writer, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
+      info.st_nlink == 1, info.st_size == 0, info.st_mode & 0o077 == 0
+    else { throw MCPErrorPayload.consentChanged() }
+    // A paused writer must never freeze the settings window. Retry from a fresh snapshot.
+    guard flock(writer, LOCK_EX | LOCK_NB) == 0 else {
+      if errno == EWOULDBLOCK { throw MCPErrorPayload.consentChanged() }
+      throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
+    defer { _ = flock(writer, LOCK_UN) }
+    // A second writer may have opened the old lock just before it was unlinked.
+    // Only a lock still bound to this path can authorize a commit.
+    var bound = stat()
+    guard lstat(lockURL.path, &bound) == 0, bound.st_ino == info.st_ino,
+      bound.st_dev == info.st_dev
+    else { throw MCPErrorPayload.consentChanged() }
+    defer { _ = unlink(lockURL.path) }
+    try verify()
     if rename(tempPath, fileURL.path) != 0 {
       throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
     }

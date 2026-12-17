@@ -4,6 +4,12 @@ import RelayCore
 import RelayMCP
 import RelayReadModel
 
+extension MCPPolicyStore {
+  static func appStore(at url: URL = RelayCorePaths.mcpPolicyFile) -> MCPPolicyStore {
+    MCPPolicyStore(fileURL: url, individualAccessByDefault: true)
+  }
+}
+
 // MARK: - Local Harness Management
 
 extension RelayMCPViewModel {
@@ -154,6 +160,7 @@ extension RelayMCPViewModel {
   func probeClient(_ harness: HarnessID) async {
     harnessBusyID = harness
     defer { harnessBusyID = nil }
+    assistantChecks[harness] = nil
     let result = await harnessService.probeClientRegistration(for: harness)
     switch result {
     case .notApplicable:
@@ -176,25 +183,44 @@ extension RelayMCPViewModel {
     }
   }
 
+  func connectionNote(for harness: HarnessID) -> String? {
+    assistantChecks[harness] ?? harnessMessages[harness]
+  }
+
   func probeAssistant(_ harness: HarnessID) async {
     guard let identity = localIdentity(for: harness) else { return }
+    let original = policy
+    assistantChecks[harness] = nil
     harnessBusyID = harness
     defer { harnessBusyID = nil }
     do {
       let sources = try await harnessService.probeAssistant(
         for: harness, expectedIdentity: identity)
-      guard localIdentity(for: harness) == identity else { return }
-      let names = sources.map(\.displayName).sorted().joined(separator: ", ")
-      harnessMessages[harness] =
-        names.isEmpty
-        ? "Connected. No sources are available. Check the assistant’s permissions."
-        : "Available to this assistant · " + names
+      finishAssistantCheck(sources, for: harness, identity: identity, original: original)
     } catch {
-      harnessMessages[harness] = "Couldn’t check this client. Re-scan and verify its configuration."
+      finishAssistantCheck(nil, for: harness, identity: identity, original: original)
     }
   }
 
+  func finishAssistantCheck(
+    _ sources: Set<MCPSource>?, for harness: HarnessID,
+    identity: MCPAssistantIdentity, original: MCPPolicySnapshot
+  ) {
+    policy = policyStore.reload()
+    guard policy == original, localIdentity(for: harness) == identity else { return }
+    guard let sources, sources.isSubset(of: effectiveLocalSources(for: harness)) else {
+      assistantChecks[harness] = "Couldn’t confirm access. Review this connection and try again."
+      return
+    }
+    let names = sources.map(\.displayName).sorted().joined(separator: ", ")
+    assistantChecks[harness] =
+      names.isEmpty
+      ? "Connected. No sources are available. Check the assistant’s permissions."
+      : "Available to this assistant · " + names
+  }
+
   func probeLocalMCPServer() async {
+    let original = policy
     isProbingServer = true
     defer { isProbingServer = false }
     do {
@@ -204,6 +230,8 @@ extension RelayMCPViewModel {
         source: source.rawValue,
         limit: 5
       )
+      policy = policyStore.reload()
+      guard policy == original, !policy.usesIndividualLocalAccess else { return }
       serverProbeResult = result
       mcpErrorMessage = nil
     } catch {

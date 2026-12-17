@@ -71,6 +71,7 @@ struct AssistantReadRow: View {
   var body: some View {
     let shared = local && !draft.individualLocalAccess
     let enabled = draft.legacy.contains(source)
+    let canRaise = local && LiveScopedReaders.isSupportedInBuild(source)
     VStack(alignment: .leading, spacing: 3) {
       HStack {
         Label(source.displayName, systemImage: source.systemImage)
@@ -91,9 +92,16 @@ struct AssistantReadRow: View {
             ? "Changing this sets separate access for local assistants."
             : "Applies to this connection."
         )
-        .disabled((!available || !requested) && !enabled)
+        .disabled((!requested || (!available && !canRaise)) && !enabled)
       }
-      if !requested || !available {
+      if !available && canRaise && requested {
+        Text(
+          enabled
+            ? "Saving also enables this source on this Mac. Other assistants still need approval."
+            : "Off on this Mac. Turn on here to allow this assistant to read it."
+        )
+        .font(.caption).foregroundStyle(.secondary)
+      } else if !requested || !available {
         Text(
           !requested
             ? "This assistant hasn’t requested access."
