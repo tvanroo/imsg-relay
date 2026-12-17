@@ -142,22 +142,29 @@ enum AssistantSetupPrompt {
     if let link, link.endpoint != endpoint || link.expires <= now || link.requiresActivation {
       return nil
     }
-    let browser =
-      link == nil
-      ? "I’ll enter the code in the browser on Mac Relay’s page."
-      : "Keep the full Server URL for OAuth. No manual code entry is needed."
     let exchange = url.deletingLastPathComponent().appendingPathComponent("pair/exchange")
     let status =
       trialEndsAt.map {
         "My 90-minute Cloud Bridge test drive ends at " + $0.ISO8601Format() + "."
       } ?? "My paid Cloud Bridge is connected."
-    let codeLabel =
-      link == nil ? "One-time setup code" : "One-time setup code for clients with private exchange"
     let scopes = [
       "mcp:read", request.requestsPhotoPreview ? "media:preview" : nil,
       request.requestsAssistantSend ? "assistant:send" : nil,
       request.requestsAssistantReceive ? "assistant:receive" : nil,
     ].compactMap { $0 }.joined(separator: " ")
+    if let link {
+      return """
+        Connect Mac Relay here. \(status) Reuse a working connection first. Otherwise use Streamable HTTP MCP \
+        with OAuth and PKCE. Keep the full Server URL for OAuth. Never browse it.
+        \(link.address)
+        If chat can’t add it, give one verified step for this app’s custom MCP settings and show the URL alone.
+        I’ll choose Confirm Mac and finish in the browser. No manual code entry for OAuth.
+        Built-in private exchange only (before \(deadline.ISO8601Format())): \(request.pairCode)
+        After private exchange, use only \(endpoint) for MCP. Never repeat the code, use it as a token or exchange it manually.
+        Setup details: \(String(endpoint.dropLast(4)))/docs → setupInfo.connection
+        Check tools/list and sources_list without opening items. Refresh after permission changes and resume my task.
+        """
+    }
     let check =
       request.requestsAssistantSend || request.requestsAssistantReceive
       ? "No shared sources is valid for messaging. Check assistant_routes when available. "
@@ -166,10 +173,10 @@ enum AssistantSetupPrompt {
       : "If no sources are shared, guide me to Cloud Bridge → Connected assistants → Edit access."
     return """
       Connect this assistant to my Mac Relay using Streamable HTTP MCP. \(status)
-      \(manualSetup(link?.address ?? endpoint))
+      \(manualSetup(endpoint))
       \(local)
-      \(codeLabel) (use before \(deadline.ISO8601Format())): \(request.pairCode)
-      Prefer OAuth with PKCE (\(scopes)). \(browser) \
+      One-time setup code (use before \(deadline.ISO8601Format())): \(request.pairCode)
+      Prefer OAuth with PKCE (\(scopes)). I’ll enter the code in the browser on Mac Relay’s page. \
       Mac Relay opens a review window on my Mac. Have me compare the \
       assistant address, choose Confirm Mac and return to the browser to select sources. Save the sign-in \
       using the client’s secure credential store so I can reconnect without this code.
