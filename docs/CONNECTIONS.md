@@ -35,6 +35,8 @@ For each assistant, you can share up to 250 Mail mailboxes, 250 Books titles and
 
 **Call History.** Mac Relay skips group calls, emergency calls and calls marked as junk. If a voicemail cannot be matched to one eligible Phone call, the call can still appear without a transcript. You can keep sharing calls while voicemail is unavailable. To check voicemail separately, open Phone on this Mac and confirm that a recording has synced.
 
+**Mail.** Choose the mailboxes this assistant can search. Search uses subjects, senders and mailbox names. With **Full content**, the assistant can also open eligible messages already on this Mac. If you see a subject without the message, open it in Mail and let it finish downloading. Mac Relay skips attachments and withholds the text if it finds conflicting copies or cannot verify the sender.
+
 **Safari.** Choose history for each profile separately. To share bookmarks, Reading List or iCloud tabs, select each one for that assistant. Mac Relay refreshes approved saved links on this Mac. A link may show only its website name. If tabs are still syncing, try again after Safari finishes. If a profile was replaced, review it again under **Customize Safari**.
 
 **Books.** If Books replaces its notes library, previously approved book details stay available. Open **Customize Books** and review the affected title. Choose whether to allow the current notes or highlights, then **Save access**. If the notes are still syncing, open Books and refresh the list when it finishes. If a request has too many highlights or notes, select fewer books or check **Book title** separately if enabled. Temporary titles and titles inside hidden or locked series stay out of results.

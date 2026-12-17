@@ -400,3 +400,67 @@ extension MailReaderTests {
     try await freshChecks.verify()
   }
 }
+
+extension MailReaderTests {
+  @Test func queuedBodyRequiresOneUnambiguousLocation() async throws {
+    let f = try await Fixture()
+    defer { try? FileManager.default.removeItem(at: f.root) }
+    try f.write("Content-Type: text/plain\r\n\r\nApproved")
+    let page = try await f.reader.page(f.full)
+    let key = try #require(page.records.first?.rawRecordKey)
+    let queued = MCPAuthorizationChecks()
+    let text = try await MCPReadBudget.$checks.withValue(queued) { try await f.lookup(key) }
+    #expect(text == "Approved")
+    try await queued.verify()
+    let copy = f.store.appendingPathComponent("\(UUID().uuidString)/Data/2/1/Messages/12345.emlx")
+    try FileManager.default.createDirectory(
+      at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try FileManager.default.copyItem(at: f.file, to: copy)
+    await #expect(throws: MCPErrorPayload.serviceUnavailable()) { try await queued.verify() }
+    #expect(try await f.lookup(key) == nil)
+  }
+
+  @Test func unknownMailGrantsDoNotAuthorizeReadback() async throws {
+    let f = try await Fixture()
+    defer { try? FileManager.default.removeItem(at: f.root) }
+    let page = try await f.reader.page(f.full)
+    let key = try #require(page.records.first?.rawRecordKey)
+    let mixed = ReaderFixture.request(.mail, ids: [f.inbox], fields: ["unknown"], full: true)
+    #expect(await f.reader.status(for: mixed.selection) == .restricted)
+    await #expect(throws: MCPErrorPayload.sourceDenied()) { try await f.reader.page(mixed) }
+    #expect(try await f.reader.read(rawRecordKey: key, request: mixed) == nil)
+  }
+
+  @Test(arguments: [
+    "PRAGMA user_version = 999",
+    "ALTER TABLE mailboxes ADD COLUMN privacy_state INTEGER DEFAULT 1",
+    "ALTER TABLE subjects ADD COLUMN sensitivity_level INTEGER DEFAULT 1",
+    "ALTER TABLE message_global_data ADD COLUMN is_revoked INTEGER DEFAULT 1",
+    "ALTER TABLE addresses ADD COLUMN is_confidential INTEGER DEFAULT 1",
+    "ALTER TABLE messages ADD COLUMN tombstone INTEGER DEFAULT 1",
+    "ALTER TABLE subjects RENAME TO old; CREATE TABLE subjects(ROWID INTEGER, subject TEXT); INSERT INTO subjects SELECT * FROM old",
+  ])
+  func unverifiedEnvelopeLayout(sql: String) async throws {
+    let f = try await Fixture()
+    defer { try? FileManager.default.removeItem(at: f.root) }
+    try ReaderFixture.database(f.index, sql)
+    #expect(await f.reader.status(for: f.full.selection) == .restricted)
+    await #expect(throws: ReaderError.unsupported) { try await f.reader.page(f.full) }
+  }
+
+  @Test func invalidDatesAndOversizedFieldsDoNotBlockOtherMail() async throws {
+    let f = try await Fixture()
+    defer { try? FileManager.default.removeItem(at: f.root) }
+    try ReaderFixture.database(
+      f.index,
+      """
+      INSERT INTO subjects VALUES(4,hex(zeroblob(800000)));
+      INSERT INTO messages VALUES (100,1,0,1,1,1,0,0,0,0),(101,1,1700000000000,1,1,1,0,0,0,0);
+      WITH RECURSIVE records(n) AS (SELECT 102 UNION ALL SELECT n+1 FROM records WHERE n<120)
+      INSERT INTO messages SELECT n,1,1800000000,4,1,1,0,0,0,0 FROM records;
+      """)
+    let page = try await f.reader.page(f.full)
+    #expect(page.records.count == 2)
+    #expect(page.nextCursor == nil)
+  }
+}

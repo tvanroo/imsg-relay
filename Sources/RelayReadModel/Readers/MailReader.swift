@@ -17,13 +17,19 @@ struct MailReader: SQLiteAccessProbing {
     self.root = root
   }
 
+  private func validScope(_ selection: MCPResourceSelection) -> Bool {
+    !selection.resourceIDs.isEmpty && selection.fields.isEmpty && selection.bookmarks.isEmpty
+  }
+
   func probeAccess(for selection: MCPResourceSelection?) async throws -> TCCAuthorizationStatus {
     let status = ReaderPrivacy.status([index])
     guard status == .authorized else { return status }
-    if let selection, selection.resourceIDs.count > MCPResourceSelection.maximumSelectedResources {
+    if let selection, !validScope(selection) || selection.exceedsLimit(for: .mail) {
       return .restricted
     }
-    let available = try EnvelopeIndex(index, selected: selection?.resourceIDs).mailboxes
+    let available = try EnvelopeIndex(
+      index, selected: selection?.resourceIDs, deadline: MCPReadBudget.cutoff
+    ).mailboxes
     guard let selection else { return .authorized }
     return available.contains(where: { selection.resourceIDs.contains($0.id) })
       ? .authorized : .restricted
@@ -40,7 +46,7 @@ struct MailReader: SQLiteAccessProbing {
 
   func page(_ request: MCPScopedReadRequest) async throws -> MCPScopedPage {
     try request.checkDeadline()
-    guard request.source == .mail, !request.selection.resourceIDs.isEmpty else {
+    guard request.source == .mail, validScope(request.selection) else {
       throw MCPErrorPayload.sourceDenied()
     }
     guard request.selection.resourceIDs.count <= MCPResourceSelection.maximumSelectedResources
@@ -84,7 +90,8 @@ struct MailReader: SQLiteAccessProbing {
   {
     try request.checkDeadline()
     let key = rawRecordKey.split(separator: ":")
-    guard request.source == .mail, request.selection.canReadContent, key.count == 3,
+    guard request.source == .mail, validScope(request.selection), request.selection.canReadContent,
+      key.count == 3,
       request.selection.resourceIDs.count <= MCPResourceSelection.maximumSelectedResources,
       request.selection.resourceIDs.contains(String(key[0])), let id = Int64(key[1]), id > 0
     else { return nil }
@@ -107,10 +114,15 @@ struct MailReader: SQLiteAccessProbing {
         body = try MailMIME.extract(
           bytes, messageID: envelope.messageID, sender: envelope.sender, deadline: request.deadline)
         if body != nil {
-          guard (try? ReaderPrivacy.fileVersion(file)) == version else { return nil }
-          MCPReadBudget.checks?.requireInput {
-            guard try ReaderPrivacy.fileVersion(file) == version else { throw ReaderError.busy }
+          // An unchanged file can become ambiguous if a second copy
+          // appears while the reply is queued.
+          let validate: @Sendable () throws -> Void = { [root] in
+            guard box.messageFile(id, under: root) == file,
+              try ReaderPrivacy.fileVersion(file) == version
+            else { throw ReaderError.busy }
           }
+          try validate()
+          MCPReadBudget.checks?.requireInput { try validate() }
         }
       } catch MailMIME.Failure.protectedMessage {
         return nil
@@ -138,6 +150,7 @@ private struct EnvelopeIndex {
     throws
   {
     db = try ReadOnlyStore(index, deadline: deadline)
+    guard db.userVersion == 0 else { throw ReaderError.unsupported }
     try db.require(
       "messages",
       columns: [
@@ -149,7 +162,16 @@ private struct EnvelopeIndex {
     try db.require("mailboxes", columns: ["url"])
     let columns = try db.columns("messages")
     // Apple Mail V10 flags 1 << 1 (deleted) and 1 << 3 (encrypted).
-    var eligibility = ["typeof(m.flags) = 'integer'", "m.flags >= 0", "(m.flags & 10) = 0"]
+    var eligibility = [
+      "typeof(m.flags) = 'integer'", "m.flags >= 0", "(m.flags & 10) = 0",
+      "m.ROWID > 0", "typeof(m.date_received) IN ('integer','real')",
+      "m.date_received > 0 AND m.date_received < 253402300800",
+      "typeof(m.mailbox) = 'integer'", "typeof(m.sender) = 'integer'",
+      "typeof(m.subject) = 'integer'", "typeof(m.global_message_id) = 'integer'",
+      "typeof(s.subject) = 'text' AND length(CAST(s.subject AS BLOB)) BETWEEN 1 AND 8192",
+      "typeof(a.address) = 'text' AND length(CAST(a.address AS BLOB)) BETWEEN 1 AND 320",
+      "typeof(g.message_id_header) = 'text' AND length(CAST(g.message_id_header AS BLOB)) BETWEEN 1 AND 998",
+    ]
     for (alias, table) in [
       ("m", "messages"), ("s", "subjects"), ("a", "addresses"), ("g", "message_global_data"),
     ] {
@@ -209,21 +231,42 @@ private struct EnvelopeIndex {
   private static func safetyPredicates(_ db: ReadOnlyStore, table: String, alias: String) throws
     -> [String]
   {
+    // Every join uses SQLite's unique row identity. Reject shadow columns
+    // unless ROWID is itself the INTEGER PRIMARY KEY alias of the table.
+    let columns = try db.columns(table)
+    guard
+      try db.rows(
+        "SELECT 1 FROM pragma_table_list(?) WHERE schema = 'main' AND type = 'table' AND wr = 0",
+        [.text(table)]
+      ).count == 1
+    else { throw ReaderError.unsupported }
+    if columns.contains("ROWID") {
+      let keys = try db.rows(
+        "SELECT name, upper(type) AS type FROM pragma_table_info(?) WHERE pk > 0 LIMIT 2",
+        [.text(table)])
+      guard keys.count == 1, keys.first?.string("name")?.uppercased() == "ROWID",
+        keys.first?.string("type") == "INTEGER",
+        try db.rows(
+          "SELECT 1 FROM pragma_index_list(?) WHERE origin = 'pk' LIMIT 1", [.text(table)]
+        ).isEmpty
+      else { throw ReaderError.unsupported }
+    }
     let markers = [
       "DELET", "HIDDEN", "HIDE", "VISIB", "CRYPT", "LOCK", "TRASH", "EXPIR",
-      "PROTECT", "PRIVATE", "SENSITIVE", "RESTRICT", "SECUR", "REDACT",
+      "PROTECT", "PRIV", "SENSITIV", "RESTRICT", "SECUR", "REDACT",
+      "CONFIDENTIAL", "TOMBSTONE", "REVOK", "DISAPPEAR", "PURGE",
     ]
     let denied = [
       "DELETED", "HIDDEN", "ENCRYPTED", "LOCKED", "TRASHED", "EXPIRED", "PROTECTED", "PRIVATE",
       "RESTRICTED",
     ]
     var checks = [String]()
-    for name in try db.columns(table).sorted() where markers.contains(where: { name.contains($0) })
-    {
+    for name in columns.sorted() where markers.contains(where: { name.contains($0) }) {
       if table == "mailboxes" && name == "DELETED_COUNT" { continue }
       let flag = name.hasPrefix("IS_") ? String(name.dropFirst(3)) : name
       guard flag == "VISIBLE" || denied.contains(flag) else { throw ReaderError.unsupported }
-      checks.append("\(alias).\(name) = \(flag == "VISIBLE" ? 1 : 0)")
+      checks.append(
+        "typeof(\(alias).\(name)) = 'integer' AND \(alias).\(name) = \(flag == "VISIBLE" ? 1 : 0)")
     }
     return checks
   }
@@ -318,7 +361,7 @@ private struct MailEnvelope {
   }
 }
 
-private struct MailBox {
+private struct MailBox: Sendable {
   let rowID: Int64
   let id: String
   let label: String
@@ -389,6 +432,10 @@ private struct MailBox {
         let file = data.appendingPathComponent("Messages/\(rowID).emlx")
         do {
           _ = try ReaderPrivacy.regularFile(file)
+          // Recheck the entire path, including on queued replies.
+          let descriptor = open(file.path, O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK)
+          guard descriptor >= 0 else { return nil }
+          close(descriptor)
           guard match == nil else { return nil }
           match = file
         } catch ReaderError.unavailable {
