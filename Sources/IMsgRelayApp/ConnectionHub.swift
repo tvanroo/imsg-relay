@@ -27,6 +27,8 @@ private struct HubRow: Identifiable {
   var destination: String? = nil
   var twoWay = false
   var endpoint: CopyEndpoint?
+  var opensRoutes = false
+  var guidance: String?
 
   func matches(_ search: String) -> Bool {
     [title, destination ?? "", scope.rawValue, detail, status].joined(separator: " ")
@@ -119,7 +121,7 @@ struct ConnectionHub: View {
                   HStack(spacing: 8) {
                     Button {
                       if flows, let endpoint = row.endpoint,
-                        ["Blocked", "Manual"].contains(row.status)
+                        row.opensRoutes || ["Blocked", "Manual"].contains(row.status)
                       {
                         selectedEndpoint = endpoint
                       } else {
@@ -200,7 +202,7 @@ extension ConnectionHub {
         account.config, id: account.id.uuidString, name: account.name,
         connected: vm.googleConnected.contains(account.id), enabled: account.isEnabled,
         running: vm.googleServices[account.id] != nil,
-        voicemailSelected: voicemail.selection(for: account).hasVoicemail)
+        destination: account)
     }
     rows += archiveRows()
     rows += assistantRows()
@@ -209,7 +211,7 @@ extension ConnectionHub {
 
   private func googleRows(
     _ config: RelayConfig, id: String, name: String, connected: Bool,
-    enabled: Bool, running: Bool, voicemailSelected: Bool? = nil
+    enabled: Bool, running: Bool, destination: GoogleDestination? = nil
   ) -> [HubRow] {
     let target = EditorTarget(.messagesGmail, id)
     let address = config.userEmail.isEmpty ? "Primary account" : config.userEmail
@@ -222,34 +224,29 @@ extension ConnectionHub {
     let prefix = "google/" + id
     let label = name.isEmpty ? "" : name + " · "
     let account = CopyEndpoint.google(id)
-    let copyVoicemail =
-      voicemailSelected ?? voicemail.isEnabled(email: config.userEmail, accountID: id)
+    let voice = voicemail.flowStatus(.init(account: destination, config: config), vm: vm)
     let policy = vm.multiConfig.routePolicy
-    let voicemailState =
-      !vm.multiConfig.messagesGmailEnabled
-      ? "Google off"
-      : !enabled && id != "primary"
-        ? "Paused"
-        : !connected ? "Sign in" : config.dryRun ? "Dry run" : "Enabled"
     func status(_ source: CopyEndpoint, to destination: CopyEndpoint? = nil) -> String {
       let issues = policy.blockers(for: CopyRoute(from: source, to: destination ?? account))
       if issues == [.paused] { return "Paused" }
       return issues.isEmpty ? state : "Blocked"
     }
     if !flows {
-      let summary =
+      let hasOtherSources =
         config.relayIMessages || config.relaySMS || config.enableContactEnrichmentSync
-        ? config.sourceSummary + (copyVoicemail ? " · Voicemail" : "")
-        : copyVoicemail ? "Voicemail" : "No sources selected"
+      let summary =
+        hasOtherSources
+        ? config.sourceSummary + (voice != nil ? " · Voicemail" : "")
+        : voice != nil ? "Voicemail" : "No sources selected"
+      let accountStatus =
+        hasOtherSources
+        ? (voice?.guidance == nil ? state : "Check voicemail")
+        : voice?.badge ?? state
       return [
         HubRow(
           id: prefix, scope: .google, icon: "envelope", tint: .blue, title: address,
-          detail: label + summary,
-          status: copyVoicemail && !config.relayIMessages && !config.relaySMS
-            && !config.enableContactEnrichmentSync
-            ? (policy.permits(from: .voicemail, to: account) ? voicemailState : status(.voicemail))
-            : state,
-          target: target, endpoint: account)
+          detail: label + summary, status: accountStatus,
+          target: target, endpoint: account, guidance: voice?.guidance)
       ]
     }
     var rows: [HubRow] = []
@@ -261,18 +258,18 @@ extension ConnectionHub {
         HubRow(
           id: prefix + "/messages", scope: .google, icon: "bubble.left.and.bubble.right",
           tint: .blue, title: "Messages", detail: label + delivery + " · " + messages.sourceSummary,
-          status: status(.messages), target: target, destination: address, endpoint: account))
+          status: status(.messages), target: target, destination: address, endpoint: account,
+          opensRoutes: policy.paused.contains(CopyRoute(from: .messages, to: account))))
     }
-    if copyVoicemail {
+    if let voice {
       let transport = config.gmailTransport == .imapAppPassword ? "IMAP" : "Gmail API"
-      let allowed = policy.permits(from: .voicemail, to: account)
-      let copyState = allowed ? voicemailState : status(.voicemail)
       rows.append(
         HubRow(
           id: prefix + "/voicemail", scope: .google, icon: "recordingtape",
           tint: .indigo, title: "Voicemail",
           detail: label + transport + " · " + config.voicemailLabel,
-          status: copyState, target: target, destination: address, endpoint: account))
+          status: voice.badge, target: target, destination: address, endpoint: account,
+          opensRoutes: voice.opensRoutes, guidance: voice.guidance))
     }
     if config.enableContactEnrichmentSync {
       rows.append(
@@ -280,14 +277,16 @@ extension ConnectionHub {
           id: prefix + "/contacts", scope: .google, icon: "person.crop.circle",
           tint: .green, title: "Contacts",
           detail: label + "Google Contacts · Independent of chat filters",
-          status: status(.contacts), target: target, destination: address, endpoint: account))
+          status: status(.contacts), target: target, destination: address, endpoint: account,
+          opensRoutes: policy.paused.contains(CopyRoute(from: .contacts, to: account))))
       if config.enableTwoWayContactSync {
         rows.append(
           HubRow(
             id: prefix + "/contacts-import", scope: .google, icon: "person.crop.circle",
             tint: .green, title: address, detail: label + "Google Contacts changes",
             status: status(account, to: .contacts), target: target, destination: "Contacts",
-            endpoint: account))
+            endpoint: account,
+            opensRoutes: policy.paused.contains(CopyRoute(from: account, to: .contacts))))
       }
     }
     return rows
@@ -322,15 +321,20 @@ extension ConnectionHub {
         let photo = source == .photos
         let role = photo ? (primary ? "Primary archive" : "Additional copy") : "Backup"
         let state = archiveState(source, dest: dest)
+        let routePaused =
+          state == "Paused"
+          && config.routePolicy.paused.contains(
+            CopyRoute(from: source.endpoint, to: .storage(dest.id)))
         rows.append(
           HubRow(
             id: "storage/" + dest.id + "/" + source.rawValue, scope: .archive,
             icon: dest.kind.systemImage, tint: dest.kind.tintColor, title: source.rawValue,
-            detail: state == "Paused" && vm.photosBackupPaused && photo
+            detail: !routePaused && state == "Paused" && vm.photosBackupPaused && photo
               ? "Open to resume the photo backup" : role + " · " + dest.kind.displayName,
             status: state,
-            target: EditorTarget(.archiveFlows), destination: dest.name, endpoint: .storage(dest.id)
-          ))
+            target: EditorTarget(.archiveFlows), destination: dest.name,
+            endpoint: .storage(dest.id),
+            opensRoutes: routePaused, guidance: routePaused ? "Open Routes to resume." : nil))
       }
       if reverse {
         rows.append(
@@ -465,6 +469,10 @@ private struct HubRowView: View {
         .font(.headline).fixedSize(horizontal: false, vertical: true)
         Text(row.detail).foregroundStyle(.secondary).font(.callout)
           .fixedSize(horizontal: false, vertical: true)
+        if let guidance = row.guidance {
+          Text(guidance).font(.callout).foregroundStyle(.primary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
       }
       Spacer()
       RelayPill(

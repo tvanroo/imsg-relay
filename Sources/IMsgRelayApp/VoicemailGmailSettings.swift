@@ -13,6 +13,7 @@ struct VoicemailGmailSettings: View {
   @State private var expanded = false
   @State private var busy = false
   @State private var preview: VoicemailHistoryPreview?
+  @State private var lastBatch: VoicemailHistoryPreview?
   @State private var operationIssue: String?
   @State private var confirmRetry = false
   @StateObject private var player = VoicemailReviewPlayer()
@@ -101,6 +102,9 @@ struct VoicemailGmailSettings: View {
             }))
         if let progress {
           Text("\(progress.confirmed) sent · \(progress.pending) pending")
+          if progress.hasMore {
+            Text("Mac Relay checks older voicemail in batches.").foregroundStyle(.secondary)
+          }
           if let reference = progress.uncertainReference { uncertainty(reference) }
           if let review = progress.needsReview { reviewControls(review) }
         }
@@ -108,10 +112,14 @@ struct VoicemailGmailSettings: View {
         Button("Check now") { run { current in await controller.refresh(current, vm: vm) } }
       }.padding(.top, 6).disabled(busy)
     }
+    .onChange(of: needsReview, initial: true) { _, value in
+      if value { expanded = true }
+    }
   }
 
   private func reset() {
     preview = nil
+    lastBatch = nil
     operationIssue = nil
     player.stop()
   }
@@ -139,24 +147,50 @@ struct VoicemailGmailSettings: View {
       Text(
         "\(preview.count) earlier voicemails · About \(size) · \(consent.reviewAudio ? "Review each recording" : "Transcripts only")"
       )
-      HStack {
-        Button("Copy earlier voicemails") {
-          run { current in
-            guard controller.consent(current) == consent, current.blocker(vm) == nil else { return }
-            try await controller.archive(current).approve(preview, consent: consent)
-            self.preview = nil
-            await controller.refresh(current, vm: vm)
-          }
-        }.disabled(preview.count == 0)
-        Button("Cancel") { self.preview = nil }
+      if preview.hasMore {
+        Text("This is one batch. You can review older voicemail separately.")
+          .foregroundStyle(.secondary)
       }
-    } else {
-      Button("Preview earlier voicemails…") {
-        run { current in
-          preview = try await controller.archive(current).preview(
-            consent: consent, allowed: controller.recheck(current, vm: vm, consent: consent))
+      HStack {
+        if preview.count > 0 {
+          Button(preview.hasMore ? "Copy this batch" : "Copy earlier voicemails") {
+            run { current in
+              guard controller.consent(current) == consent, current.blocker(vm) == nil else {
+                return
+              }
+              try await controller.archive(current).approve(preview, consent: consent)
+              self.preview = nil
+              lastBatch = preview.hasMore ? preview : nil
+              await controller.refresh(current, vm: vm)
+            }
+          }
+        }
+        if preview.hasMore {
+          Button(preview.count > 0 ? "Skip to older voicemail" : "Check older voicemail") {
+            loadPreview(consent, after: preview)
+          }
+        }
+        Button("Cancel") {
+          self.preview = nil
+          lastBatch = nil
         }
       }
+    } else {
+      Button(lastBatch == nil ? "Preview earlier voicemails…" : "Preview next batch…") {
+        loadPreview(consent, after: lastBatch)
+      }
+    }
+  }
+
+  private func loadPreview(
+    _ consent: VoicemailCopyConsent, after previous: VoicemailHistoryPreview?
+  ) {
+    run { current in
+      let check = controller.recheck(current, vm: vm, consent: consent)
+      let result = try await controller.archive(current).preview(
+        consent: consent, after: previous, allowed: check)
+      guard await check() else { return }
+      preview = result
     }
   }
 

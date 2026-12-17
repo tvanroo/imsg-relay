@@ -143,6 +143,65 @@
       #expect(await client.copies.count == 1)
     }
 
+    @Test func audioPreferencePreservesHistoryButInvalidatesOldApprovals() async throws {
+      let fixture = try VoicemailFixture()
+      defer { fixture.cleanup() }
+      let encoder = JSONEncoder()
+      let decoder = JSONDecoder()
+      let original = VoicemailCopyConsent(reviewAudio: true)
+      let saved = try encoder.encode(original)
+      #expect(!String(decoding: saved, as: UTF8.self).contains("historyAuthorization"))
+      let legacy = try decoder.decode(VoicemailCopyConsent.self, from: saved)
+      let mailbox = SyntheticMailbox()
+      let first = try archive(fixture)
+      let preview = try await first.preview(consent: legacy, allowed: { true })
+      try await first.approve(preview, consent: legacy)
+      let queued = try await process(first, mailbox, legacy)
+      let review = try #require(queued.needsReview)
+      await first.decide(review, approvedDigest: nil)
+      let textOnly = legacy.reviewingAudio(false)
+      let again = textOnly.reviewingAudio(true)
+      #expect(again.since == legacy.since && again.revision != legacy.revision)
+      #expect(again.reviewingAudio(true) == again)
+      await #expect(throws: VoicemailGmailArchive.Failure.self) {
+        try await first.approve(preview, consent: again)
+      }
+      let fresh = try await process(first, mailbox, again)
+      #expect(fresh.needsReview != nil && fresh.needsReview != review)
+      #expect(await mailbox.copies.isEmpty)
+
+      let restored = try decoder.decode(
+        VoicemailCopyConsent.self, from: encoder.encode(again.reviewingAudio(false)))
+      let resumed = try archive(fixture, create: false)
+      let remaining = try await resumed.preview(consent: restored, allowed: { true })
+      #expect(remaining.count == 0)
+      #expect(try await process(resumed, mailbox, restored).confirmed == 1)
+      #expect(try await process(resumed, mailbox, restored).confirmed == 1)
+      #expect(await mailbox.copies.count == 1)
+      let mime = String(decoding: try #require(await mailbox.copies.first), as: UTF8.self)
+      #expect(!mime.contains("Content-Disposition: attachment"))
+    }
+
+    @Test func freshConsentCannotInheritHistoryEvenIfQueueCleanupFailed() async throws {
+      let fixture = try VoicemailFixture()
+      defer { fixture.cleanup() }
+      let first = try archive(fixture)
+      let mailbox = SyntheticMailbox()
+      let original = VoicemailCopyConsent(reviewAudio: true)
+      let preview = try await first.preview(consent: original, allowed: { true })
+      try await first.approve(preview, consent: original)
+      let enabledAgain = VoicemailCopyConsent(since: original.since, reviewAudio: false)
+      let resumed = try archive(fixture, create: false)
+      #expect(try await process(resumed, mailbox, enabledAgain).confirmed == 0)
+      #expect(await mailbox.copies.isEmpty)
+      let pending = try await resumed.preview(consent: enabledAgain, allowed: { true })
+      #expect(pending.count == 1)
+      try await resumed.approve(pending, consent: enabledAgain)
+      try await resumed.cancelHistory()
+      #expect(try await process(resumed, mailbox, enabledAgain.reviewingAudio(true)).pending == 0)
+      #expect(await mailbox.copies.isEmpty)
+    }
+
     @Test func ambiguousNeverReplaysAndDefinitePreflightFailureRetries() async throws {
       let fixture = try VoicemailFixture()
       defer { fixture.cleanup() }
@@ -282,6 +341,100 @@
       account.config.oauthClientID = "synthetic"
       try GoogleDestinationsStore.validate([account], primaryEmail: "")
       #expect(account.requiresGoogleOAuth && !account.usesIMAPForMessages && !account.hasMessages)
+    }
+  }
+
+  extension VoicemailGmailTests {
+    private func insertExcludedRows(_ fixture: VoicemailFixture, from first: Int, through last: Int)
+      throws
+    {
+      try ReaderFixture.database(
+        fixture.source.database,
+        """
+        WITH RECURSIVE newer(n) AS (
+          VALUES(\(first)) UNION ALL SELECT n+1 FROM newer WHERE n < \(last)
+        )
+        INSERT INTO ZSTOREDMESSAGE
+        SELECT n, CAST(printf('record%010d', n) AS BLOB), CAST(printf('call%012d', n) AS BLOB),
+               ZDATECREATED+n, ZDURATION, ZMESSAGETYPE, ZMAILBOXTYPE, ZDATECREATED+n+60,
+               ZISSENSITIVE, ZPROVIDER, ZFROM, ZFILETYPE, ZTRANSCRIPT
+        FROM newer CROSS JOIN ZSTOREDMESSAGE WHERE Z_PK=1
+        """)
+    }
+
+    @Test func waitingForAudioReviewDoesNotStarveNewlyReadyTranscripts() async throws {
+      let fixture = try VoicemailFixture()
+      defer { fixture.cleanup() }
+      try insertExcludedRows(fixture, from: 2, through: 10001)
+      try ReaderFixture.database(
+        fixture.source.database,
+        "UPDATE ZSTOREDMESSAGE SET ZDATEDELETED=NULL WHERE Z_PK=9976")
+      let consent = VoicemailCopyConsent(since: .distantPast, reviewAudio: true)
+      let client = SyntheticMailbox()
+      let waiting = try archive(fixture, pending: true)
+      let first = try await process(waiting, client, consent)
+      #expect(first.hasMore && first.pending == 1)
+      let store = try archive(fixture, create: false)
+      let next = try await process(store, client, consent)
+      let review = try #require(next.needsReview)
+      let ready = try await process(store, client, consent)
+      #expect(ready.needsReview == review)
+      #expect(ready.confirmed == 1)
+      #expect(await client.copies.count == 1)
+      await store.decide(review, approvedDigest: nil)
+      let completed = try await process(store, client, consent)
+      #expect(completed.confirmed == 2 && completed.needsReview == nil)
+      #expect(await client.copies.count == 2)
+    }
+
+    @Test func newArrivalsPastOnePageAreDeliveredDuringOlderAudioReview() async throws {
+      let fixture = try VoicemailFixture()
+      defer { fixture.cleanup() }
+      try insertExcludedRows(fixture, from: 2, through: 10001)
+      let consent = VoicemailCopyConsent(since: .distantPast, reviewAudio: true)
+      let client = SyntheticMailbox()
+      let store = try archive(fixture)
+      #expect(try await process(store, client, consent).hasMore)
+      let next = try await process(store, client, consent)
+      #expect(next.needsReview != nil)
+      // One new transcript with no recording, followed by 25 deleted records.
+      try insertExcludedRows(fixture, from: 10002, through: 10027)
+      try ReaderFixture.database(
+        fixture.source.database,
+        "UPDATE ZSTOREDMESSAGE SET ZDATEDELETED=NULL WHERE Z_PK=10002")
+      let newest = try await process(store, client, consent)
+      #expect(newest.needsReview == next.needsReview)
+      #expect(newest.confirmed == 1)
+      #expect(await client.copies.count == 1)
+    }
+
+    @Test func historyContinuesPastTenThousandExcludedRowsAcrossRestart() async throws {
+      let fixture = try VoicemailFixture()
+      defer { fixture.cleanup() }
+      try insertExcludedRows(fixture, from: 2, through: 10001)
+      let consent = VoicemailCopyConsent(reviewAudio: false)
+      let client = SyntheticMailbox()
+      let store = try archive(fixture)
+      let first = try await store.preview(consent: consent, allowed: { true })
+      #expect(first.hasMore && first.count == 0 && first.estimatedBytes == 0)
+      await #expect(throws: VoicemailGmailArchive.Failure.self) {
+        _ = try await store.preview(
+          consent: consent.reviewingAudio(true), after: first, allowed: { true })
+      }
+      let last = try await store.preview(consent: consent, after: first, allowed: { true })
+      #expect(!last.hasMore && last.count == 1 && last.estimatedBytes > 0)
+      try await store.approve(last, consent: consent)
+      let partial = try await process(store, client, consent)
+      #expect(partial.hasMore && partial.confirmed == 0)
+      #expect(await client.copies.isEmpty)
+      let resumed = try archive(fixture, create: false)
+      let finished = try await process(resumed, client, consent)
+      #expect(!finished.hasMore && finished.confirmed == 1)
+      #expect(await client.copies.count == 1)
+      let replay = try archive(fixture, create: false)
+      _ = try await process(replay, client, consent)
+      #expect(try await process(replay, client, consent).confirmed == 1)
+      #expect(await client.copies.count == 1)
     }
   }
 #endif

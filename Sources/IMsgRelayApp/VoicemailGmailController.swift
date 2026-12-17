@@ -9,11 +9,16 @@ import SwiftUI
 @MainActor
 final class VoicemailGmailController: ObservableObject {
   static let shared = VoicemailGmailController()
+  private let defaults: UserDefaults
   private var archives = [String: VoicemailGmailArchive]()
   private var running = Set<String>()
   @Published private(set) var progress = [String: VoicemailCopyProgress]()
   @Published private(set) var issues = [String: String]()
   private var scheduler: Task<Void, Never>?
+
+  init(defaults: UserDefaults = .standard) {
+    self.defaults = defaults
+  }
 
   struct Target: Sendable {
     let account: GoogleDestination?
@@ -127,7 +132,7 @@ final class VoicemailGmailController: ObservableObject {
   }
 
   private func read(_ key: String) -> VoicemailCopyConsent? {
-    guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+    guard let data = defaults.data(forKey: key) else { return nil }
     return try? JSONDecoder().decode(VoicemailCopyConsent.self, from: data)
   }
 
@@ -154,7 +159,7 @@ final class VoicemailGmailController: ObservableObject {
   private func save(_ value: VoicemailCopyConsent, _ target: Target) {
     do {
       let data = try JSONEncoder().encode(value)
-      UserDefaults.standard.set(data, forKey: target.key)
+      defaults.set(data, forKey: target.key)
       issues[target.key] = nil
     } catch {
       issues[target.key] = "Couldn’t save your voicemail choice. Try again."
@@ -162,10 +167,9 @@ final class VoicemailGmailController: ObservableObject {
   }
 
   func changeReview(_ target: Target, audio: Bool) {
-    guard let current = consent(target), current.needsSetup != true,
-      !running.contains(target.mailbox), current.reviewAudio != audio
+    guard let current = consent(target), current.needsSetup != true, current.reviewAudio != audio
     else { return }
-    save(VoicemailCopyConsent(since: current.since, reviewAudio: audio), target)
+    save(current.reviewingAudio(audio), target)
     progress[target.key] = nil
   }
 
@@ -195,7 +199,7 @@ final class VoicemailGmailController: ObservableObject {
 
   func disable(_ target: Target) async {
     let prior = consent(target)
-    UserDefaults.standard.removeObject(forKey: target.key)
+    defaults.removeObject(forKey: target.key)
     issues[target.key] = nil
     progress[target.key] = nil
     do {
@@ -219,11 +223,30 @@ final class VoicemailGmailController: ObservableObject {
     }
   }
 
-  func refresh(_ target: Target, vm: RelayViewModel) async {
-    guard var consent = consent(target), target.blocker(vm) == nil,
-      !vm.googleBusy, !vm.isAuthenticating, running.insert(target.mailbox).inserted
-    else { return }
+  // A preference edit immediately invalidates the previous transport's recheck.
+  // Drain any insert already released to Gmail before processing the latest choice.
+  func refreshLatest(
+    _ target: Target, perform: @MainActor (VoicemailCopyConsent) async -> Void
+  ) async {
+    guard running.insert(target.mailbox).inserted else { return }
     defer { running.remove(target.mailbox) }
+    while !Task.isCancelled, let current = consent(target) {
+      await perform(current)
+      guard consent(target)?.revision != current.revision else { return }
+    }
+  }
+
+  func refresh(_ target: Target, vm: RelayViewModel) async {
+    await refreshLatest(target) { current in
+      await reconcile(target, vm: vm, current: current)
+    }
+  }
+
+  private func reconcile(
+    _ target: Target, vm: RelayViewModel, current: VoicemailCopyConsent
+  ) async {
+    guard target.blocker(vm) == nil, !vm.googleBusy, !vm.isAuthenticating else { return }
+    var consent = current
     do {
       let store = try await archive(target, creating: consent.needsSetup == true)
       guard self.consent(target) == consent, target.blocker(vm) == nil else { return }

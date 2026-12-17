@@ -9,6 +9,18 @@
     public let revision: UUID
     public let since: Date
     public let reviewAudio: Bool
+    // Legacy ledgers use the initial consent revision. A change in audio preference
+    // invalidates previews and recording decisions, but keeps approved history.
+    private var historyAuthorization: UUID?
+    fileprivate var historyRevision: UUID { historyAuthorization ?? revision }
+
+    public func reviewingAudio(_ enabled: Bool) -> Self {
+      guard reviewAudio != enabled else { return self }
+      var updated = Self(since: since, reviewAudio: enabled, needsSetup: needsSetup == true)
+      updated.historyAuthorization = historyRevision
+      return updated
+    }
+
     // Old consents already have a ledger. Never recreate it if it disappears.
     public private(set) var needsSetup: Bool?
     public func ready() -> Self {
@@ -28,11 +40,14 @@
     fileprivate let revision: UUID
     fileprivate let mailbox: String
     fileprivate var keys = Set<String>()
+    fileprivate var next: Int64?
+    public var hasMore: Bool { next != nil }
     public fileprivate(set) var estimatedBytes: Int64 = 0
     public var count: Int { keys.count }
   }
 
   public struct VoicemailCopyProgress: Sendable {
+    public fileprivate(set) var hasMore = false
     public fileprivate(set) var confirmed = 0
     public fileprivate(set) var pending = 0
     public fileprivate(set) var withheld = 0
@@ -59,7 +74,15 @@
     private enum Receipt: String, Codable {
       case uncertain, confirmed, withheld, resolved
     }
+    private struct Scan: Codable, Equatable {
+      let authorization: UUID
+      // Newer rows are checked before seeking into the older part of the same scan.
+      let head: Int64
+      let next: Int64
+    }
+
     private struct Ledger: Codable, Equatable {
+      var scan: Scan?
       var receipts = [String: Receipt]()
       var history = [String: UUID]()
     }
@@ -75,6 +98,9 @@
     private var ledger: Ledger
     private var active = false
     private var decisions = [String: (revision: UUID, fingerprint: String, allow: Bool)]()
+    // Pruning needs a complete pass. After a restart, defer it to the next full pass.
+    private var unseen: Set<String>?
+    private var currentReview: VoicemailAudioReview?
     private let limit = 400  // 25 records per read, with an explicit upper bound on history.
 
     static func canCreateKey(in directory: URL) throws -> Bool {
@@ -139,18 +165,33 @@
         .map { String(format: "%02x", $0) }.joined()
     }
 
+  }
+
+  // MARK: - History and recording review
+
+  extension VoicemailGmailArchive {
     public func preview(consent: VoicemailCopyConsent, allowed: Recheck) async throws
       -> VoicemailHistoryPreview
     {
+      try await preview(consent: consent, after: nil, allowed: allowed)
+    }
+
+    public func preview(
+      consent: VoicemailCopyConsent, after previous: VoicemailHistoryPreview?, allowed: Recheck
+    ) async throws -> VoicemailHistoryPreview {
+      if let previous {
+        guard previous.revision == consent.revision, previous.mailbox == mailbox, previous.hasMore
+        else { throw Failure.expired }
+      }
       var preview = VoicemailHistoryPreview(revision: consent.revision, mailbox: mailbox)
-      var cursor: Int64?
+      var cursor = previous?.next
       for _ in 0..<limit {
         try Task.checkCancellation()
         guard await allowed() else { throw Failure.expired }
         let page = try source.page(cursor: cursor)
         for item in page.items where item.date < consent.since {
           let ref = reference(item)
-          guard ledger.receipts[ref] == nil, ledger.history[ref] != consent.revision,
+          guard ledger.receipts[ref] == nil, ledger.history[ref] != consent.historyRevision,
             preview.keys.insert(ref).inserted
           else { continue }
           let text = item.appleText?.utf8.count ?? 0
@@ -163,7 +204,9 @@
         guard let next = page.next else { return preview }
         cursor = next
       }
-      throw Failure.excessiveHistory
+      guard await allowed(), !Task.isCancelled else { throw Failure.expired }
+      if let cursor, try source.hasRows(before: cursor) { preview.next = cursor }
+      return preview
     }
 
     public func approve(_ preview: VoicemailHistoryPreview, consent: VoicemailCopyConsent) throws {
@@ -172,14 +215,21 @@
       }
       try update { state in
         for ref in preview.keys where state.receipts[ref] == nil {
-          state.history[ref] = consent.revision
+          state.history[ref] = consent.historyRevision
         }
       }
     }
 
     public func cancelHistory() throws {
       decisions.removeAll()
-      if !ledger.history.isEmpty { try update { $0.history.removeAll() } }
+      currentReview = nil
+      unseen = nil
+      if !ledger.history.isEmpty || ledger.scan != nil {
+        try update { state in
+          state.history.removeAll()
+          state.scan = nil
+        }
+      }
     }
 
     public func markReviewed(reference: String, confirmedMissing: Bool) throws {
@@ -207,6 +257,11 @@
       )
     }
 
+  }
+
+  // MARK: - Background delivery
+
+  extension VoicemailGmailArchive {
     public func reconcile(
       consent: VoicemailCopyConsent, clientID: String,
       labelName: String = RelayConfig.defaultVoicemailLabel, transport: Transport,
@@ -221,14 +276,25 @@
       var seen = Set<String>()
       var cursor: Int64?
       var delivered = 0
+      var resume = ledger.scan?.authorization == consent.historyRevision ? ledger.scan : nil
+      var head: Int64?
+      if resume == nil { unseen = Set(ledger.history.keys).union(decisions.keys) }
       for _ in 0..<limit {
         try Task.checkCancellation()
         guard await allowed() else { throw Failure.expired }
         let page = try source.page(cursor: cursor)
-        for item in page.items {
+        // Keep the displayed recording available across windows without holding the
+        // scan in place. Re-read the source and apply the same eligibility checks.
+        var items = page.items
+        if cursor == nil, let review = currentReview, review.revision == consent.revision,
+          let item = try source.entry(id: review.id), reference(item) == review.reference
+        {
+          items.insert(item, at: 0)
+        }
+        for item in items {
           let ref = reference(item)
           guard seen.insert(ref).inserted, ledger.receipts[ref] == nil,
-            item.date >= consent.since || ledger.history[ref] == consent.revision
+            item.date >= consent.since || ledger.history[ref] == consent.historyRevision
           else { continue }
           if delivered >= 10 {
             progress.pending += 1
@@ -296,25 +362,48 @@
             return summary(progress)
           }
         }
-        guard let next = page.next else {
-          // Only prune queued work following a complete source scan.
-          if ledger.history.contains(where: {
-            !seen.contains($0.key) || $0.value != consent.revision
-          }) {
-            try update {
-              $0.history = $0.history.filter {
-                seen.contains($0.key) && $0.value == consent.revision
-              }
-            }
-          }
-          decisions = decisions.filter {
-            seen.contains($0.key) && $0.value.revision == consent.revision
-          }
-          return summary(progress)
+        cursor = page.next
+        guard let next = cursor else { break }
+        if head == nil { head = next }
+        // More than one page may have arrived since an earlier recording was queued.
+        if let saved = resume, next <= saved.head {
+          cursor = min(next, saved.next)
+          resume = nil
         }
-        cursor = next
       }
-      throw Failure.excessiveHistory
+      guard await allowed(), !Task.isCancelled else { throw Failure.expired }
+      if let next = cursor, try !source.hasRows(before: next) { cursor = nil }
+      progress.hasMore = cursor != nil
+      currentReview = progress.needsReview
+      // Finish a full delivery batch before moving on to older records.
+      if delivered < 10 {
+        let next = cursor.map {
+          Scan(authorization: consent.historyRevision, head: head ?? $0, next: $0)
+        }
+        try checkpoint(next, seen: seen, consent: consent)
+      }
+      return summary(progress)
+    }
+
+    private func checkpoint(_ next: Scan?, seen: Set<String>, consent: VoicemailCopyConsent)
+      throws
+    {
+      unseen?.subtract(seen)
+      let missing = next == nil ? unseen ?? [] : []
+      if ledger.scan != next || !missing.isEmpty
+        || ledger.history.values.contains(where: { $0 != consent.historyRevision })
+      {
+        try update { state in
+          state.scan = next
+          state.history = state.history.filter {
+            !missing.contains($0.key) && $0.value == consent.historyRevision
+          }
+        }
+      }
+      decisions = decisions.filter {
+        !missing.contains($0.key) && $0.value.revision == consent.revision
+      }
+      if next == nil { unseen = nil }
     }
 
     private func reserve(
@@ -323,7 +412,7 @@
       allowed: Recheck
     ) async throws {
       guard await allowed(), !Task.isCancelled, ledger.receipts[reference] == nil,
-        item.date >= consent.since || ledger.history[reference] == consent.revision,
+        item.date >= consent.since || ledger.history[reference] == consent.historyRevision,
         let current = try source.entry(id: item.id), current.date == item.date,
         current.duration == item.duration, current.caller == item.caller,
         current.fingerprint == stamp, current.appleText == item.appleText, lookup(current) == cached
@@ -382,6 +471,7 @@
       let bytes = try JSONEncoder().encode(ledger)
       let box = try AES.GCM.seal(bytes, using: key, authenticating: Data(mailbox.utf8))
       guard let data = box.combined else { throw Failure.invalidLedger }
+      guard data.count < 32 * 1024 * 1024 else { throw Failure.excessiveHistory }
       try data.write(to: file, options: .atomic)
       try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }

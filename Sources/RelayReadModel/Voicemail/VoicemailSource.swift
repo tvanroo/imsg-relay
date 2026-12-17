@@ -194,6 +194,16 @@
       return (items, rows.count == 25 ? rows.last?.int("Z_PK") : nil)
     }
 
+    // Only the Gmail batch boundary needs lookahead. The transcription worker
+    // independently verifies a complete, stable pass before deleting cached text.
+    func hasRows(before cursor: Int64) throws -> Bool {
+      let db = try open()
+      return try !db.rows(
+        "SELECT Z_PK FROM ZSTOREDMESSAGE WHERE Z_PK < ? ORDER BY Z_PK DESC LIMIT 1",
+        [.int(cursor)]
+      ).isEmpty
+    }
+
     public func entry(id: String) throws -> LocalVoicemail? { try entry("ZRECORDUUID", id) }
     public func entry(callID: String) throws -> LocalVoicemail? { try entry("ZCALLUUID", callID) }
 
