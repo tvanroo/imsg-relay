@@ -12,8 +12,8 @@ enum AssistantPermissionPreset: String, CaseIterable, Identifiable {
   var title: String {
     switch self {
     case .readOnly: "Read only"
-    case .noSending: "Read & write · No sending"
-    case .fullAccess: "Full access"
+    case .noSending: "Read & receive notes"
+    case .fullAccess: "Full access · You press Send"
     }
   }
 
@@ -22,9 +22,9 @@ enum AssistantPermissionPreset: String, CaseIterable, Identifiable {
     case .readOnly:
       "Read available sources. Image previews, assistant notes and drafts are off."
     case .noSending:
-      "Read available sources, receive assistant notes and mark them read. Sending notes and drafts is off."
+      "Read available sources and mark incoming assistant notes as read. No outgoing notes or drafts."
     case .fullAccess:
-      "Read available sources and permitted previews. Receive notes and send them to other assistants or to Drafts on this Mac."
+      "Read available sources and permitted previews. Exchange notes with approved assistants and prepare drafts on this Mac."
     }
   }
 
@@ -181,8 +181,8 @@ struct AssistantPermissionControls: View {
             }
           }))
       Text(
-        "Mac data stays read-only. Sending covers notes to other assistants or to Drafts on this Mac. "
-          + "You review drafts and press Send yourself. Replies in your chat are unaffected."
+        "Mac data stays read-only. For texts and emails, you choose the recipient and press Send in Messages or Mail. "
+          + "Your assistant can still reply in chat."
       )
       .font(.callout).foregroundStyle(.secondary)
       if let preset = plan.preset {
@@ -262,7 +262,7 @@ struct AssistantPermissionControls: View {
   private var messaging: some View {
     VStack(alignment: .leading, spacing: 6) {
       Text("Assistant notes").font(.headline)
-      Toggle("Allow sending to other assistants or Drafts on this Mac", isOn: $plan.send)
+      Toggle("Share notes with assistants or prepare drafts", isOn: $plan.send)
         .disabled(target.grant?.allowsAssistantSend == false && !plan.send)
       Toggle("Allow receiving and marking notes read", isOn: $plan.receive)
         .disabled(target.grant?.allowsAssistantReceive == false && !plan.receive)

@@ -11,6 +11,14 @@ struct DirectPermissionPresetTests {
     remote: [.messages, .photos, .immich, .mail, .folders],
     photoPreviewAllowed: true)
 
+  @Test func namesMatchWhatAssistantsCanDo() {
+    #expect(AssistantPermissionPreset.readOnly.title == "Read only")
+    #expect(AssistantPermissionPreset.noSending.title == "Read & receive notes")
+    #expect(AssistantPermissionPreset.fullAccess.title == "Full access · You press Send")
+    #expect(AssistantPermissionPreset.fullAccess.description.contains("approved assistants"))
+    #expect(AssistantPermissionPreset.fullAccess.description.contains("prepare drafts"))
+  }
+
   @Test func noDefaultOrAutomaticExpansion() {
     var draft = DirectPairingDraft()
     draft.reconcile(policy)
@@ -36,7 +44,7 @@ struct DirectPermissionPresetTests {
     #expect(draft.selectedPreset(in: policy) == .noSending)
     #expect(
       draft.access == CloudDirectAccess(sources: reads, preview: false, assistantReceive: true))
-    #expect(!draft.summary.contains("Send notes and drafts"))
+    #expect(!draft.summary.contains("Share assistant notes and prepare drafts"))
     draft.apply(.readOnly, in: policy)
     #expect(draft.selectedPreset(in: policy) == .readOnly)
     #expect(draft.access == CloudDirectAccess(sources: reads, preview: false))
@@ -105,7 +113,7 @@ struct DirectPermissionPresetTests {
           sources: [], preview: false, assistantSend: true, assistantReceive: true))
     let receipt = draft.finishCopy()
     #expect(receipt.contains("No sources shared"))
-    #expect(receipt.contains("Send notes and drafts"))
+    #expect(receipt.contains("Share assistant notes and prepare drafts"))
     #expect(draft == DirectPairingDraft())
   }
 }

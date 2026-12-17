@@ -100,7 +100,7 @@ struct AssistantMailSettingsTests {
     #expect(draft.access.assistantSend)
     #expect(!draft.access.assistantReceive)
     draft.reconcile(policy)
-    #expect(draft.summary.contains("Send notes and drafts"))
+    #expect(draft.summary.contains("Share assistant notes and prepare drafts"))
     draft.mail(send: false, receive: true)
     #expect(!draft.access.assistantSend)
     #expect(draft.access.assistantReceive)
@@ -129,7 +129,7 @@ struct AssistantMailSettingsTests {
     #expect(name.hasSuffix(suffix))
   }
 
-  @Test("No sending blocks every outgoing route, stale requests and drafts, including on restart")
+  @Test("Receive-only access blocks outgoing routes and drafts after restart")
   func restrictOutbound() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }

@@ -54,7 +54,7 @@ struct DirectPairingDraft: Equatable {
     let names = MCPSource.allCases.filter(access.sources.contains).map(\.displayName)
     let reads = names.isEmpty ? "No sources shared" : "Can read " + names.joined(separator: ", ")
     return reads + (access.preview ? " · Previews may include location" : "")
-      + (access.assistantSend ? " · Send notes and drafts" : "")
+      + (access.assistantSend ? " · Share assistant notes and prepare drafts" : "")
       + (access.assistantReceive ? " · Receive and acknowledge assistant messages" : "")
   }
 
@@ -184,7 +184,7 @@ struct DirectPairingPicker: View {
       }
       Text("Assistant messages").font(.headline)
       Toggle(
-        "Send notes and drafts",
+        "Share assistant notes and prepare drafts",
         isOn: Binding(
           get: { draft.access.assistantSend },
           set: { draft.mail(send: $0, receive: draft.access.assistantReceive) }))
