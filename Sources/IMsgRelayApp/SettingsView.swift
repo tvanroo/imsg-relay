@@ -62,6 +62,8 @@ struct SettingsView: View {
   @State private var path: [EditorTarget] = []
   @State private var connectionSearch = ""
   @State private var flowSearch = ""
+  @State private var connectionPosition: String?
+  @State private var flowPosition: String?
   @State private var connectionScope = HubScope.all
   @State private var flowScope = HubScope.all
 
@@ -166,6 +168,7 @@ struct SettingsView: View {
                   vm: vm, mcpVM: mcpVM, flows: flows,
                   query: flows ? $flowSearch : $connectionSearch,
                   scope: flows ? $flowScope : $connectionScope,
+                  position: flows ? $flowPosition : $connectionPosition,
                   open: { path.append($0) }
                 )
                 .frame(width: size.size.width, height: size.size.height)
@@ -187,6 +190,8 @@ struct SettingsView: View {
       }
     }
     .frame(minWidth: 920, minHeight: 420)
+    // Direct grant and source links can bypass both MCP settings pages.
+    .onAppear { mcpVM.setupRelayVM = vm }
     .sheet(isPresented: $mcpVM.shouldShowOnboarding) {
       OnboardingWizardView(vm: vm, mcpVM: mcpVM)
     }

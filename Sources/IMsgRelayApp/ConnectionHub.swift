@@ -13,6 +13,7 @@ struct ConnectionHub: View {
   let flows: Bool
   @Binding var query: String
   @Binding var scope: HubScope
+  @Binding var position: String?
   let open: (EditorTarget) -> Void
 
   private var scopePicker: some View {
@@ -85,55 +86,51 @@ struct ConnectionHub: View {
         }.frame(maxWidth: .infinity)
         Spacer()
       } else {
-        ScrollView {
-          LazyVStack(alignment: .leading, spacing: 8) {
-            ForEach(HubScope.allCases.filter { $0 != .all }, id: \.self) { group in
-              let section = rows.filter { $0.scope == group }
-              if !section.isEmpty {
-                HStack {
-                  Text(group.rawValue).font(.headline)
-                  Text(String(section.count)).foregroundStyle(.secondary)
-                  Spacer()
-                  if flows && group == .archive {
-                    Button("Edit archive flows…") { open(EditorTarget(.archiveFlows)) }
-                      .buttonStyle(.link)
-                  }
-                }.padding(.top, 6)
-                ForEach(section) { row in
-                  HStack(spacing: 8) {
-                    Button {
-                      if flows, let endpoint = row.endpoint,
-                        row.opensRoutes || ["Blocked", "Manual"].contains(row.status)
-                      {
-                        selectedRoutes = RouteEditorSelection(endpoint: endpoint, route: row.route)
-                      } else {
-                        open(row.target)
-                      }
-                    } label: {
-                      HubRowView(row: row)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Open settings")
-                    if let endpoint = row.endpoint {
-                      Button {
-                        selectedRoutes = RouteEditorSelection(endpoint: endpoint, route: row.route)
-                      } label: {
-                        Label("Routes", systemImage: "arrow.triangle.branch")
-                          .fixedSize()
-                      }
-                      .help("Configure routes for " + row.title)
-                      .accessibilityLabel(
-                        "Configure routes for " + row.title
-                          + (row.destination.map { " to " + $0 } ?? ""))
-                    }
-                  }
+        HubScrollList(rows: rows, position: $position, query: query, scope: scope) { entry in
+          switch entry {
+          case .header(let group, let count):
+            HStack {
+              Text(group.rawValue).font(.headline)
+              Text(String(count)).foregroundStyle(.secondary)
+              Spacer()
+              if flows && group == .archive {
+                Button("Edit archive flows…") { open(EditorTarget(.archiveFlows)) }
+                  .buttonStyle(.link)
+              }
+            }.padding(.top, 6)
+          case .item(let row):
+            HStack(spacing: 8) {
+              Button {
+                if flows, let endpoint = row.endpoint,
+                  row.opensRoutes || ["Blocked", "Manual"].contains(row.status)
+                {
+                  selectedRoutes = RouteEditorSelection(endpoint: endpoint, route: row.route)
+                } else {
+                  open(row.target)
                 }
+              } label: {
+                HubRowView(row: row)
+              }
+              .buttonStyle(.plain)
+              .accessibilityHint("Open settings")
+              if let endpoint = row.endpoint {
+                Button {
+                  selectedRoutes = RouteEditorSelection(endpoint: endpoint, route: row.route)
+                } label: {
+                  Label("Routes", systemImage: "arrow.triangle.branch")
+                    .fixedSize()
+                }
+                .help("Configure routes for " + row.title)
+                .accessibilityLabel(
+                  "Configure routes for " + row.title
+                    + (row.destination.map { " to " + $0 } ?? ""))
               }
             }
           }
         }
       }
     }
+
     .padding(22)
     .frame(maxWidth: 1024, maxHeight: .infinity, alignment: .topLeading)
     .background(Color(nsColor: .windowBackgroundColor))

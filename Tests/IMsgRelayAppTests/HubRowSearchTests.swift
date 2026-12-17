@@ -30,4 +30,15 @@ struct HubRowSearchTests {
       #expect(!flow.matches(query))
     }
   }
+
+  @Test func scrollTargetsSurviveOrderAndStatusChanges() {
+    let rows = (1...100).map { row($0) }
+    let before = HubListEntry.grouped(rows)
+    #expect(before.count == 101 && Set(before.map(\.id)).count == 101)
+    let changed = [row(72, status: "Expired")] + rows.filter { $0.id != rows[71].id }
+    let after = HubListEntry.grouped(changed)
+    #expect(after[1].id == before[72].id)
+    #expect(HubListEntry.grouped([]).isEmpty)
+    #expect(HubListEntry.grouped([rows[42]]).first?.id == before.first?.id)
+  }
 }
