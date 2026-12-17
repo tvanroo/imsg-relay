@@ -179,37 +179,50 @@ private struct CloudTrialActiveBanner: View {
   let expiresAt: Date
   @ObservedObject var mcpVM: RelayMCPViewModel
 
-  var body: some View {
-    HStack(spacing: 12) {
+  private var summary: some View {
+    HStack(alignment: .top, spacing: 10) {
       RelayIconBadge(systemImage: "timer", tint: .orange, size: 30)
-      VStack(alignment: .leading, spacing: 2) {
-        HStack(spacing: 6) {
-          Text("90-Minute Free Test Drive")
-            .font(.subheadline.weight(.semibold))
-          Text("· ends \(expiresAt, style: .relative)")
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.orange)
-        }
-        Text(
-          "When the timer ends, browser and direct connections lose access. Your local settings stay in place."
-        )
-        .font(.caption)
-        .foregroundStyle(.secondary)
+      VStack(alignment: .leading, spacing: 4) {
+        Text("90-minute free test drive").font(.headline)
+        Text("Ends in \(expiresAt, style: .relative)")
+          .font(.subheadline.weight(.medium))
+          .monospacedDigit()
+        Text("Remote access ends with the test drive. Local permissions stay the same.")
+          .font(.callout)
+          .foregroundStyle(.secondary)
       }
-      Spacer()
-      Button("Buy License ($5/mo)") {
-        mcpVM.openExternalURL(mcpVM.activePricingURL)
-      }
-      .buttonStyle(.borderedProminent)
-      .controlSize(.small)
-
-      Button("End Test Drive") {
-        Task { await mcpVM.endCloudTrial(expired: false) }
-      }
-      .disabled(mcpVM.isCloudBusy || mcpVM.isEndingTrial)
-      .buttonStyle(.bordered)
-      .controlSize(.small)
+      .fixedSize(horizontal: false, vertical: true)
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  @ViewBuilder private var actions: some View {
+    Button("Buy License ($5/mo)") {
+      mcpVM.openExternalURL(mcpVM.activePricingURL)
+    }
+    .buttonStyle(.borderedProminent)
+    Button("End Test Drive") {
+      Task { await mcpVM.endCloudTrial(expired: false) }
+    }
+    .disabled(mcpVM.isCloudBusy || mcpVM.isEndingTrial)
+    .buttonStyle(.bordered)
+  }
+
+  var body: some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 12) {
+        summary.frame(minWidth: 320)
+        HStack(spacing: 8) { actions }.fixedSize()
+      }
+      VStack(alignment: .leading, spacing: 12) {
+        summary
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 8) { actions }.fixedSize()
+          VStack(alignment: .leading, spacing: 8) { actions }
+        }
+      }
+    }
+    .controlSize(.small)
     .padding(12)
     .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
     .overlay(
