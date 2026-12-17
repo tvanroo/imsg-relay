@@ -142,7 +142,7 @@ enum AssistantSetupPrompt {
     let browser =
       link == nil
       ? "I’ll enter the code in the browser on Mac Relay’s page."
-      : "The URL includes the setup reference. No manual code entry is needed."
+      : "Keep the full Server URL for OAuth. No manual code entry is needed."
     let exchange = url.deletingLastPathComponent().appendingPathComponent("pair/exchange")
     let status =
       trialEndsAt.map {
@@ -171,8 +171,9 @@ enum AssistantSetupPrompt {
       assistant address, choose Confirm Mac and return to the browser to select sources. Save the sign-in \
       using the client’s secure credential store so I can reconnect without this code.
       If OAuth is unavailable, only a client with built-in private exchange and secure storage may exchange \
-      the code at \(exchange.absoluteString) and save the returned credential privately. No manual exchange \
-      in chat, shell or a web tool. The setup code can’t be used as a bearer token.
+      the code at \(exchange.absoluteString) and save the returned credential privately. \
+      After private exchange, use only \(endpoint) for MCP. No manual exchange in chat, shell or a web tool. \
+      The setup code can’t be used as a bearer token.
       Don’t repeat the code, ask for secrets in chat, initiate a purchase or give routine security reminders.
       After connecting, call sources_list to confirm access without opening personal items. \(check)
       Reply with only the confirmed connection and sources or one useful next step.

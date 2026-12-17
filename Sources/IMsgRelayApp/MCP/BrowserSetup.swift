@@ -134,7 +134,12 @@ final class SetupWatcher {
         }
         try? await Task.sleep(for: .seconds(6))
       }
-      if self?.link == setup { self?.cancel() }
+      if self?.link == setup {
+        if setup.expires <= Date(), !Task.isCancelled {
+          model?.cloudErrorMessage = "Setup expired. Copy a new MCP URL and try again."
+        }
+        self?.cancel()
+      }
     }
   }
 

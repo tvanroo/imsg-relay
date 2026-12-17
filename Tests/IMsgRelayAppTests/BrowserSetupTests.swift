@@ -56,6 +56,8 @@ struct BrowserSetupTests {
       AssistantSetupPrompt.make(endpoint: server, docs: "", request: request, now: now, link: setup)
     )
     #expect(prompt.components(separatedBy: "\n").filter { $0 == setup.address }.count == 1)
+    #expect(prompt.contains("Keep the full Server URL for OAuth"))
+    #expect(prompt.contains("After private exchange, use only \(server) for MCP"))
     #expect(!setup.address.contains(request.pairCode))
     #expect(prompt.components(separatedBy: request.pairCode).count == 2)
     #expect(prompt.contains("No manual code entry") && prompt.contains("Confirm Mac"))
