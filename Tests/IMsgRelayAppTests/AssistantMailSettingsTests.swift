@@ -71,6 +71,24 @@ struct AssistantMailSettingsTests {
     #expect(draft.receive.isEmpty)
   }
 
+  @Test func offlineRestartKeepsDisabledDirectionsWithoutRegrantingAccess() throws {
+    let saved = AssistantMailSettings(flows: [
+      MessageDirection(sender: local.id, recipient: remote.id, enabled: false),
+      MessageDirection(sender: remote.id, recipient: local.id, enabled: false),
+    ])
+    var restored = try JSONDecoder().decode(
+      AssistantMailSettings.self, from: JSONEncoder().encode(saved))
+    let waiting = restored.deliveryPlan(
+      connections: [local], local: [local.id], awaitingCloud: true, online: false)
+    #expect(waiting.routes.isEmpty && restored == saved)
+    let confirmed = restored.deliveryPlan(
+      connections: [local, remote], local: [local.id], awaitingCloud: false, online: true)
+    #expect(confirmed.routes.isEmpty && restored == saved)
+    _ = restored.deliveryPlan(
+      connections: [local], local: [local.id], awaitingCloud: false, online: true)
+    #expect(restored.flows.isEmpty)
+  }
+
   @Test func bulkReadChangesNeverGrantMessaging() {
     let policy = MCPPolicySnapshot(local: [.messages], remote: [.messages])
     var draft = DirectPairingDraft()
@@ -90,11 +108,12 @@ struct AssistantMailSettingsTests {
 
   @Test func messagingOnlyPromptDoesNotRequestExtraSourceAccess() throws {
     let request = CloudPairingRequest(
-      requestId: "synthetic", pairCode: "synthetic", clientId: "assistant",
+      requestId: "synthetic", pairCode: "mrx1-test-only-demo", clientId: "assistant",
       origin: "https://example.invalid", requestedSources: [], requestsPhotoPreview: false,
-      expiresAt: Date().addingTimeInterval(60), requestsAssistantReceive: true)
+      expiresAt: Date().addingTimeInterval(60), requestsAssistantReceive: true, oneTime: true)
     let prompt = try #require(
-      AssistantSetupPrompt.make(endpoint: "https://example.invalid", docs: "", request: request))
+      AssistantSetupPrompt.make(endpoint: "https://example.invalid/mcp", docs: "", request: request)
+    )
     #expect(prompt.contains("assistant:receive"))
     #expect(!prompt.contains("assistant:send"))
     #expect(!prompt.contains("Edit access"))

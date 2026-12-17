@@ -79,6 +79,8 @@ struct CloudBridgeView: View {
         }
       }
 
+      CloudPairingAndGrantsCard(mcpVM: mcpVM)
+
       if mcpVM.trialShutdownRequired {
         RelayCard(
           title: "Ending test drive",
@@ -109,7 +111,6 @@ struct CloudBridgeView: View {
         CloudStatusAndSlotsCard(mcpVM: mcpVM)
         ConnectedAssistants(mcpVM: mcpVM)
         CloudRemoteConsentCard(vm: vm, mcpVM: mcpVM)
-        CloudPairingAndGrantsCard(mcpVM: mcpVM)
       }
       CloudKeepAwakeCard(mcpVM: mcpVM)
 

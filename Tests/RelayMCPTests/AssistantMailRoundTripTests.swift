@@ -28,6 +28,7 @@ struct AssistantMailRoundTripTests {
     }
 
     process.environment?["MCP_ASSISTANT_MAIL"] = "1"
+    process.environment?["MCP_SINGLE_USE_PAIRING"] = "1"
     let stdoutPipe = Pipe()
     let stdinPipe = Pipe()
     process.standardOutput = stdoutPipe
@@ -137,18 +138,7 @@ struct AssistantMailRoundTripTests {
       mcpServer: server,
       keepAwakeController: keepAwake
     )
-    await tunnel.start()
-
-    var connected = false
-    for _ in 0..<80 {
-      if await tunnel.state == .connected {
-        connected = true
-        break
-      }
-      try await Task.sleep(for: .milliseconds(50))
-    }
-    try #require(connected)
-    try await Task.sleep(for: .milliseconds(150))
+    try await connect(tunnel)
 
     // Redeem synthetic, scope-limited direct grants via the actual HTTP gateway.
     let http = NoRedirectHTTPSession()
@@ -159,8 +149,11 @@ struct AssistantMailRoundTripTests {
       let pairing = try await bridgeClient.issuePairingCode(
         deviceId: deviceId,
         directAccess: CloudDirectAccess(
-          sources: [], preview: false, assistantSend: true, assistantReceive: true))
-      let remote = Remote(http: http, endpoint: endpoint, bearer: pairing.pairCode)
+          sources: [], preview: false, assistantSend: true, assistantReceive: true), oneTime: true)
+      try #require(pairing.oneTime)
+      let remote = try await exchange(http, baseURL: baseURL, pairing: pairing)
+      try await checkOAuthConsumption(
+        http, baseURL: baseURL, client: bridgeClient, deviceID: deviceId, used: pairing)
       let initial = try await remote.call("sources_list")
       try #require(initial["sources"] == .array([]))
       let grants = try await bridgeClient.listGrants(deviceId: deviceId)
@@ -210,6 +203,10 @@ struct AssistantMailRoundTripTests {
         ])
       try await limited.expectDenied("assistant_inbox")
       try await limited.expectDenied("assistant_ack", ["messageID": replyID])
+      // A reconnect must preserve each independent credential and the pending note.
+      await tunnel.handleWillSleep()
+      await tunnel.handleDidWake()
+      try await connect(tunnel)
       try await remote.receive(replyID)
       #expect(try await store.inbox(for: local).isEmpty)
       try await store.disable(routeID: route.id)
@@ -223,6 +220,48 @@ struct AssistantMailRoundTripTests {
       throw error
     }
     await tunnel.stop()
+  }
+
+  private func connect(_ tunnel: CloudTunnelClient) async throws {
+    if await tunnel.state == .disconnected { await tunnel.start() }
+
+    var connected = false
+    for _ in 0..<80 {
+      if await tunnel.state == .connected {
+        connected = true
+        break
+      }
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    try #require(connected)
+    try await Task.sleep(for: .milliseconds(150))
+  }
+
+  private func exchange(
+    _ http: NoRedirectHTTPSession, baseURL: URL, pairing: CloudPairingRequest
+  ) async throws -> Remote {
+    let endpoint = baseURL.appendingPathComponent("mcp")
+    let code = Remote(http: http, endpoint: endpoint, bearer: pairing.pairCode)
+    let invalid = try await code.request("sources_list")
+    try #require(invalid.status == 401)
+    let url = baseURL.appendingPathComponent("pair/exchange")
+    let payload = ["pairCode": pairing.pairCode]
+    let exchange = try await http.postJSON(url: url, body: payload)
+    try #require(exchange.status == 200)
+    let response = try MCPJSONValue.parse(exchange.data)
+    let token = try #require(response["access_token"]?.stringValue)
+    // Keep the credential itself out of assertion diagnostics.
+    let distinct = !token.isEmpty && token != pairing.pairCode
+    try #require(distinct)
+    #expect(response["token_type"] == .string("Bearer"))
+    #expect((response["expires_in"]?.intValue ?? 0) > 0)
+    let scope = response["scope"]?.stringValue?.split(separator: " ").map(String.init)
+    #expect(Set(scope ?? []) == ["mcp:read", "assistant:send", "assistant:receive"])
+    let replay = try await http.postJSON(url: url, body: payload)
+    #expect(replay.status == 401)
+    let consumed = try await code.request("sources_list")
+    #expect(consumed.status == 401)
+    return Remote(http: http, endpoint: endpoint, bearer: token)
   }
 
   private func call(_ server: MCPServer, _ name: String, _ args: [String: MCPJSONValue] = [:])
@@ -297,5 +336,77 @@ struct AssistantMailRoundTripTests {
       let empty = try await call("assistant_inbox")
       #expect(empty["messages"] == .array([]))
     }
+  }
+}
+
+extension AssistantMailRoundTripTests {
+  /// One code has exactly one consumer, even across OAuth and direct pairing.
+  private func checkOAuthConsumption(
+    _ http: NoRedirectHTTPSession, baseURL: URL, client: LiveCloudBridgeClient,
+    deviceID: String, used: CloudPairingRequest
+  ) async throws {
+    let spent = try await verifyOAuth(http, baseURL: baseURL, code: used.pairCode)
+    #expect(spent == 401)
+    let oauth = try await client.issuePairingCode(
+      deviceId: deviceID,
+      directAccess: CloudDirectAccess(sources: [], preview: false, assistantReceive: true),
+      oneTime: true)
+    let verified = try await verifyOAuth(http, baseURL: baseURL, code: oauth.pairCode)
+    try #require(verified == 200)
+    let replay = try await http.postJSON(
+      url: baseURL.appendingPathComponent("pair/exchange"), body: ["pairCode": oauth.pairCode])
+    #expect(replay.status == 401)
+  }
+
+  private func verifyOAuth(_ http: NoRedirectHTTPSession, baseURL: URL, code: String) async throws
+    -> Int
+  {
+    let callbackURI = "https://claude.example.com/e2e/callback"
+    let regRes = try await http.postJSON(
+      url: baseURL.appendingPathComponent("register"),
+      body: [
+        "client_name": "Swift E2E Client",
+        "redirect_uris": [callbackURI],
+        "application_type": "web",
+        "token_endpoint_auth_method": "none",
+      ]
+    )
+    try #require(regRes.status == 201)
+    let regJSON = try #require(
+      try JSONSerialization.jsonObject(with: regRes.data) as? [String: Any]
+    )
+    let clientId = try #require(regJSON["client_id"] as? String)
+
+    let verifierBytes = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
+    let codeVerifier = Base64URLCodec.encode(verifierBytes)
+    let sha = SHA256.hash(data: Data(codeVerifier.utf8))
+    let codeChallenge = Base64URLCodec.encode(Data(sha))
+    let baseURLStr = baseURL.absoluteString
+    let mcpResource = "\(baseURLStr)/mcp"
+
+    var authComps = URLComponents(
+      url: baseURL.appendingPathComponent("authorize"), resolvingAgainstBaseURL: false
+    )!
+    authComps.queryItems = [
+      URLQueryItem(name: "client_id", value: clientId),
+      URLQueryItem(name: "redirect_uri", value: callbackURI),
+      URLQueryItem(name: "response_type", value: "code"),
+      URLQueryItem(name: "scope", value: "mcp:read assistant:receive"),
+      URLQueryItem(name: "state", value: "st_e2e_1"),
+      URLQueryItem(name: "code_challenge", value: codeChallenge),
+      URLQueryItem(name: "code_challenge_method", value: "S256"),
+      URLQueryItem(name: "resource", value: mcpResource),
+    ]
+    let authGet = try await http.get(url: authComps.url!)
+    try #require(authGet.status == 200)
+    let cookie1 = try #require(extractHostCookie(from: authGet.headers, name: "__Host-consent"))
+    let csrf1 = try #require(extractCSRFToken(from: String(decoding: authGet.data, as: UTF8.self)))
+
+    let verified = try await http.postJSON(
+      url: baseURL.appendingPathComponent("authorize/verify"),
+      headers: [
+        "Cookie": "__Host-consent=\(cookie1)", "X-CSRF-Token": csrf1, "Origin": baseURLStr,
+      ], body: ["pairCode": code])
+    return verified.status
   }
 }

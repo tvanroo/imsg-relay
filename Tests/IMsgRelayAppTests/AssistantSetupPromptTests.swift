@@ -1,39 +1,81 @@
 import AppKit
 import RelayMCP
+import RelayReadModel
 import Testing
 
 @testable import IMsgRelayApp
 
 struct AssistantSetupPromptTests {
-  private func make(_ code: String, _ lifetime: TimeInterval = 60) -> String? {
+  private func make(_ code: String, _ lifetime: TimeInterval = 60, oneTime: Bool = true) -> String?
+  {
     let request = CloudPairingRequest(
       requestId: "", pairCode: code, clientId: "", origin: "", requestedSources: [],
-      requestsPhotoPreview: false, expiresAt: Date().addingTimeInterval(lifetime))
+      requestsPhotoPreview: false, expiresAt: Date().addingTimeInterval(lifetime), oneTime: oneTime)
     return AssistantSetupPrompt.make(
       endpoint: "https://example.invalid/mcp",
       docs: "https://example.invalid/docs", request: request)
   }
 
   @Test func freshCodeOnceAndNoStaleCode() throws {
-    let fixture = "test-only-demo"
+    let fixture = "mrx1-test-only-demo"
     let prompt = try #require(make(fixture))
     #expect(prompt.components(separatedBy: fixture).count == 2)
     #expect(prompt.contains("sources_list") && prompt.contains("Don’t repeat"))
-    #expect(!prompt.contains("Never ask") && !prompt.contains("Live Mac Relay Status"))
-    #expect(!prompt.localizedCaseInsensitiveContains("one-time"))
-    #expect(prompt.contains("OAuth with PKCE") && prompt.contains("secure bearer-token"))
+    #expect(prompt.contains("One-time setup code"))
+    #expect(prompt.contains("OAuth with PKCE") && prompt.contains("secure credential store"))
+    #expect(prompt.contains("https://example.invalid/pair/exchange"))
+    #expect(!prompt.contains("secure bearer-token"))
     #expect(prompt.contains("choose Confirm Mac and return to the browser to select sources"))
     #expect(prompt.contains("Connected assistants") && prompt.contains("Edit access"))
+    #expect(prompt.contains("free Local MCP"))
     #expect(make(fixture, -60) == nil)
+    #expect(make(fixture, oneTime: false) == nil)
+    #expect(make("old1-demo-code") == nil)
+    #expect(make("mrx1-dem0-code-test\n") == nil)
+    #expect(make("mrx1-deMo-code-test") == nil)
     #expect(make("a\nbad-code") == nil && make("") == nil)
   }
 
-  @Test func setupDeadlineAndDirectAccessAreDifferent() throws {
+  @Test func codeFreePromptExplainsOnlyTheRelevantNextStep() {
+    let now = Date(timeIntervalSince1970: 2_000_000_000)
+    let end = now.addingTimeInterval(90 * 60)
+    func resolve(
+      bound: Bool = true, online: Bool = false, trial: Date? = nil, eligible: Bool? = true
+    ) -> CloudPromptAvailability {
+      .resolve(
+        preview: false, bound: bound, endingTrial: false, eligible: eligible,
+        online: online, trialEndsAt: trial, now: now)
+    }
+    #expect(resolve(online: true) == .connected(trialEndsAt: nil))
+    #expect(resolve(online: true, trial: end) == .connected(trialEndsAt: end))
+    #expect(resolve(online: true, trial: now) == .inactive)
+    #expect(resolve(online: true, eligible: false) == .inactive)
+    #expect(resolve(bound: false) == .inactive)
+    #expect(resolve(eligible: nil) == .disconnected(trialEndsAt: nil))
+    let inactive = AssistantSetupPrompt.instructions(for: .inactive)
+    #expect(inactive.contains("$10 USD/year"))
+    #expect(inactive.contains("free Local MCP"))
+    #expect(inactive.contains("initiate a purchase"))
+    let offline = AssistantSetupPrompt.instructions(for: resolve(trial: end))
+    #expect(offline.contains("temporarily disconnected") && offline.contains("90-minute"))
+    #expect(!offline.contains("$10"))
+    let online = AssistantSetupPrompt.instructions(
+      for: resolve(online: true), needsPermission: true)
+    #expect(online.contains("Cloud permissions"))
+    for prompt in [inactive, offline, online, AssistantSetupPrompt.instructions(for: .preview)] {
+      #expect(!prompt.contains("mrx1-"))
+      #expect(!prompt.contains("One-time setup code"))
+      #expect(!prompt.contains("/pair/exchange"))
+    }
+  }
+
+  @Test func singleUseSetupIsBoundedByTheTestDrive() throws {
     let now = Date(timeIntervalSince1970: 2_000_000_000)
     let codeEnd = now.addingTimeInterval(600)
     let request = CloudPairingRequest(
-      requestId: "", pairCode: "test-only-demo", clientId: "", origin: "", requestedSources: [],
-      requestsPhotoPreview: false, expiresAt: codeEnd)
+      requestId: "", pairCode: "mrx1-test-only-demo", clientId: "", origin: "",
+      requestedSources: [],
+      requestsPhotoPreview: false, expiresAt: codeEnd, oneTime: true)
     func prompt(endingAt end: Date?) -> String? {
       AssistantSetupPrompt.make(
         endpoint: "https://example.invalid/mcp",
@@ -41,15 +83,17 @@ struct AssistantSetupPromptTests {
     }
     let paid = try #require(prompt(endingAt: nil))
     #expect(paid.contains(codeEnd.ISO8601Format()))
-    #expect(paid.contains("up to 30 days"))
-    #expect(paid.contains("Revoke access") && paid.contains("new code won’t disconnect"))
+    #expect(!paid.contains("30 days"))
+    #expect(paid.contains("paid Cloud Bridge is connected"))
     #expect(!paid.contains("test drive"))
     let earlyEnd = now.addingTimeInterval(51)
     let shortTrial = try #require(prompt(endingAt: earlyEnd))
     #expect(shortTrial.contains(earlyEnd.ISO8601Format()))
     #expect(!shortTrial.contains(codeEnd.ISO8601Format()))
-    #expect(shortTrial.contains("until the test drive ends") && !shortTrial.contains("30 days"))
-    #expect(shortTrial.contains("enter the code from this prompt in the browser"))
+    #expect(
+      shortTrial.contains("90-minute Cloud Bridge test drive ends")
+        && !shortTrial.contains("30 days"))
+    #expect(shortTrial.contains("enter the code in the browser"))
     let longTrial = try #require(prompt(endingAt: codeEnd.addingTimeInterval(300)))
     #expect(longTrial.contains(codeEnd.ISO8601Format()))
     #expect(!longTrial.contains("30 days"))
@@ -57,12 +101,28 @@ struct AssistantSetupPromptTests {
     #expect(prompt(endingAt: now.addingTimeInterval(-1)) == nil)
   }
 
+  @MainActor @Test func maskEndsTheCountdownAndTheNextConnectionStartsEmpty() {
+    let mask = "••••-••••-demo"
+    #expect(RelayMCPViewModel.pairCodeMatchesMask("mrx1-test-only-demo", mask: mask))
+    #expect(RelayMCPViewModel.pairCodeMatchesMask("test-only-demo", mask: mask))
+    #expect(!RelayMCPViewModel.pairCodeMatchesMask("test-test-only-demo", mask: mask))
+    #expect(!RelayMCPViewModel.pairCodeMatchesMask("mrx1-test-only-none", mask: mask))
+    var draft = DirectPairingDraft()
+    let policy = MCPPolicySnapshot(local: [.messages], remote: [.messages])
+    draft.selectAll(true, in: policy)
+    draft.mail(send: true, receive: false)
+    let receipt = draft.finishCopy()
+    #expect(receipt.contains("Messages") && receipt.contains("Send to assistants"))
+    #expect(draft == DirectPairingDraft())
+  }
+
   @MainActor @Test func expiredTrialLeavesClipboardUntouched() {
     let board = NSPasteboard.withUniqueName()
     defer { board.releaseGlobally() }
     board.setString("previous", forType: .string)
     let request = CloudPairingRequest(
-      requestId: "", pairCode: "test-only-demo", clientId: "", origin: "", requestedSources: [],
+      requestId: "", pairCode: "mrx1-test-only-demo", clientId: "", origin: "",
+      requestedSources: [],
       requestsPhotoPreview: false, expiresAt: Date().addingTimeInterval(600))
     let deadline = AssistantSetupPrompt.setupDeadline(
       request, trialEndsAt: Date().addingTimeInterval(-1))

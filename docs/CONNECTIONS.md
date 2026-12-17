@@ -8,7 +8,7 @@ You can let one connected assistant leave a short note for another on the same M
 
 1. Connect each assistant separately. A shared local connection cannot identify a sender or recipient. A cloud connection needs explicit messaging permission when you pair it. If the option is missing, check that the app, service and client support messaging.
 2. In **Connections**, open **Messaging** for the sender and allow sending. Allow receiving for the other assistant. Leave any direction you don't need off.
-3. In **Flows**, open **Assistant messages**, choose the sender and recipient, enable that direction and save. To allow replies, set up the reverse direction too.
+3. In **Flows**, choose **New flow → Assistant messages**, choose the sender and recipient, enable that direction and save. To allow replies, set up the reverse direction too.
 4. For a first test, ask the sender to leave this note for the recipient. “The project name is Juniper. The next step is to review the draft.” Ask the recipient to check its Mac Relay inbox, read back the note and acknowledge it.
 
 A receipt means this Mac accepted the note. The recipient may still need to open its client or refresh its tools. If the Mac is offline, try again when it reconnects. Reuse the same request ID for a retry.
@@ -37,7 +37,15 @@ Call `assistant_inbox` to collect up to ten notes. Acknowledge each one with `as
 
 Open **Connections → Local access**, expand the source and choose **Check Setup**. **Check all setup** checks several sources without changing permissions. It skips Immich unless you select **Include a check of my Immich server**. Check that the item you want has synced to the Mac.
 
-For a new remote assistant, open **Connections → Cloud Bridge** and choose **Copy AI Prompt**. Paste the prompt only into the assistant you want to pair. Start setup before the countdown ends. If you miss it, copy a new prompt. With OAuth the code is exchanged during setup. A direct connection can use the same code for up to 30 days. A test drive ends access sooner. The app shows which sources a direct connection can read immediately, including whether image previews are allowed. Review other sources or revoke the connection in **Connected assistants**.
+### Connect an assistant
+
+**On this Mac** use free Local MCP. Choose the individual assistant in Local access, select **Copy AI Prompt** and approve any setup preview for that client. Paste the prompt into that assistant on this Mac. The one-time code confirms its saved configuration. New connections start with no sources selected. Existing connections keep their permissions.
+
+**On the web or your phone** a remote MCP client needs Cloud Bridge. Open **Connections → Cloud Bridge** and choose **Copy AI Prompt**. If Cloud Bridge is inactive, the prompt explains the local option and when the $10 annual plan is needed. A 90-minute test drive is available in the app. If the bridge is disconnected, reconnect it and copy a fresh prompt.
+
+A setup code works once for up to ten minutes. Paste the prompt only into the intended assistant. With browser sign-in, enter the code on the Mac Relay authorization screen. The client saves its own sign-in. New browser sign-ins can stay connected while the client refreshes them. After 30 days without a refresh, pair again. A client that supports private direct exchange can obtain a separate credential for up to 30 days, subject to the test drive or subscription. A field that accepts only a fixed bearer token cannot redeem a setup code. Never paste a saved credential into chat.
+
+A code issued by an older version may still work for a previously paired direct client until its original expiry. Review or revoke it in **Connected assistants**. If the countdown ends before a new connection is complete, choose **Copy AI Prompt** again.
 
 **End Test Drive** stops remote access on this Mac and clears the trial’s remote permissions, including photo previews. Local assistant permissions and saved copies stay in place. If Cloud Bridge can’t confirm the early stop, use **Try again** when you’re online. The original end time still applies. Copying a new prompt does not disconnect an assistant that already paired.
 

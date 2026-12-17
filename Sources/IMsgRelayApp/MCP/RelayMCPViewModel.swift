@@ -11,20 +11,6 @@ import SwiftUI
   import AppKit
 #endif
 
-struct PendingDeepLinkActivation: Identifiable, Equatable, Sendable {
-  let ticket: String
-  let url: URL
-
-  var id: String { "\(url.absoluteString)|\(ticket)" }
-
-  var maskedTicketPreview: String {
-    guard ticket.count > 8 else { return String(repeating: "•", count: max(4, ticket.count)) }
-    let head = ticket.prefix(4)
-    let tail = ticket.suffix(4)
-    return "\(head)••••\(tail)"
-  }
-}
-
 @MainActor
 final class RelayMCPViewModel: ObservableObject {
   static let previewDemoLicenseCode = "MRLY-TEST-2026-DEM0-0001"
@@ -74,11 +60,16 @@ final class RelayMCPViewModel: ObservableObject {
   @Published var activePlan: HarnessInstallPlan? = nil {
     didSet {
       if activePlan == nil {
+        previewForPairing = false
         previewAssistantToken = nil
         previewPreimage = nil
       }
     }
   }
+  let localPairing = MCPLocalPairing()
+  var localClipboard = LocalSetupClipboard.system
+  var previewForPairing = false
+  @Published var pendingLocalSetup: [HarnessID: PendingLocalSetup] = [:]
   var previewAssistantToken: String?
   var previewPreimage: Data?
   var localAccessDraft: LocalAccessDraft?
@@ -278,7 +269,7 @@ final class RelayMCPViewModel: ObservableObject {
       let socketServer = MCPLocalSocketServer(
         socketURL: RelayCorePaths.mcpLocalSocket,
         service: localService,
-        policyStore: policyStore, assistantMail: assistantMail
+        policyStore: policyStore, assistantMail: assistantMail, localPairing: localPairing
       )
       prepareAssistantMail()
       socketServer.start()

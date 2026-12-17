@@ -26,7 +26,8 @@ extension RelayMCPViewModel {
   }
 
   func previewInstall(
-    for harness: HarnessID, replaceConflicting: Bool = false, expanded: Bool = false
+    for harness: HarnessID, replaceConflicting: Bool = false, expanded: Bool = false,
+    forPairing: Bool = false
   ) async {
     harnessBusyID = harness
     defer { harnessBusyID = nil }
@@ -38,6 +39,7 @@ extension RelayMCPViewModel {
         for: harness,
         replaceConflicting: replaceConflicting, assistantToken: token
       )
+      previewForPairing = forPairing
       previewPreimage = preimage
       previewAssistantToken = token
       activePlanReplaceConflicting = replaceConflicting
@@ -53,7 +55,18 @@ extension RelayMCPViewModel {
     defer { harnessBusyID = nil }
     do {
       let previewed = activePlan?.harness == harness
+      let pairing = previewed && previewForPairing
+      let expectedClipboard = pairing ? localClipboard.changeCount() : 0
       let original = policy
+      if pairing {
+        guard requireLocalSetup(), original.usesIndividualLocalAccess, !replaceConflicting,
+          original.localAssistants[harness.rawValue] == nil
+        else {
+          activePlan = nil
+          mcpErrorMessage = "The connection changed. Re-scan and copy a fresh prompt."
+          return
+        }
+      }
       let needsIdentity = original.usesIndividualLocalAccess
       let token =
         previewed ? previewAssistantToken : (needsIdentity ? UUID().uuidString.lowercased() : nil)
@@ -68,6 +81,7 @@ extension RelayMCPViewModel {
         mcpErrorMessage = "The client configuration changed. Review a fresh preview."
         return
       }
+      cancelLocalSetup(harness)
       // Revoke before modifying the launcher. A stale client process may still hold its previous token.
       if policy.localAssistants[harness.rawValue] != nil {
         policy = try policyStore.update {
@@ -89,6 +103,13 @@ extension RelayMCPViewModel {
         let identity = MCPAssistantIdentity.local(token: token)
         guard outcome.receipt?.assistantIdentity == identity else {
           throw MCPErrorPayload.consentChanged()
+        }
+        if pairing {
+          activePlan = nil
+          await refreshHarnesses()
+          copyLocalSetup(
+            harness, identity: identity, registering: true, expected: expectedClipboard)
+          return
         }
         policy = try policyStore.update {
           guard $0 == beforeInstall else { throw MCPErrorPayload.consentChanged() }
@@ -112,6 +133,7 @@ extension RelayMCPViewModel {
   }
 
   func revokeLocalAccess(_ harness: HarnessID) {
+    cancelLocalSetup(harness)
     do {
       policy = try policyStore.update { $0.localAssistants[harness.rawValue] = nil }
       harnessMessages[harness] =
@@ -126,6 +148,7 @@ extension RelayMCPViewModel {
   }
 
   func removeHarness(_ harness: HarnessID) async {
+    cancelLocalSetup(harness)
     harnessBusyID = harness
     defer { harnessBusyID = nil }
     do {

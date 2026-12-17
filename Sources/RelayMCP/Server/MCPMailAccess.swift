@@ -44,7 +44,7 @@ struct MCPMailAccess: Sendable {
   }
 
   private func access(for caller: MCPCallerKind) async throws -> Access {
-    guard let identity = caller.assistantMailIdentity,
+    guard let identity = caller.individualAssistantIdentity,
       caller.isRemote ? cloud?.caller == caller : cloud == nil
     else { throw AssistantMailError.denied }
     let routes = try await store.routes()
@@ -70,7 +70,7 @@ struct MCPMailAccess: Sendable {
   private func isCurrent(_ snapshot: MCPPolicySnapshot) -> Bool {
     guard !policy.lastLoadWasCorrupt else { return false }
     guard let cloud else { return true }
-    guard sessionIsCurrent(), let identity = cloud.caller.assistantMailIdentity else {
+    guard sessionIsCurrent(), let identity = cloud.caller.individualAssistantIdentity else {
       return false
     }
     // A messaging-only grant may have no local data-source selections.

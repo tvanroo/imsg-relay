@@ -20,6 +20,10 @@ extension MCPServer {
 
     let start = ContinuousClock.now
     let caller = callerProvider()
+    if rawName == Self.setupToolName, localPairing != nil {
+      return await pairLocal(
+        id: id, args: params["arguments"], caller: caller, version: protocolVersion)
+    }
     let validatedArgs: DispatchArguments
     do {
       if let tool = MCPAssistantMailTool(rawValue: rawName), let mail {

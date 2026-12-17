@@ -16,17 +16,18 @@ extension MockCloudBridgeClient {
 
     func request(
       requestId: String, clientId: String, digits: String, access: CloudDirectAccess?,
-      expiresAt: Date
+      expiresAt: Date, oneTime: Bool
     ) -> CloudPairingRequest {
+      let legacy = access == nil ? digits : "mock-01\(digits.prefix(2))-\(digits.suffix(4))"
       return CloudPairingRequest(
         requestId: requestId,
-        pairCode: access == nil ? digits : "mock-01\(digits.prefix(2))-\(digits.suffix(4))",
+        pairCode: oneTime ? "mrx1-mock-01\(digits.prefix(2))-\(digits.suffix(4))" : legacy,
         clientId: clientId,
         origin: "https://claude.ai",
         requestedSources: access?.sources ?? remoteSources,
         requestsPhotoPreview: access?.preview ?? false,
         expiresAt: expiresAt, requestsAssistantSend: access?.assistantSend ?? false,
-        requestsAssistantReceive: access?.assistantReceive ?? false
+        requestsAssistantReceive: access?.assistantReceive ?? false, oneTime: oneTime
       )
     }
 
@@ -75,5 +76,13 @@ extension MockCloudBridgeClient {
         allowsAssistantSend: request.requestsAssistantSend,
         allowsAssistantReceive: request.requestsAssistantReceive)
     }
+  }
+}
+
+extension MockCloudBridgeClient {
+  public func issuePairingCode(deviceId: String, directAccess: CloudDirectAccess)
+    async throws -> CloudPairingRequest
+  {
+    try await issuePairingCode(deviceId: deviceId, directAccess: directAccess, oneTime: false)
   }
 }

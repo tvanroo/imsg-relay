@@ -194,17 +194,14 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
   }
 
   public func issuePairingCode(
-    deviceId: String, directAccess: CloudDirectAccess
+    deviceId: String, directAccess: CloudDirectAccess, oneTime: Bool
   ) async throws -> CloudPairingRequest {
-    try directAccess.validate()
-    if !supportsAssistantMessaging && (directAccess.assistantSend || directAccess.assistantReceive)
-    {
-      throw CloudBridgeError.invalidPolicy("Assistant messaging is unavailable on this Mac.")
-    }
+    let body = try directAccess.pairingBody(
+      oneTime: oneTime, supportsAssistantMessaging: supportsAssistantMessaging)
     let res = try await req(
-      "POST", "/v1/pair", ["directAccess": directAccess.requestBody], try deviceAuth(deviceId),
-      .pair, idempotent: true)
-    return try CloudPairingRequest(response: res, directAccess: directAccess)
+      "POST", "/v1/pair", body, try deviceAuth(deviceId), .pair, idempotent: true)
+    return try CloudPairingRequest(
+      response: res, directAccess: directAccess, oneTime: oneTime, now: now())
   }
 
   public func confirmPairing(deviceId: String, requestId: String, approved: Bool) async throws {

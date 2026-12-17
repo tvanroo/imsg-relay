@@ -75,6 +75,11 @@ struct AssistantMailSettings: Equatable, Codable {
     var known = local.union(connections.map(\.id))
     if awaitingCloud {
       known.formUnion(send.union(receive).filter(\.isRemote))
+      // Disabled directions can outlive both permission switches.
+      for flow in flows {
+        if flow.sender.isRemote { known.insert(flow.sender) }
+        if flow.recipient.isRemote { known.insert(flow.recipient) }
+      }
     }
     prune(keeping: known)
     var endpoints = connections

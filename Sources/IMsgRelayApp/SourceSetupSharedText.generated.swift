@@ -25,31 +25,34 @@ extension SourceSetupGuide {
     """
   static let step12 =
     """
-    In Cloud Bridge, Direct access starts empty. Choose sources only for this prompt or leave them all off and \
-    decide later in Connected assistants. Turn on photo previews separately if you want to share images.
+    In Cloud Bridge, turn on this source in Cloud permissions. Open Connection permissions to choose direct access \
+    only for this prompt. You can leave the source off here and approve it later in Connected assistants. Turn on \
+    photo previews separately when pairing.
     """
   static let step13 =
     """
-    On older versions without this list, direct pairing can immediately share enabled sources such as Messages, \
-    Photos, Notes, Voice Memos, Contacts and Immich, including any allowed photo previews. Review Cloud \
-    permissions first.
+    On older versions without a source list for the prompt, direct pairing can immediately share enabled sources \
+    and previews. Review Cloud permissions first. Direct connections made before 1.6.0 can keep using their \
+    original code until they expire or you revoke them.
     """
   static let step14 =
     """
-    Choose Copy AI Prompt. Paste it only into the assistant you want to connect. Start setup before the countdown \
-    ends.
+    Choose Copy AI Prompt. Paste it only into the intended assistant before the countdown ends. From Mac Relay \
+    1.6.0 the pairing code works once for up to 10 minutes. If it expires before setup, copy a fresh prompt.
     """
   static let step15 =
     """
     OAuth has a separate approval step in the browser. If your browser asks for a pairing code, enter the code \
     from the prompt there. Open Connections → Cloud Bridge on your Mac. Check that the assistant’s address matches \
-    and choose Confirm Mac. Return to the browser to choose what to share and select Connect for your Mac.
+    and choose Confirm Mac. Return to the browser to choose what to share and select Connect for your Mac. A \
+    compatible assistant can save and refresh this sign-in.
     """
   static let step16 =
     """
-    For direct pairing, the assistant can reuse the code for up to 30 days. During a test drive, access stops when \
-    the test drive ends. A new code doesn’t disconnect an assistant. Revoke that connection in Cloud Bridge to end \
-    access sooner. Other sources need your approval on the Mac.
+    For direct pairing, the client must privately exchange the one-time code for a separate token and securely \
+    store it. Never paste that token into chat. If the client only accepts a static token, use OAuth instead. \
+    Direct access lasts up to 30 days. During a test drive, access stops when the test drive ends. A new code \
+    doesn’t disconnect an assistant. Revoke that connection in Cloud Bridge to stop access.
     """
   static let step17 =
     """

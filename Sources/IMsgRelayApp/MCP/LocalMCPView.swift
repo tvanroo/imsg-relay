@@ -217,7 +217,10 @@ private struct HarnessDetectionRow: View {
         actionButtons
       }
 
-      if detection.status == .configured {
+      LocalSetupButton(detection: detection, mcpVM: mcpVM)
+      if detection.status == .configured,
+        mcpVM.pendingLocalSetup[detection.harness]?.registering != true
+      {
         LocalAssistantAccess(detection: detection, mcpVM: mcpVM)
       }
       if mcpVM.policy.localAssistants[detection.harness.rawValue] != nil,
@@ -354,7 +357,12 @@ private struct HarnessDiffPreviewSheet: View {
         Spacer()
       }
 
-      if mcpVM.previewAssistantToken != nil {
+      if mcpVM.previewForPairing {
+        Text(
+          "Install the private launcher and copy a setup prompt for this client. Reload the client and paste "
+            + "the prompt there within 10 minutes. Approve sources separately after it connects."
+        )
+      } else if mcpVM.previewAssistantToken != nil {
         Text(
           """
           Adds a private launcher credential to this client’s configuration and restricts the file to your Mac \
@@ -391,9 +399,12 @@ private struct HarnessDiffPreviewSheet: View {
       HStack {
         Button("Cancel") {
           mcpVM.activePlan = nil
-        }
+        }.disabled(mcpVM.harnessBusyID != nil)
         Spacer()
-        Button(replaceConflicting ? "Apply Repair" : "Install") {
+        Button(
+          mcpVM.previewForPairing
+            ? "Install and Copy AI Prompt" : (replaceConflicting ? "Apply Repair" : "Install")
+        ) {
           Task {
             await mcpVM.installHarness(plan.harness, replaceConflicting: replaceConflicting)
           }
@@ -404,6 +415,7 @@ private struct HarnessDiffPreviewSheet: View {
     }
     .padding(20)
     .frame(width: 580)
+    .interactiveDismissDisabled(mcpVM.harnessBusyID != nil)
   }
 }
 

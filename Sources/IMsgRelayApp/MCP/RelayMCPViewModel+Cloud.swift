@@ -150,7 +150,8 @@ extension RelayMCPViewModel {
         || (policy.photoPreviewAllowed
           && !directAccess.sources.isDisjoint(with: [.photos, .immich]))
     else { return nil }
-    guard !isCloudBusy, !trialShutdownRequired, cloudState.cloudBridgeEnabled,
+    guard !isCloudBusy, !trialShutdownRequired, cloudPromptAvailability.isConnected,
+      cloudState.cloudBridgeEnabled,
       let deviceID = cloudState.deviceId,
       !policy.supportedRemoteSources.isEmpty || directAccess.assistantSend
         || directAccess.assistantReceive
@@ -167,15 +168,14 @@ extension RelayMCPViewModel {
         cloudState.cloudBridgeEnabled, deviceID == cloudState.deviceId,
         activeEndpointResolution.apiOrigin == endpoint, policy == before
       else {
-        cloudErrorMessage =
-          "Couldn’t prepare messaging. Check the Cloud Bridge connection and try again."
         return nil
       }
     }
     do {
       let request = try await cloudClient.issuePairingCode(
-        deviceId: deviceID, directAccess: directAccess)
-      guard request.requestedSources == directAccess.sources,
+        deviceId: deviceID, directAccess: directAccess, oneTime: true)
+      guard AssistantSetupPrompt.valid(request), cloudPromptAvailability.isConnected,
+        request.requestedSources == directAccess.sources,
         request.requestsPhotoPreview == directAccess.preview,
         request.requestsAssistantSend == directAccess.assistantSend,
         request.requestsAssistantReceive == directAccess.assistantReceive
@@ -191,8 +191,6 @@ extension RelayMCPViewModel {
       cloudErrorMessage = nil
       return request
     } catch {
-      cloudErrorMessage =
-        "Couldn’t confirm this prompt’s permissions. Check Cloud Bridge and try again."
       return nil
     }
   }
@@ -381,13 +379,16 @@ extension RelayMCPViewModel {
     refreshKeepAwakeConditions()
   }
 
-  private static func pairCodeMatchesMask(_ code: String, mask: String) -> Bool {
+  static func pairCodeMatchesMask(_ code: String, mask: String) -> Bool {
     let cParts = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().split(
       separator: "-")
     let mParts = mask.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().split(
       separator: "-")
-    guard cParts.count == 3, mParts.count == 3 else { return false }
-    return cParts[2] == mParts[2]
+    // The service masks both old and single-use codes with two groups and a suffix.
+    guard mParts.count == 3, mParts.last?.count == 4,
+      cParts.count == 3 || (cParts.count == 4 && cParts.first == "mrx1")
+    else { return false }
+    return cParts.last == mParts.last
   }
 
   func acceptsLicenseEpoch(_ status: CloudRemoteStatus) -> Bool {

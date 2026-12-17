@@ -197,7 +197,7 @@ private struct OnboardingStepFourView: View {
       RelayCard(
         title: "Optional Cloud Bridge",
         subtitle:
-          "Review what direct pairing shares in Cloud Bridge before connecting. You can limit each assistant separately.",
+          "Review Connection permissions in Cloud Bridge before connecting. You can limit each assistant separately.",
         systemImage: "lock.icloud",
         tint: .purple
       ) {

@@ -22,9 +22,9 @@ public struct MCPAssistantIdentity: Hashable, Codable, Sendable {
 }
 
 extension MCPCallerKind {
-  /// Messaging always needs an authenticated, individual connection. Shared
+  /// Pairing and messaging need an authenticated, individual connection. Shared
   /// local sessions and the original cloud catalog cannot participate.
-  package var assistantMailIdentity: MCPAssistantIdentity? {
+  package var individualAssistantIdentity: MCPAssistantIdentity? {
     guard catalogRevision == .expanded, !isRemote || grantRevision > 0 else { return nil }
     return identity
   }

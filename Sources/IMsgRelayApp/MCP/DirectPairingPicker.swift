@@ -26,6 +26,12 @@ struct DirectPairingDraft: Equatable {
       + (access.assistantReceive ? " · Receive from assistants" : "")
   }
 
+  mutating func finishCopy() -> String {
+    let receipt = summary
+    self = DirectPairingDraft()
+    return receipt
+  }
+
   var allowsMail: Bool { access.assistantSend || access.assistantReceive }
 
   mutating func mail(send: Bool, receive: Bool) {
@@ -73,7 +79,6 @@ struct DirectPairingPicker: View {
   let policy: MCPPolicySnapshot
   @Binding var draft: DirectPairingDraft
   @Binding var expanded: Bool
-  let preparingNext: Bool
 
   var body: some View {
     let eligible = DirectPairingDraft.eligible(policy)
@@ -133,12 +138,12 @@ struct DirectPairingPicker: View {
         .padding(.vertical, 8)
       } label: {
         VStack(alignment: .leading, spacing: 3) {
-          Text(preparingNext ? "Direct access for next prompt" : "Direct access").font(.headline)
+          Text("Connection permissions").font(.headline)
           Text(draft.summary).font(.callout).foregroundStyle(.secondary)
         }
       }
       Text(
-        "Choose read access now or later in Connected assistants. Browser setup asks separately."
+        "These choices apply to secure client exchange. Browser setup asks separately."
       )
       .font(.callout).foregroundStyle(.secondary)
     }

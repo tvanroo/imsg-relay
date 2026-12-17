@@ -250,6 +250,7 @@ public struct CloudPairingRequest: Equatable, Sendable {
   public let requestsPhotoPreview: Bool
   public let requestsAssistantSend: Bool
   public let requestsAssistantReceive: Bool
+  public let oneTime: Bool
   public let expiresAt: Date
 
   public init(
@@ -260,7 +261,8 @@ public struct CloudPairingRequest: Equatable, Sendable {
     requestedSources: Set<MCPSource>,
     requestsPhotoPreview: Bool,
     expiresAt: Date,
-    requestsAssistantSend: Bool = false, requestsAssistantReceive: Bool = false
+    requestsAssistantSend: Bool = false, requestsAssistantReceive: Bool = false,
+    oneTime: Bool = false
   ) {
     self.requestId = requestId
     self.pairCode = pairCode
@@ -270,6 +272,7 @@ public struct CloudPairingRequest: Equatable, Sendable {
     self.requestsPhotoPreview = requestsPhotoPreview
     self.requestsAssistantSend = requestsAssistantSend
     self.requestsAssistantReceive = requestsAssistantReceive
+    self.oneTime = oneTime
     self.expiresAt = expiresAt
   }
 }
@@ -447,6 +450,8 @@ public protocol CloudBridgeClientProtocol: Sendable {
   func issuePairingCode(deviceId: String) async throws -> CloudPairingRequest
   func issuePairingCode(deviceId: String, directAccess: CloudDirectAccess) async throws
     -> CloudPairingRequest
+  func issuePairingCode(deviceId: String, directAccess: CloudDirectAccess, oneTime: Bool)
+    async throws -> CloudPairingRequest
   func confirmPairing(deviceId: String, requestId: String, approved: Bool) async throws
   func listGrants(deviceId: String) async throws -> [CloudAuthorizedGrant]
   func updateGrant(
@@ -463,6 +468,15 @@ public protocol CloudBridgeClientProtocol: Sendable {
 }
 
 extension CloudBridgeClientProtocol {
+  public func issuePairingCode(deviceId: String, directAccess: CloudDirectAccess, oneTime: Bool)
+    async throws -> CloudPairingRequest
+  {
+    guard !oneTime else {
+      throw CloudBridgeError.invalidPolicy("This client cannot issue a single-use pairing code.")
+    }
+    return try await issuePairingCode(deviceId: deviceId, directAccess: directAccess)
+  }
+
   public func updateGrant(
     deviceId: String, grantId: String, grantRevision: Int, catalogRevision: Int,
     sources: Set<MCPSource>, contentSources: Set<MCPSource>, approveAdditionalSources: Bool

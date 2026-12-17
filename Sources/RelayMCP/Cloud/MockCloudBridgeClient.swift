@@ -237,13 +237,14 @@ extension MockCloudBridgeClient {
   }
 
   public func issuePairingCode(
-    deviceId: String, directAccess: CloudDirectAccess
+    deviceId: String, directAccess: CloudDirectAccess, oneTime: Bool
   ) async throws -> CloudPairingRequest {
-    try pairing(deviceId, access: directAccess)
+    try pairing(deviceId, access: directAccess, oneTime: oneTime)
   }
 
-  private func pairing(_ deviceId: String, access: CloudDirectAccess?) throws -> CloudPairingRequest
-  {
+  private func pairing(
+    _ deviceId: String, access: CloudDirectAccess?, oneTime: Bool = false
+  ) throws -> CloudPairingRequest {
     let device = try requireBoundDevice(deviceId: deviceId)
     try device.validate(access)
     guard state.allowsBridgeExecution else {
@@ -253,7 +254,7 @@ extension MockCloudBridgeClient {
     let digits = nextSixDigitCode()
     let request = device.request(
       requestId: requestId, clientId: nextOpaqueID(prefix: "cli"), digits: digits, access: access,
-      expiresAt: now().addingTimeInterval(120))
+      expiresAt: now().addingTimeInterval(oneTime ? 600 : 120), oneTime: oneTime)
     pairings[requestId] = MockPendingPairing(
       request: request, deviceId: deviceId,
       directCeiling: access == nil ? nil : device.remoteSources)

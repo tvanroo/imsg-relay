@@ -143,7 +143,14 @@ extension RelayMCPViewModel {
   }
 
   func refreshAfterBrowserConsent() async {
-    guard let review = browserHandoff else { return }
+    guard let review = browserHandoff else {
+      if activePairingRequest?.oneTime == true, !isCloudBusy, !isSystemSleeping,
+        !isTornDown, cloudState.cloudBridgeEnabled, cloudStatusRequest == nil
+      {
+        await refreshCloudStatus()
+      }
+      return
+    }
     guard !isTornDown, !isSystemSleeping, cloudState.cloudBridgeEnabled,
       cloudState.deviceId == review.deviceID, activeEndpointResolution.apiOrigin == review.endpoint,
       review.request.expiresAt > Date()
@@ -168,6 +175,7 @@ extension RelayMCPViewModel {
       $0.clientId == review.request.clientId && $0.isActive(on: review.deviceID, at: Date())
         && !initialPairingGrants.contains($0.grantId)
     }) {
+      if activePairingRequest?.oneTime == true { clearPairingRequest() }
       clearBrowserHandoff()
     }
   }

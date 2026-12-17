@@ -111,6 +111,7 @@ public final class MCPLocalSocketServer: @unchecked Sendable {
   private let socketURL: URL
   private let service: any ReadModelServiceProtocol
   private let policyStore: MCPPolicyStore
+  private let localPairing: MCPLocalPairing?
   private let assistantMail: AssistantMailStore?
   private let configuration: MCPServerConfiguration
   private let lock = NSLock()
@@ -123,8 +124,10 @@ public final class MCPLocalSocketServer: @unchecked Sendable {
     service: any ReadModelServiceProtocol,
     policyStore: MCPPolicyStore,
     configuration: MCPServerConfiguration = MCPServerConfiguration(),
-    assistantMail: AssistantMailStore? = nil
+    assistantMail: AssistantMailStore? = nil,
+    localPairing: MCPLocalPairing? = nil
   ) {
+    self.localPairing = localPairing
     self.assistantMail = assistantMail
     self.socketURL = socketURL
     self.service = service
@@ -183,6 +186,8 @@ public final class MCPLocalSocketServer: @unchecked Sendable {
     thread.start()
     return true
   }
+
+  public var isRunning: Bool { lock.withLock { listenFD >= 0 && !stopped } }
 
   public func stop() {
     let fdToClose: Int32
@@ -253,6 +258,7 @@ public final class MCPLocalSocketServer: @unchecked Sendable {
       let policyStore = self.policyStore
       let configuration = self.configuration
       let assistantMail = self.assistantMail
+      let localPairing = self.localPairing
 
       let isLauncher = withUnsafeBytes(of: &clientAddr.sun_path) {
         $0.starts(with: MCPLocalSocketHandshake.launcherPrefix.utf8)
@@ -276,7 +282,7 @@ public final class MCPLocalSocketServer: @unchecked Sendable {
           service: service,
           policyStore: policyStore,
           caller: caller,
-          configuration: configuration, assistantMail: assistantMail
+          configuration: configuration, assistantMail: assistantMail, localPairing: localPairing
         )
         let transport = MCPStdioTransport(
           server: server,

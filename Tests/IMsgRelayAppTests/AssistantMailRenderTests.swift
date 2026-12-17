@@ -60,6 +60,43 @@ struct AssistantMailRenderTests {
     #expect(model.assistantMailRows().first?.status == "Off")
   }
 
+  @Test func cloudSetupScreens() throws {
+    guard let path = ProcessInfo.processInfo.environment["MR_ASSISTANT_MAIL_UI"] else { return }
+    let directory = URL(fileURLWithPath: path, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let policy = MCPPolicySnapshot(local: [.messages, .notes], remote: [.messages, .notes])
+    var draft = DirectPairingDraft()
+    draft.select(.messages, enabled: true, in: policy)
+    let empty = DirectPairingDraft()
+    func card(
+      _ availability: CloudPromptAvailability, copied: Bool = false, expanded: Bool = false
+    ) -> some View {
+      CloudPromptCard(
+        availability: availability, policy: policy, endpoint: "https://mcp.mac-relay.com/mcp",
+        direct: .constant(expanded ? draft : empty), expanded: .constant(expanded),
+        preparing: false, busy: false, secondsRemaining: copied ? 418 : 0,
+        copiedSummary: copied ? draft.summary : nil,
+        copyIssue: nil, generateAndCopyPrompt: {}, startAnother: {}
+      ) { EmptyView() }
+    }
+    for dark in [false, true] {
+      let style = dark ? "dark" : "light"
+      let states = VStack(alignment: .leading, spacing: 14) {
+        card(.inactive)
+        card(.disconnected(trialEndsAt: nil))
+        card(.connected(trialEndsAt: nil))
+      }.padding(20)
+      try render(
+        states, dark: dark, to: directory.appendingPathComponent("cloud-setup-" + style + ".png"))
+      let copied = VStack(alignment: .leading, spacing: 14) {
+        card(.connected(trialEndsAt: nil), expanded: true)
+        card(.connected(trialEndsAt: nil), copied: true)
+      }.padding(20)
+      try render(
+        copied, dark: dark, to: directory.appendingPathComponent("cloud-copied-" + style + ".png"))
+    }
+  }
+
   private func render(_ view: some View, dark: Bool, to url: URL) throws {
     _ = NSApplication.shared
     let frame = NSRect(x: 0, y: 0, width: dark ? 670 : 850, height: 720)

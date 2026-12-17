@@ -14,14 +14,16 @@ struct ReadmeGuideView: View {
         guideSection(
           title: "Choose how your assistant reads",
           body: """
-            On this Mac, open Connections → Local access. Under Local AI clients, choose Review access \
-            for your assistant. Local MCP is free.
+            For free Local MCP, open Connections → Local access. Under Local AI clients, choose \
+            your assistant, review its access and choose Copy AI Prompt.
 
-            For paid remote access, open Connections → Cloud Bridge. Review Cloud permissions and the \
-            sources available to a direct connection before you choose Copy AI Prompt. Paste it only into \
-            the assistant you want to connect. Review its access under Connected assistants.
+            For remote access, open Connections → Cloud Bridge. Review Cloud permissions and \
+            Connection permissions, then choose Copy AI Prompt. Paste it into one assistant. \
+            An active connection includes a one-time setup code. The assistant can save its \
+            sign-in securely. Review access under Connected assistants.
 
-            Both connections are read-only, even with Full content. To let Mac Relay save copies, review \
+            Mac data stays read-only, even with Full content. Assistant messages require a separate \
+            one-way flow under Flows → New flow. To let Mac Relay save copies, review \
             Allow reading and Allow writing in Flows → Routes. Gmail copies remain in that inbox when \
             you turn off assistant access here.
             """

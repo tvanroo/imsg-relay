@@ -42,6 +42,7 @@ public actor MCPServer {
   let policyReloadHandler: (@Sendable () -> Void)?
   let callerProvider: @Sendable () -> MCPCallerKind
   let mail: MCPMailAccess?
+  let localPairing: MCPLocalPairing?
   let configuration: MCPServerConfiguration
 
   private var activeProtocolVersion: MCPProtocolVersion = .v20260728
@@ -52,8 +53,10 @@ public actor MCPServer {
     policyStore: MCPPolicyStore? = nil,
     caller: MCPCallerKind = .local,
     configuration: MCPServerConfiguration = MCPServerConfiguration(),
-    assistantMail: AssistantMailStore? = nil
+    assistantMail: AssistantMailStore? = nil,
+    localPairing: MCPLocalPairing? = nil
   ) {
+    self.localPairing = localPairing
     self.service = service
     self.mail = MCPMailAccess(store: assistantMail, policy: policyStore)
     if let policyStore {
@@ -73,6 +76,7 @@ public actor MCPServer {
   ) {
     self.service = service
     self.policyReloadHandler = policyReloadHandler
+    self.localPairing = nil
     self.mail = nil
     self.callerProvider = callerProvider
     self.configuration = configuration
@@ -87,6 +91,7 @@ public actor MCPServer {
     self.policyReloadHandler = tunnelParent.policyReloadHandler
     self.callerProvider = { permissions.caller }
     self.configuration = tunnelParent.configuration
+    self.localPairing = nil
     self.mail = tunnelParent.mail?.scoped(to: permissions, sessionIsCurrent: sessionIsCurrent)
   }
 
@@ -316,6 +321,9 @@ public actor MCPServer {
     return .object(result)
   }
 
+}
+
+extension MCPServer {
   private func handleToolsList(
     params: [String: MCPJSONValue],
     protocolVersion: MCPProtocolVersion
@@ -328,7 +336,8 @@ public actor MCPServer {
     }
     let caller = callerProvider()
     let catalog = MCPToolCatalog.toolsListJSONValue(revision: caller.catalogRevision)
-    let additional = await mail?.descriptors(for: caller) ?? []
+    var additional = await mail?.descriptors(for: caller) ?? []
+    if await localPairing?.available(for: caller) == true { additional.append(Self.setupTool) }
     guard callerProvider() == caller else { throw RPCDispatchError.invalidParams }
     var result: [String: MCPJSONValue] = [
       "tools": .array((catalog.arrayValue ?? []) + additional)
