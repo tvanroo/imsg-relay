@@ -5,7 +5,7 @@ import Testing
 
 @Suite("Scoped Apple Books reader")
 struct BooksReaderTests {
-  private struct Fixture {
+  struct Fixture {
     let documents: URL
     let library: URL
     let annotations: URL
@@ -53,6 +53,7 @@ struct BooksReaderTests {
           ZANNOTATIONSELECTEDTEXT TEXT, ZANNOTATIONNOTE TEXT
         );
         CREATE INDEX annotationKey ON ZAEANNOTATION (ZANNOTATIONASSETID,ZANNOTATIONMODIFICATIONDATE);
+        CREATE INDEX annotationUUID ON ZAEANNOTATION (ZANNOTATIONUUID);
         INSERT INTO ZAEANNOTATION VALUES
           (1,'private-one','a',600000000,2,0,'Red plum','Green apricot'),
           (2,'private-two','b',600000000,2,0,'Blue sky','Golden pear'),

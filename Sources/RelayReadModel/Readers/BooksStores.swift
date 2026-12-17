@@ -112,10 +112,15 @@ struct BooksStore {
     else { throw ReaderError.unsupported }
     let assetID = annotations ? "ZANNOTATIONASSETID" : "ZASSETID"
     guard try db.hasIndex(table, prefix: [assetID]) else { throw ReaderError.unsupported }
+    // A deletion can be a separate row. Require the lookup used to reject a
+    // conflicting UUID without scanning unrelated annotations on every read.
+    if annotations, try !db.hasIndex(table, prefix: ["ZANNOTATIONUUID"]) {
+      throw ReaderError.unsupported
+    }
     let columns = try db.columns(table)
     let blocked = [
       "ZISLOCKED", "ZISHIDDEN", "ZSERIESISHIDDEN", "ZDELETEDFLAG", "ZDELETED", "ZISDELETED",
-      "ZISENCRYPTED",
+      "ZISENCRYPTED", "ZISEPHEMERAL",
       "ZISTRASHED", "ZANNOTATIONDELETED", "ZANNOTATIONLOCKED", "ZANNOTATIONHIDDEN",
       "ZANNOTATIONENCRYPTED", "ZANNOTATIONTRASHED", "ZISPROTECTED", "ZISRESTRICTED",
     ]
@@ -123,15 +128,52 @@ struct BooksStore {
     // Dates and enums (for example, ZDELETIONDATE) need their own verified interpretation.
     let protectionMarkers = [
       "LOCK", "HIDDEN", "HIDE", "VISIB", "DELET", "CRYPT", "TRASH", "PROTECT", "RESTRICT",
-      "PRIVATE", "SENSITIVE", "EXPIR", "REDACT", "SECUR",
+      "PRIVATE", "SENSITIVE", "EXPIR", "REDACT", "SECUR", "TOMBSTONE", "EPHEMERAL",
     ]
     for column in columns.subtracting(blocked) {
       if protectionMarkers.contains(where: { column.contains($0) }) {
         throw ReaderError.unsupported
       }
     }
-    let flags = blocked.filter(columns.contains).map { "\($0) = 0" }
-    visibility = flags.joined(separator: " AND ")
+    let flags = blocked.filter(columns.contains)
+    visibility =
+      annotations
+      ? flags.map { "\($0) = 0" }.joined(separator: " AND ")
+      : Self.assetVisibility(flags, columns: columns)
+  }
+
+  private static func assetVisibility(_ flags: [String], columns: Set<String>) -> String {
+    let parents = [
+      "ZSERIESCONTAINER", "ZLOCALONLYSERIESITEMSPARENT", "ZPURCHASEDANDLOCALPARENT",
+      "ZSUPPLEMENTALCONTENTPARENT",
+    ].filter(columns.contains)
+    let series = ["ZSERIESID", "ZSERIESSTACKIDS"].filter(columns.contains) + parents
+    func visible(_ alias: String) -> String {
+      flags.map { flag in
+        let field = "\(alias).\(flag)"
+        // Only a standalone title can lack a series visibility decision.
+        // A NULL lock, hidden or temporary flag always withholds the asset.
+        if flag == "ZSERIESISHIDDEN", columns.contains("ZSERIESID"),
+          columns.contains("ZSERIESCONTAINER")
+        {
+          let standalone = series.map { "\(alias).\($0) IS NULL" }.joined(separator: " AND ")
+          return "(\(field) = 0 OR (\(field) IS NULL AND \(standalone)))"
+        }
+        return "\(field) = 0"
+      }.joined(separator: " AND ")
+    }
+    // Validate each referenced parent by primary key. Do not follow cycles,
+    // broken links or unverified nested relationships through the library.
+    let root = parents.map { "parent.\($0) IS NULL" }.joined(separator: " AND ")
+    let relationships = parents.map { link in
+      """
+      (book.\(link) IS NULL OR (book.\(link) > 0 AND EXISTS (
+        SELECT 1 FROM ZBKLIBRARYASSET AS parent WHERE parent.Z_PK = book.\(link)
+          AND \(visible("parent")) AND \(root)
+      )))
+      """
+    }
+    return ([visible("book")] + relationships).joined(separator: " AND ")
   }
 
   func assets(keys: [Int64] = [], before: Int64? = nil) throws -> (
@@ -153,7 +195,7 @@ struct BooksStore {
       FROM ZBKLIBRARYASSET AS book
       WHERE \(visibility) \(filter) AND Z_PK > 0
         AND typeof(ZMODIFICATIONDATE) IN ('integer','real')
-        AND typeof(ZASSETID) = 'text' AND length(CAST(ZASSETID AS BLOB)) BETWEEN 1 AND 1024
+        AND typeof(ZASSETID) = 'text' AND instr(ZASSETID,char(0)) = 0 AND length(CAST(ZASSETID AS BLOB)) BETWEEN 1 AND 1024
         AND length(CAST(ZTITLE AS BLOB)) BETWEEN 1 AND 4096
         AND (ZAUTHOR IS NULL OR length(CAST(ZAUTHOR AS BLOB)) <= 4096)
         AND NOT EXISTS (

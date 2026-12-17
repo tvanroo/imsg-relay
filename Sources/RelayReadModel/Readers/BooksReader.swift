@@ -85,7 +85,10 @@ struct BooksReader: SQLiteAccessProbing {
       before = batch.before
       if before == nil { break }
     }
-    guard before == nil else { throw ReaderError.tooLarge }
+    if let before {
+      let extra = try library.assets(before: before)
+      guard extra.before == nil, extra.books.isEmpty else { throw ReaderError.tooLarge }
+    }
     try input.verify(locations)
     if annotations != nil { try annotationInput?.verify(locations) }
     return assets.map { asset in
@@ -313,6 +316,30 @@ extension BooksReader {
     key: DetailKey?, includeText: Bool
   ) throws -> [Entry] {
     let placeholders = Array(repeating: "?", count: books.count).joined(separator: ",")
+    let assets = books.map { ReaderValue.text($0.0.id) }
+    // Apple's UUID index uses binary comparison. In addition to probing both
+    // standard spellings below, withhold any noncanonical mixed-case UUIDs
+    // on the selected books, including conflicting deletion records.
+    let unusual = try store.db.rows(
+      """
+      SELECT lower(ZANNOTATIONUUID) AS conflict FROM ZAEANNOTATION
+      WHERE ZANNOTATIONASSETID IN (\(placeholders))
+        AND length(CAST(ZANNOTATIONUUID AS BLOB)) = 36
+        AND ZANNOTATIONUUID GLOB '*[a-f]*' AND ZANNOTATIONUUID GLOB '*[A-F]*'
+      LIMIT 129
+      """, assets)
+    guard unusual.count <= 128 else { throw ReaderError.unsupported }
+    let conflicts = try unusual.map { row -> ReaderValue in
+      guard let uuid = row.string("conflict"), !uuid.utf8.contains(0) else {
+        throw ReaderError.unsupported
+      }
+      return .text(uuid)
+    }
+    let exclude =
+      conflicts.isEmpty
+      ? ""
+      : "AND lower(ZANNOTATIONUUID) NOT IN ("
+        + Array(repeating: "?", count: conflicts.count).joined(separator: ",") + ")"
     var arguments = [ReaderValue]()
     var queries = [String]()
     var projections = [String]()
@@ -320,7 +347,7 @@ extension BooksReader {
       guard let column = kind.column else { continue }
       if includeText { projections.append("WHEN \(kind.rawValue) THEN a.\(column)") }
       var condition = ""
-      arguments += books.map { .text($0.0.id) }
+      arguments += assets + conflicts
       if let key {
         condition = "AND Z_PK = ?"
         arguments.append(.int(key.pk))
@@ -328,17 +355,34 @@ extension BooksReader {
         condition = "AND (ZANNOTATIONMODIFICATIONDATE, Z_PK, \(kind.rawValue)) < (?, ?, ?)"
         arguments += [.real(start.date), .int(start.pk), .int(start.kind.rawValue)]
       }
+      let eligible = """
+        FROM ZAEANNOTATION AS entry
+        WHERE ZANNOTATIONASSETID IN (\(placeholders)) AND \(store.visibility) \(exclude)
+          AND Z_PK > 0 AND ZANNOTATIONTYPE = 2 AND ZANNOTATIONMODIFICATIONDATE >= 0
+          AND ZANNOTATIONMODIFICATIONDATE < 4000000000
+          AND typeof(ZANNOTATIONMODIFICATIONDATE) IN ('integer','real')
+          AND typeof(ZANNOTATIONUUID) = 'text' AND instr(ZANNOTATIONUUID, char(0)) = 0
+          AND typeof(\(column)) = 'text' AND length(CAST(\(column) AS BLOB)) BETWEEN 1 AND 65536
+          AND length(CAST(ZANNOTATIONUUID AS BLOB)) BETWEEN 1 AND 256
+          AND NOT EXISTS (
+            SELECT 1 FROM ZAEANNOTATION AS sibling
+            WHERE sibling.Z_PK != entry.Z_PK AND sibling.ZANNOTATIONUUID IN (
+              entry.ZANNOTATIONUUID, upper(entry.ZANNOTATIONUUID), lower(entry.ZANNOTATIONUUID)
+            )
+          )
+        """
+      // The shipping store indexes the asset ID, but not modification time.
+      // Bound each authorized kind before sorting, independently of any cursor.
+      if key == nil {
+        let overflow = try store.db.rows(
+          "SELECT 1 \(eligible) LIMIT 1 OFFSET 8192", assets + conflicts)
+        guard overflow.isEmpty else { throw MCPErrorPayload.resultTooLarge() }
+      }
       queries.append(
         """
         SELECT Z_PK AS pk,ZANNOTATIONASSETID AS asset,ZANNOTATIONUUID AS uuid,
                ZANNOTATIONMODIFICATIONDATE AS modified,\(kind.rawValue) AS kind
-        FROM ZAEANNOTATION
-        WHERE ZANNOTATIONASSETID IN (\(placeholders)) AND \(store.visibility)
-          AND Z_PK > 0 AND ZANNOTATIONTYPE = 2 AND ZANNOTATIONMODIFICATIONDATE >= 0
-          AND typeof(ZANNOTATIONMODIFICATIONDATE) IN ('integer','real')
-          AND typeof(ZANNOTATIONUUID) = 'text'
-          AND typeof(\(column)) = 'text' AND length(CAST(\(column) AS BLOB)) BETWEEN 1 AND 65536
-          AND length(CAST(ZANNOTATIONUUID AS BLOB)) BETWEEN 1 AND 256 \(condition)
+        \(eligible) \(condition)
         """)
     }
     let candidates =

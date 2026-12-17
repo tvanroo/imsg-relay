@@ -200,3 +200,15 @@ struct SourceSampleTests {
     #expect(!note.detail.contains("PRIVATE"))
   }
 }
+
+extension SourceSampleTests {
+  @Test func largeAnnotationCheckKeepsTitleOption() async {
+    let selection = MCPResourceSelection(resourceIDs: ["PRIVATE"], fields: ["highlights"])
+    let result = await SourceReadinessProbe.sample(
+      reader: LargeLibrary(), source: .books, selection: selection, kind: .highlights)
+    #expect(result.state == .limited)
+    #expect(result.detail.contains("another book"))
+    #expect(result.detail.contains("Book title"))
+    #expect(!result.detail.contains("PRIVATE"))
+  }
+}
