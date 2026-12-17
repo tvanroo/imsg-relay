@@ -25,9 +25,9 @@ extension SourceSetupGuide {
     """
   static let step12 =
     """
-    In Cloud Bridge, turn on this source in Cloud permissions. Open Connection permissions to choose direct access \
-    only for this prompt. You can leave the source off here and approve it later in Connected assistants. Turn on \
-    photo previews separately when pairing.
+    Open AI Assistants → Connect assistant → Cloud Bridge. Turn on this source in Cloud permissions. Open \
+    Connection permissions to choose direct access only for this prompt. You can leave the source off here and \
+    approve it later in Connected assistants. Turn on photo previews separately when pairing.
     """
   static let step13 =
     """
@@ -37,15 +37,17 @@ extension SourceSetupGuide {
     """
   static let step14 =
     """
-    Choose Copy AI Prompt. Paste it only into the intended assistant before the countdown ends. From Mac Relay \
-    1.6.0 the pairing code works once for up to 10 minutes. If it expires before setup, copy a fresh prompt.
+    If the assistant asks for a Server URL, choose Copy MCP URL. Paste the whole line in that field and keep the \
+    browser open. The link works without a separate code. For guided setup, choose Copy AI Prompt and paste it \
+    only into the intended assistant before the countdown ends. From Mac Relay 1.6.0 the pairing code works once \
+    for up to 10 minutes. If it expires before setup, copy a fresh prompt.
     """
   static let step15 =
     """
     OAuth has a separate approval step in the browser. If your browser asks for a pairing code, enter the code \
-    from the prompt there. Open Connections → Cloud Bridge on your Mac. Check that the assistant’s address matches \
-    and choose Confirm Mac. Return to the browser to choose what to share and select Connect for your Mac. A \
-    compatible assistant can save and refresh this sign-in.
+    from the prompt there. Check the request in Mac Relay. If you started it, check that the assistant’s address \
+    matches and choose Confirm Mac. Return to the browser to choose what to share and select Connect for your Mac. \
+    A compatible assistant can save and refresh this sign-in.
     """
   static let step16 =
     """
