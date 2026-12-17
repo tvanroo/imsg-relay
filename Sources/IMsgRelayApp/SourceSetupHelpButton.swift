@@ -17,6 +17,7 @@ struct SourceSetupGuide: Identifiable, Sendable {
   let title: String
   let description: String
   let webPage: String?
+  var availabilityTitle: String? = nil
   let sections: [Section]
   let references: [Reference]
 }
@@ -48,7 +49,7 @@ private struct SourceSetupSheet: View {
     ScrollViewReader { proxy in
       VStack(alignment: .leading, spacing: 0) {
         VStack(alignment: .leading, spacing: 8) {
-          Text("Set up \(guide.title)")
+          Text(guide.availabilityTitle ?? "Set up \(guide.title)")
             .font(.title2.bold())
             .accessibilityAddTraits(.isHeader)
           Text(guide.description)

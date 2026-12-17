@@ -55,13 +55,12 @@ struct GrantDetail: View {
               Text(status(source, grant: grant, allowed: allowed)).foregroundStyle(.secondary)
             }
           }
-          if grant.allowsPhotoPreview {
-            Text(
-              mcpVM.policy.photoPreviewAllowed
-                ? "Photo previews permitted for approved libraries."
-                : "Photo previews blocked by this Mac."
-            )
-            .font(.callout).foregroundStyle(.secondary)
+          if !grant.requestedSources.isDisjoint(with: [.photos, .immich]) {
+            let previews = CloudPreviewStatus(
+              approved: grant.allowsPhotoPreview, allowedOnMac: mcpVM.policy.photoPreviewAllowed)
+            Text(previews.summary(for: allowed))
+              .font(.callout).foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
           }
           Button("Review access…") { editing = .remote(grant) }
             .buttonStyle(.borderedProminent).disabled(

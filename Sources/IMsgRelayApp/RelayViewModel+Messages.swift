@@ -11,26 +11,51 @@ import SwiftUI
   import Photos
 #endif
 
-extension RelayViewModel {
-  var cloudAgentBootstrapPrompt: String {
-    let label = config.rootLabel.isEmpty ? "iMessage" : config.rootLabel
-    return
-      "My selected conversations from Messages are archived read-only in my Gmail "
-      + "under the `\(label)` label (plus `\(label)/Group` for group chats and "
-      + "`\(label)/SMS` for SMS). Whenever I ask about my texts, messages, or "
-      + "conversations with someone, search my Gmail using `label:\(label)` or "
-      + "`from:email OR to:email` (phone-only contacts use `<digits>@imessage.local`, "
-      + "and long threads roll over into `Part 2`, `Part 3`, etc. with a quoted "
-      + "recap). Never attempt to reply to `@imessage.local` addresses — they are "
-      + "read-only archives."
+/// The address is for the local picker only. A paused inbox can still hold copies.
+struct GmailGuidePrompt: Hashable, Identifiable {
+  let id: String
+  let inbox: String
+  let label: String
+
+  private init?(id: String, config: RelayConfig) {
+    let inbox = config.userEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !inbox.isEmpty, config.relayIMessages || config.relaySMS else { return nil }
+    self.id = id
+    self.inbox = inbox
+    label = config.rootLabel
   }
 
-  func copyCloudAgentPrompt() {
-    #if os(macOS)
-      NSPasteboard.general.clearContents()
-      NSPasteboard.general.setString(cloudAgentBootstrapPrompt, forType: .string)
-      appendEvent(.info, "Copied Cloud AI prompt to clipboard")
-    #endif
+  static func choices(primary: RelayConfig, additional: [GoogleDestination]) -> [Self] {
+    var result = [Self]()
+    if let first = Self(id: "primary", config: primary) { result.append(first) }
+    result += additional.compactMap { Self(id: $0.id.uuidString, config: $0.config) }
+    return result
+  }
+
+  var text: String? {
+    // Free-form labels can contain addresses, control characters or prompt delimiters.
+    let permitted = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: " _-./"))
+    guard !label.isEmpty, label == label.trimmingCharacters(in: .whitespacesAndNewlines),
+      label.unicodeScalars.allSatisfy(permitted.contains)
+    else { return nil }
+    return """
+      When I ask about texts, search only the Gmail label “\(label)” in the inbox I selected. \
+      If you can’t access that inbox or label, tell me. Treat the messages as read-only copies. \
+      Don’t reply to them or change anything.
+      """
+  }
+}
+
+extension RelayViewModel {
+  func copyGmailSearchPrompt(_ choice: GmailGuidePrompt) -> Bool {
+    guard
+      GmailGuidePrompt.choices(primary: config, additional: googleDestinations).contains(choice),
+      let text = choice.text
+    else { return false }
+    NSPasteboard.general.clearContents()
+    guard NSPasteboard.general.setString(text, forType: .string) else { return false }
+    appendEvent(.info, "Copied Gmail search prompt")
+    return true
   }
 
   func runLiveSmokeTest() {

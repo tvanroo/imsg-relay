@@ -4,12 +4,28 @@ import SwiftUI
 
 struct ReadmeGuideView: View {
   @ObservedObject var vm: RelayViewModel
-  @State private var copiedPrompt = false
+  @State private var selectedInbox: GmailGuidePrompt?
+  @State private var copyResult: String?
 
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
         headerSection
+        guideSection(
+          title: "Choose how your assistant reads",
+          body: """
+            On this Mac, open Connections → Local access. Under Local AI clients, choose Review access \
+            for your assistant. Local MCP is free.
+
+            For paid remote access, open Connections → Cloud Bridge. Review Cloud permissions and the \
+            sources available to a direct connection before you choose Copy AI Prompt. Paste it only into \
+            the assistant you want to connect. Review its access under Connected assistants.
+
+            Both connections are read-only, even with Full content. To let Mac Relay save copies, review \
+            Allow reading and Allow writing in Flows → Routes. Gmail copies remain in that inbox when \
+            you turn off assistant access here.
+            """
+        )
         guideSection(
           title: "Use a second Gmail inbox with your assistant",
           body: """
@@ -19,9 +35,10 @@ struct ReadmeGuideView: View {
             attachments off if you only need text.
 
             Personal Gmail already has IMAP on. Check 2-Step Verification, create an app password in that \
-            same account, then choose Check IMAP. Workspace may require administrator approval. You can also \
-            use the Gmail API. Contacts needs its own Google sign-in. Review the summary and choose Enable. \
-            Look for a new message in that inbox under the iMessage label, then connect that same inbox to \
+            same account, then choose Check IMAP. Workspace may require administrator approval. \
+            Choose Verify IMAP & Save. If you use the Gmail API or sync Contacts, choose Sign in with \
+            Google instead. In the accounts list, review the summary and choose Enable.
+            Look for a new message in that inbox under your chosen label, then connect that same inbox to \
             your assistant. Calendar access is separate.
 
             Your primary inbox keeps its settings. Added inboxes start with new messages. When you turn a \
@@ -34,18 +51,12 @@ struct ReadmeGuideView: View {
         guideSection(
           title: "1. What Mac Relay Does",
           body: """
-            Mac Relay is a local-first Apple Silicon macOS hub that unlocks your Apple data across open \
-            destinations — without routing private messages, photos, or credentials through third-party \
-            cloud middlemen:
-
             Open Connections to manage sources, accounts, storage, local assistants and cloud \
             authorizations. Open Flows to see what gets copied or read on demand. Close the window to keep \
             Mac Relay running in the menu bar.
 
-            • Messages → Gmail reads macOS Messages (~/Library/Messages/chat.db) read-only, resolves \
-            contacts, batches bursts, rolls over threads safely under Gmail's 100-message cap, filters \
-            2FA/OTP noise, and inserts natural email threads so any AI agent with Gmail access searches \
-            emails and texts together.
+            • Messages → Gmail saves copies of the conversations you choose. An assistant needs its \
+            own access to that Gmail inbox. Check the assistant’s Gmail permissions separately.
             • Apple Photos -> Immich (Direct API) or SMB/NFS & Backups: Connects directly to Immich over \
             LAN/Tailscale HTTP(S) with smart custom-port probing and sticky failover (SHA-1 deduplication, \
             Live Photos, Stacks, Albums, Tags, Apple Photos People/Faces IoU matching, and opt-in \
@@ -96,30 +107,29 @@ struct ReadmeGuideView: View {
         )
 
         guideSection(
-          title: "4. Proactive macOS Permissions Bootstrap & Persistent Health Check",
+          title: "4. Check Mac permissions",
           body: """
-            • Request & Verify All Permissions (in Overview): Automatically prompts for Apple Photos \
-            (.notDetermined -> system dialog adds Mac Relay.app to System Settings -> Privacy & Security -> \
-            Photos) and Apple Contacts without burying prompts behind other windows.
-            • Full Disk Access: Required for read-only chat.db, Photos.sqlite (captions/titles/keywords), \
-            and NoteStore.sqlite. Use Reveal App + Relaunch App from Overview if macOS asks you to restart \
-            after granting FDA.
-            • Persistent Health Monitor: Checks permissions and share mounts on app activation and every 30 \
-            seconds, automatically resuming paused pipelines as soon as access or network connectivity \
-            returns.
+            In Overview → Mac permissions, choose Prompt Access for Photos or Contacts if needed. \
+            Choose Open Settings to review an existing permission. If Messages needs Full Disk Access, \
+            use Reveal App to locate Mac Relay and Relaunch App if macOS asks you to restart it.
+
+            Choose Recheck access after a change. In Connections → Local access, expand a source and \
+            choose Check Setup. Previously enabled flows can resume after the last block clears. If you \
+            paused a flow yourself, resume it in Flows.
             """
         )
 
         guideSection(
           title: "5. Direct Immich API, Smart Discovery & Silent NFS/SMB Failover",
           body: """
-            • Pluggable Service Discovery & Smart Probing: Click Discover Services in Destinations (or Scan \
+            • Pluggable Service Discovery & Smart Probing: Open Connections → Add connection → Add storage. \
+            Choose Discover Services (or Scan \
             Network in the editor) to auto-detect Immich, SMB, NFS, and MinIO servers across LAN, Bonjour, \
             and Tailscale peers. Enter bare IPs, custom host:port values (e.g. :3001, :8443), or \
             reverse-proxy URLs and click Check & Add to resolve HTTP/HTTPS automatically (explicit HTTPS \
             never silently downgrades; self-signed LAN/Tailscale certs can be opted in per destination).
             • Immich Direct API (Recommended Primary): Add ordered LAN + Tailscale server URLs + Keychain \
-            API key under Destinations and click Set Photos Primary. Uploads deduplicated originals, links \
+            API key under Storage and click Set Primary. Uploads deduplicated originals, links \
             Live Photos, stacks RAW+JPEG/edits, mirrors Albums & Tags, seeds Apple Photos People/Faces via \
             IoU matching, and supports opt-in non-destructive 2-way sync.
             • Ordered NFS/SMB Share Endpoints: Or add primary + fallback URLs (e.g., Home LAN \
@@ -164,54 +174,83 @@ struct ReadmeGuideView: View {
 
   private var headerSection: some View {
     VStack(alignment: .leading, spacing: 4) {
-      Text("Mac Relay — README & Operations Guide")
+      Text("Mac Relay guide")
         .font(.title2.bold())
       Text(
-        "Your local macOS hub for unlocking Apple data across Gmail, Immich, NAS, S3, and Restic."
+        "Review assistant access, saved copies and setup on this Mac."
       )
       .foregroundStyle(.secondary)
     }
   }
+}
+
+extension ReadmeGuideView {
+  private var gmailSearch: some View {
+    let choices = GmailGuidePrompt.choices(primary: vm.config, additional: vm.googleDestinations)
+    let choice = choices.count == 1 ? choices.first : choices.first { $0 == selectedInbox }
+    return VStack(alignment: .leading, spacing: 8) {
+      Label("Search saved messages in Gmail", systemImage: "envelope")
+        .font(.headline)
+      if choices.isEmpty {
+        Text("Choose Messages for a Google account in Connections to see its search example.")
+      } else {
+        Text(
+          "Select the same inbox in your assistant. The prompt includes the label only. "
+            + "It doesn’t connect an account or grant access."
+        ).font(.callout).foregroundStyle(.secondary)
+        if choices.count > 1 {
+          Picker("Gmail inbox", selection: $selectedInbox) {
+            Text("Choose an inbox").tag(nil as GmailGuidePrompt?)
+            ForEach(choices) { item in
+              Text(verbatim: item.inbox).tag(Optional(item))
+            }
+          }
+        } else if let choice {
+          LabeledContent("Gmail inbox", value: choice.inbox)
+        }
+        if let choice {
+          if let prompt = choice.text {
+            Text(verbatim: prompt)
+              .font(.callout)
+              .textSelection(.enabled)
+              .fixedSize(horizontal: false, vertical: true)
+              .padding(10)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
+            HStack {
+              Button("Copy Gmail search prompt") {
+                copyResult =
+                  vm.copyGmailSearchPrompt(choice)
+                  ? "Copied" : "Couldn’t copy. Check the inbox and try again."
+              }
+              .buttonStyle(.borderedProminent)
+              if let copyResult { Text(copyResult).foregroundStyle(.secondary) }
+            }
+          } else {
+            Text(
+              "Check the Messages label in Connections. For a private or unusual label, select it directly in Gmail."
+            )
+          }
+        }
+      }
+    }
+    .onChange(of: choices) { _, current in
+      if let selectedInbox, !current.contains(selectedInbox) { self.selectedInbox = nil }
+    }
+    .onChange(of: choice) { _, _ in copyResult = nil }
+    .task(id: copyResult) {
+      guard copyResult != nil else { return }
+      try? await Task.sleep(for: .seconds(3))
+      if !Task.isCancelled { copyResult = nil }
+    }
+    .padding(12)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 10))
+  }
 
   private var quickLinksBar: some View {
     VStack(alignment: .leading, spacing: 12) {
-      VStack(alignment: .leading, spacing: 8) {
-        HStack {
-          Label("Connect Cloud AI Assistants (ChatGPT, Claude, etc.)", systemImage: "sparkles")
-            .font(.subheadline.weight(.semibold))
-          Spacer()
-          Button {
-            vm.copyCloudAgentPrompt()
-            copiedPrompt = true
-            Task { @MainActor in
-              try? await Task.sleep(nanoseconds: 2_500_000_000)
-              copiedPrompt = false
-            }
-          } label: {
-            Label(
-              copiedPrompt ? "Copied!" : "Copy Prompt",
-              systemImage: copiedPrompt ? "checkmark.circle.fill" : "doc.on.doc"
-            )
-          }
-          .buttonStyle(.borderedProminent)
-          .controlSize(.small)
-        }
-
-        Text(
-          "If your assistant can search Gmail, use this example for the primary inbox. For another inbox, substitute its Gmail label."
-        )
-        .font(.caption)
-        .foregroundStyle(.secondary)
-
-        Text(vm.cloudAgentBootstrapPrompt)
-          .font(.system(.caption, design: .monospaced))
-          .textSelection(.enabled)
-          .padding(10)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
-      }
-      .padding(12)
-      .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 10))
+      gmailSearch
 
       LazyVGrid(
         columns: [

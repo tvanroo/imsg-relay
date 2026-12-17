@@ -185,7 +185,11 @@ struct AssistantEditor: View {
       AssistantReadRow(
         source: source, local: !remote,
         requested: target.grant?.requestedSources.contains(source) ?? true,
-        available: ceiling != .off, draft: $draft)
+        available: ceiling != .off, draft: $draft,
+        cloudPreviews: target.grant.map {
+          CloudPreviewStatus(
+            approved: $0.allowsPhotoPreview, allowedOnMac: original.photoPreviewAllowed)
+        })
     }
   }
 

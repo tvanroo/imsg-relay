@@ -24,12 +24,15 @@ extension MCPSource {
     if let problem = SourceReadiness.unsupportedInBuild(self) { return problem.detail }
     switch self {
     case .messages: return "Read conversations available in Messages on this Mac"
-    case .photos: return "Apple Photos metadata, GPS, on-device ML/OCR tags, and JPEG previews"
+    case .photos:
+      return
+        "Photo details can include location and recognized text. Image previews need permission."
     case .notes: return "Unlocked Apple Notes and their folders"
     case .voiceMemos: return "Voice Memos metadata and available transcripts"
     case .contacts: return "Apple Contacts names, handles, and email addresses"
     case .immich:
-      return "Self-hosted Immich library with CLIP smart search, EXIF/GPS, and fast LAN thumbnails"
+      return
+        "Search your Immich library. Results can include location. Image previews need permission."
     case .safari:
       return
         "Selected profiles and browsing categories. Full content adds sanitized destination paths."

@@ -75,12 +75,43 @@ struct LocalAccessChoice: View {
   }
 }
 
+/// A paired cloud assistant may already hold the preview scope. A library switch
+/// controls its reads, including previews within that scope.
+struct CloudPreviewStatus {
+  let approved: Bool
+  let allowedOnMac: Bool
+
+  func libraries(in sources: Set<MCPSource>) -> [MCPSource] {
+    guard approved && allowedOnMac else { return [] }
+    return [MCPSource.photos, .immich].filter(sources.contains)
+  }
+
+  func summary(for sources: Set<MCPSource>) -> String {
+    guard approved else { return "Image previews are off for this connection." }
+    guard allowedOnMac else { return "Image previews are off in Cloud permissions." }
+    let names = libraries(in: sources).map(\.displayName)
+    guard !names.isEmpty else { return "Image previews are off. No photo library is shared." }
+    return "Image previews are on for " + names.joined(separator: " and ")
+      + ". Images can include location."
+  }
+
+  func hint(for source: MCPSource, enabled: Bool) -> String? {
+    guard source == .photos || source == .immich else { return nil }
+    guard approved && allowedOnMac else { return summary(for: []) }
+    return enabled
+      ? "Includes image previews, which may show location."
+      : "Turning this on also allows image previews, which may show location."
+  }
+}
+
 struct AssistantReadRow: View {
   let source: MCPSource
   let local: Bool
   let requested: Bool
   let available: Bool
   @Binding var draft: AssistantDraft
+
+  var cloudPreviews: CloudPreviewStatus? = nil
 
   var body: some View {
     let shared = local && !draft.individualLocalAccess
@@ -107,6 +138,12 @@ struct AssistantReadRow: View {
             : "Applies to this connection."
         )
         .disabled((!requested || (!available && !canRaise)) && !enabled)
+      }
+      if !local && requested && available,
+        let hint = cloudPreviews?.hint(for: source, enabled: enabled)
+      {
+        Text(hint).font(.caption).foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
       }
       if local && enabled && (source == .photos || source == .immich) {
         Toggle(
@@ -154,10 +191,14 @@ struct AssistantBulkAccess: View {
     let eligible = available.bulkSources(grant: target.grant, policy: original)
     let allOn = !eligible.isEmpty && eligible.isSubset(of: draft.enabled)
     let canDisable = !draft.enabled.isEmpty
+    let previews = CloudPreviewStatus(
+      approved: target.grant?.allowsPhotoPreview == true, allowedOnMac: original.photoPreviewAllowed
+    )
+    let libraries = previews.libraries(in: eligible).map(\.displayName)
     return VStack(alignment: .leading, spacing: 6) {
       HStack {
         Toggle(
-          "Enable all reads",
+          libraries.isEmpty ? "Enable all reads" : "Enable all reads and previews",
           isOn: Binding(
             get: { allOn },
             set: { setAll($0) })
@@ -169,6 +210,14 @@ struct AssistantBulkAccess: View {
         if !allOn && canDisable {
           Button("Disable all") { setAll(false) }
         }
+      }
+      if !libraries.isEmpty {
+        Text(
+          "Includes image previews from " + libraries.joined(separator: " and ")
+            + ". Images can include location."
+        )
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
       }
       Text(
         "New sources start with Search only where available. Saved copies stay unchanged."
