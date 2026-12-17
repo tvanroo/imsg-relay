@@ -27,8 +27,8 @@ test:
 	scripts/generate-version.sh
 	swift package resolve
 	scripts/patch-deps.sh
-	# Keep unrelated fixtures from consuming the real read deadlines on shared runners.
-	swift test $(if $(filter true,$(GITHUB_ACTIONS)),--no-parallel)
+	# Isolate real read deadlines on developer Macs and CI. Concurrency tests still run their own tasks.
+	swift test --no-parallel
 
 test-helper:
 ifeq ($(shell uname -s),Darwin)
