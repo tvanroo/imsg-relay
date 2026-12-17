@@ -106,13 +106,14 @@ struct MCPStdioOutputTests {
     var count = 0
     while count < 4_194_304 {
       let n = data.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
-      if n < 0 && errno == EAGAIN { break }
+      if n < 0 && errno == EAGAIN {
+        try #require(count > 0)
+        return count
+      }
       try #require(n > 0)
       count += n
     }
-    var descriptor = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-    try #require(poll(&descriptor, 1, 0) == 0)
-    return count
+    throw CocoaError(.fileWriteUnknown)
   }
 
   @Test("A full pipe cannot hold a pre-authorized reply", arguments: MCPProtocolVersion.allCases)
@@ -130,10 +131,13 @@ struct MCPStdioOutputTests {
     let reply = try #require(
       await server.prepareLine(try request(version: version).serializedData()))
     let pipe = Pipe()
+    let fd = pipe.fileHandleForWriting.fileDescriptor
+    let flags = fcntl(fd, F_GETFL)
     let count = try fillPipe(pipe)
     let writer = MCPStdioOutput(handle: pipe.fileHandleForWriting)
     let task = Task {
       await writer.write(reply)
+      #expect((fcntl(fd, F_GETFL) & O_NONBLOCK) == (flags & O_NONBLOCK))
       try pipe.fileHandleForWriting.close()
     }
     try await Task.sleep(for: .milliseconds(60))
