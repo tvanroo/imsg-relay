@@ -11,6 +11,11 @@ struct PairingReview: Equatable {
   let endpoint: URL
   let epoch: Int
   let policyVersion: Int
+
+  var originCaption: String {
+    request.origin == "https://oauth-redirect.googleusercontent.com"
+      ? "Google account linking" : "Assistant address"
+  }
 }
 
 extension RelayMCPViewModel {
@@ -20,6 +25,8 @@ extension RelayMCPViewModel {
   private static let expiredMessage = "This request expired. Start again in your browser."
   private static let missingMessage =
     "This request is no longer available. Start again in your browser."
+  var pairingNeedsRetry: Bool { cloudErrorMessage == Self.retryMessage }
+
   private static let retryMessage =
     "Couldn’t confirm your choice. Check your connection and try again."
 
@@ -38,6 +45,12 @@ extension RelayMCPViewModel {
       isTunnelConnected, isCloudDeviceBound, cloudState.cloudBridgeEnabled,
       !isTornDown, !isSystemSleeping, !request.requestId.isEmpty, request.expiresAt > Date()
     else { return }
+    if let current = incomingReview ?? browserHandoff,
+      current.tunnelID == tunnelID, current.deviceID == deviceID,
+      current.request.requestId == request.requestId
+    {
+      return
+    }
     clearIncomingPairRequest()
     clearBrowserHandoff()
     clearPairingFeedback()
@@ -46,6 +59,7 @@ extension RelayMCPViewModel {
       epoch: cloudState.serverEpoch, policyVersion: policy.policyVersion)
     incomingReview = review
     incomingPairSecondsRemaining = Int(ceil(request.expiresAt.timeIntervalSinceNow))
+    pairingPanel?.show(review, model: self)
     incomingPairCountdownTask = Task { [weak self] in
       while !Task.isCancelled {
         do { try await Task.sleep(for: .seconds(1)) } catch { return }
@@ -93,17 +107,19 @@ extension RelayMCPViewModel {
     do {
       try await send(review.deviceID, review.request.requestId, approved)
       guard isCurrentReview(review), !Task.isCancelled else { return }
-      clearIncomingPairRequest()
       guard review.request.expiresAt > Date() else {
+        clearIncomingPairRequest()
         cloudErrorMessage = Self.expiredMessage
         return
       }
       if approved {
         // The server has only confirmed this Mac. The user still chooses sources in the browser.
         browserHandoff = review
+        clearIncomingPairRequest()
         initialPairingGrants = Set(grants.map(\.grantId))
         cloudStatusMessage = Self.finishPairingMessage
       } else {
+        clearIncomingPairRequest()
         cloudStatusMessage = Self.deniedMessage
       }
     } catch {
@@ -132,11 +148,13 @@ extension RelayMCPViewModel {
     if cloudErrorMessage == Self.retryMessage { cloudErrorMessage = nil }
     incomingPairCountdownTask?.cancel()
     incomingPairCountdownTask = nil
+    if let review = incomingReview, review != browserHandoff { pairingPanel?.dismiss(review) }
     incomingReview = nil
     incomingPairSecondsRemaining = 0
   }
 
   func clearBrowserHandoff() {
+    if let review = browserHandoff { pairingPanel?.dismiss(review) }
     browserHandoff = nil
     initialPairingGrants = []
     if cloudStatusMessage == Self.finishPairingMessage { cloudStatusMessage = nil }

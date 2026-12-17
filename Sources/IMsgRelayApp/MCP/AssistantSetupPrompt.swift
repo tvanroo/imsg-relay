@@ -122,7 +122,8 @@ enum AssistantSetupPrompt {
       Connect this assistant to my Mac Relay using Streamable HTTP MCP at \(endpoint). \(status)
       \(local)
       One-time setup code (use before \(deadline.ISO8601Format())): \(request.pairCode)
-      Prefer OAuth with PKCE (\(scopes)). I’ll enter the code in the browser. If prompted, have me compare the \
+      Prefer OAuth with PKCE (\(scopes)). I’ll enter the code in the browser on Mac Relay’s page. \
+      Mac Relay opens a review window on my Mac. Have me compare the \
       assistant address, choose Confirm Mac and return to the browser to select sources. Save the sign-in \
       using the client’s secure credential store so I can reconnect without this code.
       If OAuth is unavailable, only a client with built-in private exchange and secure storage may exchange \

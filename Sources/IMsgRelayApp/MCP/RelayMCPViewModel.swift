@@ -112,6 +112,7 @@ final class RelayMCPViewModel: ObservableObject {
   var grantExpiryTask: Task<Void, Never>?
   @Published var activePairingRequest: CloudPairingRequest? = nil
   @Published var pairingSecondsRemaining: Int = 0
+  let pairingPanel: PairingReviewPanel?
   @Published var incomingReview: PairingReview?
   var browserHandoff: PairingReview?
   var initialPairingGrants: Set<String> = []
@@ -207,8 +208,10 @@ final class RelayMCPViewModel: ObservableObject {
     entitlementVerifier: EntitlementVerifier? = nil,
     userDefaults: UserDefaults = .standard,
     mailStore: AssistantMailStore? = nil,
+    pairingPanel: PairingReviewPanel? = nil,
     webSocketFactory: any CloudWebSocketFactory = URLSessionCloudWebSocketFactory()
   ) {
+    self.pairingPanel = pairingPanel
     self.policyStore = policyStore
     let liveMail = policyStore.fileURL == RelayCorePaths.mcpPolicyFile && cloudClient == nil
     self.mailDefaults = liveMail || mailStore != nil ? userDefaults : nil

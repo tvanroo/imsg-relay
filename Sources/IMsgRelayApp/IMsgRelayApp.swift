@@ -76,7 +76,7 @@ final class AppUpdaterModel: ObservableObject {
 struct IMsgRelayApp: App {
   @NSApplicationDelegateAdaptor(WindowPresence.self) private var presence
   @StateObject private var vm = RelayViewModel()
-  @StateObject private var mcpVM = RelayMCPViewModel()
+  @StateObject private var mcpVM = RelayMCPViewModel(pairingPanel: PairingReviewPanel())
   @StateObject private var updater = AppUpdaterModel()
   @Environment(\.openWindow) private var openWindow
 

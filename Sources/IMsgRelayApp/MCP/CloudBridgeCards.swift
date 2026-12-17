@@ -146,15 +146,14 @@ struct CloudIncomingPairRequestCard: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      Label("Connect this assistant?", systemImage: "macbook.and.iphone")
+      Text("Connect this Mac?")
         .font(.headline)
+      Text(review.originCaption)
+        .font(.callout).foregroundStyle(.secondary)
       PairingOrigin(address: request.origin)
       if mcpVM.incomingPairSecondsRemaining > 0 {
         Text(
-          """
-          Confirm this Mac, then choose what the assistant can read in your browser. \
-          It can’t send texts to your contacts or change your Mac data.
-          """
+          "Match this address with the one on the Mac Relay page. Then return there to choose what to share."
         )
         .fixedSize(horizontal: false, vertical: true)
         if !request.requestedSources.isEmpty {
@@ -183,6 +182,11 @@ struct CloudIncomingPairRequestCard: View {
           .font(.callout)
         Text("Expires in \(mcpVM.incomingPairSecondsRemaining)s")
           .font(.callout.monospacedDigit())
+        if mcpVM.pairingNeedsRetry {
+          Text("Couldn’t reach Cloud Bridge. Check your connection and try again.")
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(.orange)
+        }
         HStack(spacing: 12) {
           Button("Deny") {
             Task { await mcpVM.confirmIncomingPairing(review, approved: false) }
@@ -201,7 +205,7 @@ struct CloudIncomingPairRequestCard: View {
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(14)
-    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
   }
 }
 

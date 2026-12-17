@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import RelayCore
 import RelayMCP
@@ -8,7 +9,9 @@ import Testing
 
 @MainActor
 struct PairingReviewTests {
-  private func withModel(_ run: (RelayMCPViewModel) async throws -> Void) async throws {
+  private func withModel(
+    panel: PairingReviewPanel? = nil, _ run: (RelayMCPViewModel) async throws -> Void
+  ) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -18,7 +21,8 @@ struct PairingReviewTests {
       receiptStore: HarnessReceiptStore(fileURL: root.appendingPathComponent("receipts.json")),
       identityStore: DeviceIdentityStore(
         stateFileURL: root.appendingPathComponent("identity.json")),
-      cloudClient: MockCloudBridgeClient(), tccChecker: StaticTCCAuthorizationChecker())
+      cloudClient: MockCloudBridgeClient(), tccChecker: StaticTCCAuthorizationChecker(),
+      pairingPanel: panel)
     model.cloudState.deviceId = "mac"
     model.cloudState.selectedSlot = 1
     model.cloudState.cloudBridgeEnabled = true
@@ -27,6 +31,7 @@ struct PairingReviewTests {
     model.isTunnelConnected = true
     defer {
       model.clearIncomingPairRequest()
+      model.clearBrowserHandoff()
       model.clearPairingRequest()
       model.grantExpiryTask?.cancel()
     }
@@ -162,6 +167,83 @@ struct PairingReviewTests {
       model.cloudErrorMessage = "Different task"
       _ = try receive(model, "third")
       #expect(model.cloudErrorMessage == "Different task")
+    }
+  }
+
+  @Test func reviewOpensOnceAndClosingDoesNotApprove() async throws {
+    _ = NSApplication.shared
+    var presentations = 0
+    let panel = PairingReviewPanel { _ in presentations += 1 }
+    try await withModel(panel: panel) { model in
+      let tunnel = try #require(model.activeTunnelID)
+      model.handleIncomingPairRequest(request("old"), for: UUID())
+      model.handleIncomingPairRequest(request("expired", ttl: -1), for: tunnel)
+      #expect(presentations == 0)
+      let first = try receive(model, "first")
+      #expect(panel.displayedID == first.id)
+      let window = try #require(panel.window)
+      #expect(window.title.contains("Mac Relay") && !window.isRestorable)
+      #expect(window.defaultButtonCell == nil)
+      window.close()
+      #expect(panel.window == nil && model.incomingReview == first)
+      #expect(model.grants.isEmpty && model.browserHandoff == nil)
+      model.handleIncomingPairRequest(first.request, for: tunnel)
+      #expect(presentations == 1 && panel.window == nil)
+      let second = try receive(model, "second")
+      #expect(presentations == 2 && panel.displayedID == second.id)
+      let third = try receive(model, "third")
+      panel.dismiss(second)
+      #expect(presentations == 3 && panel.displayedID == third.id)
+      await model.stopCloudTunnelNow()
+      #expect(panel.window == nil)
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func confirmedWindowOnlyWaitsForBrowserOnApproval(approved: Bool) async throws {
+    _ = NSApplication.shared
+    let panel = PairingReviewPanel { _ in }
+    try await withModel(panel: panel) { model in
+      let review = try receive(model, "first")
+      await model.confirmIncomingPairing(review, approved: approved) { _, _, _ in
+        throw URLError(.timedOut)
+      }
+      #expect(model.pairingNeedsRetry && panel.displayedID == review.id)
+      await model.confirmIncomingPairing(review, approved: approved) { _, _, _ in }
+      #expect((panel.displayedID == review.id) == approved)
+      #expect(model.grants.isEmpty)
+      model.clearBrowserHandoff()
+      #expect(panel.window == nil)
+    }
+  }
+
+  @Test func onlyExactGoogleOriginGetsAccountLinkingCaption() async throws {
+    _ = NSApplication.shared
+    let panel = PairingReviewPanel { _ in }
+    try await withModel(panel: panel) { model in
+      let tunnel = try #require(model.activeTunnelID)
+      for suffix in ["", ".invalid", ":9443"] {
+        let request = CloudPairingRequest(
+          requestId: "test" + suffix, pairCode: "", clientId: "Gemini",
+          origin: "https://oauth-redirect.googleusercontent.com" + suffix,
+          requestedSources: [.messages], requestsPhotoPreview: false,
+          expiresAt: Date().addingTimeInterval(120))
+        model.handleIncomingPairRequest(request, for: tunnel)
+        let review = try #require(model.incomingReview)
+        #expect((review.originCaption == "Google account linking") == suffix.isEmpty)
+        if suffix.isEmpty, let path = ProcessInfo.processInfo.environment["MACRELAY_PAIRING_RENDER"]
+        {
+          let window = try #require(panel.window)
+          let host = try #require(window.contentView)
+          window.appearance = NSAppearance(named: .darkAqua)
+          host.layoutSubtreeIfNeeded()
+          window.displayIfNeeded()
+          let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+          host.cacheDisplay(in: host.bounds, to: bitmap)
+          let image = try #require(bitmap.representation(using: .png, properties: [:]))
+          try image.write(to: URL(fileURLWithPath: path).appendingPathComponent("pairing.png"))
+        }
+      }
     }
   }
 }
