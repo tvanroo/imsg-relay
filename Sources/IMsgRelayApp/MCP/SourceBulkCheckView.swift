@@ -7,12 +7,15 @@ struct SourceBulkCheckView: View {
   var relayVM: RelayViewModel?
   @StateObject private var checks = SourceBulkChecks()
   @State private var expanded = false
+  @State private var reviewing: MCPSource?
   @State private var includeImmich = false
 
   var body: some View {
     let local = SourceBulkChecks.localSources(sources)
     let current = checks.currentResults(
       readiness: mcpVM.sourceReadiness, statuses: mcpVM.tccStatuses)
+    let review = BulkSetupReview(
+      queue: checks.queue, completed: Set(checks.results.keys), current: current)
     VStack(alignment: .leading, spacing: 6) {
       if !sources.isEmpty {
         HStack {
@@ -26,6 +29,7 @@ struct SourceBulkCheckView: View {
             Button(
               local.isEmpty ? "Check Immich server" : "Check all setup", systemImage: "checklist"
             ) {
+              reviewing = nil
               expanded = false
               checks.start(sources, includeImmich: includeImmich || local.isEmpty)
             }
@@ -47,13 +51,22 @@ struct SourceBulkCheckView: View {
         DisclosureGroup(isExpanded: $expanded) {
           VStack(alignment: .leading, spacing: 7) {
             ForEach(checks.queue, id: \.self) { source in
-              if let result = current[source] {
-                VStack(alignment: .leading, spacing: 2) {
-                  Text(source.displayName).fontWeight(.medium)
-                  SourceReadinessResult(title: source.displayName, result: result)
+              if checks.results[source] != nil {
+                BulkSetupResultRow(
+                  source: source, result: current[source], reviewing: $reviewing,
+                  canReview: checks.active == nil && review.needsReview.contains(source)
+                ) {
+                  if let relay = relayVM ?? mcpVM.setupRelayVM {
+                    SourceReadinessView(
+                      mcpVM: mcpVM, relayVM: relay, source: source,
+                      presentation: .batch(current[source]))
+                    if source == .folders, relayVM != nil {
+                      FolderAccessView(mcpVM: mcpVM)
+                    }
+                  } else {
+                    SourceSetupHelpButton(sourceID: source.rawValue)
+                  }
                 }
-              } else if checks.results[source] != nil {
-                Text("\(source.displayName) · Check again")
               } else if checks.cancelled {
                 Text("\(source.displayName) · Not checked")
               }
@@ -62,9 +75,14 @@ struct SourceBulkCheckView: View {
           .frame(maxWidth: .infinity, alignment: .leading)
           .padding(.vertical, 6)
         } label: {
-          Text(
-            "\(checks.cancelled ? "Cancelled" : "Setup results") · \(current.count) of \(checks.queue.count) checked"
-          )
+          VStack(alignment: .leading, spacing: 2) {
+            Text(
+              "\(checks.cancelled ? "Cancelled" : "Setup results") · \(review.checked) of \(checks.queue.count) checked"
+            )
+            if !review.summary.isEmpty {
+              Text(review.summary).font(.caption).foregroundStyle(.secondary)
+            }
+          }
         }
       }
     }
@@ -88,9 +106,43 @@ struct SourceBulkCheckView: View {
       }
     }
     .onChange(of: sources) {
+      reviewing = nil
       checks.reset()
       includeImmich = false
     }
     .onDisappear { checks.cancel() }
+  }
+}
+
+struct BulkSetupResultRow<Details: View>: View {
+  let source: MCPSource
+  let result: SourceReadiness?
+  @Binding var reviewing: MCPSource?
+  let canReview: Bool
+  @ViewBuilder let details: () -> Details
+
+  var body: some View {
+    let open = reviewing == source
+    VStack(alignment: .leading, spacing: 4) {
+      HStack {
+        Text(source.displayName).fontWeight(.medium)
+        Spacer()
+        if open || canReview {
+          Button(open ? "Done" : "Review setup") { reviewing = open ? nil : source }
+            .accessibilityLabel(
+              open ? "Close \(source.displayName) setup" : "Review \(source.displayName) setup"
+            )
+            .accessibilityIdentifier("source.batch.review.\(source.rawValue)")
+            .controlSize(.small)
+        }
+      }
+      if open {
+        details()
+      } else if let result {
+        SourceReadinessResult(title: source.displayName, result: result)
+      } else {
+        Text("Access changed. Check again.").foregroundStyle(.secondary)
+      }
+    }
   }
 }

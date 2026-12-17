@@ -49,6 +49,11 @@ struct SourceReadinessView: View {
   @ObservedObject var relayVM: RelayViewModel
   let source: MCPSource
   var remote = false
+  enum Presentation {
+    case source
+    case batch(SourceReadiness?)
+  }
+  var presentation: Presentation = .source
 
   @State private var request: UUID?
   @State private var checking = false
@@ -57,7 +62,12 @@ struct SourceReadinessView: View {
   @State private var voicemailResult: SourceReadiness?
   @State private var requestingAccess = false
 
-  private var result: SourceReadiness? { mcpVM.sourceReadiness[source] }
+  private var result: SourceReadiness? {
+    switch presentation {
+    case .source: mcpVM.sourceReadiness[source]
+    case .batch(let current): current
+    }
+  }
   private var permission: TCCAuthorizationStatus { mcpVM.tccStatuses[source] ?? .notDetermined }
 
   var body: some View {
@@ -77,7 +87,7 @@ struct SourceReadinessView: View {
       if source == .callHistory {
         voicemail
       }
-      if result != nil {
+      if case .source = presentation, result != nil {
         Label(assistantAccess, systemImage: "person.crop.circle.badge.checkmark")
         if source == .callHistory {
           Text(

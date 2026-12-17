@@ -42,6 +42,8 @@ final class SourceBulkChecks: ObservableObject {
   @Published private(set) var results: [MCPSource: SourceReadiness] = [:]
   @Published private(set) var cancelled = false
 
+  private var skipped = Set<MCPSource>()
+
   var active: MCPSource? {
     guard id != nil, results.count < queue.count else { return nil }
     return queue[results.count]
@@ -55,6 +57,7 @@ final class SourceBulkChecks: ObservableObject {
   func start(_ sources: Set<MCPSource>, includeImmich: Bool = false) {
     queue = Self.localSources(sources)
     if includeImmich && sources.contains(.immich) { queue.append(.immich) }
+    skipped.removeAll()
     results = [:]
     cancelled = false
     id = queue.isEmpty ? nil : UUID()
@@ -70,6 +73,7 @@ final class SourceBulkChecks: ObservableObject {
     cancel()
     cancelled = false
     queue = []
+    skipped.removeAll()
     results = [:]
   }
 
@@ -100,6 +104,7 @@ final class SourceBulkChecks: ObservableObject {
         results[source] = observation.result
         publish(source, observation)
       } else {
+        skipped.insert(source)
         results[source] = SourceReadiness(
           .unavailable, "Current settings could not be verified. Check this source separately.")
       }
@@ -133,7 +138,7 @@ extension SourceBulkChecks {
     for (source, batch) in results {
       guard let latest = readiness[source], latest.checkedAt >= batch.checkedAt else {
         // A skipped probe records its failure only in the batch, never in the shared model.
-        if batch.state == .unavailable { current[source] = batch }
+        if skipped.contains(source) { current[source] = batch }
         continue
       }
       switch latest.state {
@@ -144,5 +149,36 @@ extension SourceBulkChecks {
       current[source] = latest
     }
     return current
+  }
+}
+
+/// Keep the original order while individual checks replace stale batch observations.
+struct BulkSetupReview {
+  let checked: Int
+  let needsReview: [MCPSource]
+  let unavailable: [MCPSource]
+
+  init(queue: [MCPSource], completed: Set<MCPSource>, current: [MCPSource: SourceReadiness]) {
+    let observed = queue.filter { completed.contains($0) }
+    checked = observed.count { current[$0] != nil }
+    unavailable = observed.filter {
+      current[$0]?.state == .unsupported && !LiveScopedReaders.isSupportedInBuild($0)
+    }
+    needsReview = observed.filter {
+      switch current[$0]?.state {
+      case .ready, .reachable: false
+      case .unsupported: LiveScopedReaders.isSupportedInBuild($0)
+      case .empty, .limited, .permission, .restricted, .missing, .configure, .unavailable, .busy,
+        nil:
+        true
+      }
+    }
+  }
+
+  var summary: String {
+    var items = [String]()
+    if !needsReview.isEmpty { items.append("\(needsReview.count) to review") }
+    if !unavailable.isEmpty { items.append("\(unavailable.count) unsupported") }
+    return items.joined(separator: " · ")
   }
 }

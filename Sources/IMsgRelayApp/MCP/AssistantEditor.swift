@@ -252,10 +252,9 @@ private struct AssistantSourcePicker: View {
   @State private var expanded = false
   @State private var catalog: [MCPReaderResource]?
   private var choices: [MCPReaderResource] { catalog ?? [] }
-  @State private var selectedOnly = false
+  @State private var filter = AssistantResourceFilter()
   @State private var error: String?
   @State private var loading = false
-  @State private var query = ""
   @State private var attempt = 0
 
   private var selection: MCPResourceSelection? { draft.selections[source] }
@@ -352,19 +351,26 @@ private struct AssistantSourcePicker: View {
             : "No eligible items found. Check setup or refresh after syncing."
         ).foregroundStyle(.secondary)
       } else {
-        if choices.count > 8 || !query.isEmpty {
+        let visible = filter.visibleItems(in: choices, source: source, selection: selection)
+        if filter.showsControls(count: choices.count) {
           HStack {
-            TextField("Filter choices", text: $query).textFieldStyle(.roundedBorder)
-            Toggle("Selected only", isOn: $selectedOnly)
+            TextField("Filter choices", text: $filter.query).textFieldStyle(.roundedBorder)
+            Toggle("Selected only", isOn: $filter.selectedOnly)
+          }
+          if filter.active {
+            HStack {
+              Text(
+                visible.isEmpty
+                  ? "No matching items." : "Showing \(visible.count) of \(choices.count) items"
+              )
+              .foregroundStyle(.secondary)
+              Button("Clear filters") { filter = AssistantResourceFilter() }
+                .accessibilityLabel("Clear filters for " + source.displayName)
+            }
           }
         }
         LazyVStack(alignment: .leading, spacing: 6) {
-          ForEach(
-            choices.filter { item in
-              (!selectedOnly || selection?.resourceIDs.contains(item.id) == true)
-                && (query.isEmpty || item.title.localizedCaseInsensitiveContains(query))
-            }
-          ) { item in
+          ForEach(visible) { item in
             Toggle(isOn: membership(\.resourceIDs, item.id)) { Text(verbatim: item.title) }
               .disabled(
                 selection?.canToggleResource(item.id, for: source) != true
@@ -450,6 +456,8 @@ private struct AssistantSourcePicker: View {
       let existing = choices.map { FolderChoice(id: $0.id, title: $0.title, available: true) }
       let additions = try FolderAccessView.chooseFolders(excluding: existing)
       guard !additions.isEmpty else { return }
+      // Newly selected folders must remain visible before the user saves access.
+      filter.query = ""
       draft.addedFolders.merge(additions) { saved, _ in saved }
       draft.selections[.folders]?.resourceIDs.formUnion(additions.keys)
       attempt += 1
@@ -460,9 +468,7 @@ private struct AssistantSourcePicker: View {
 
   private func load() async {
     loading = true
-    query = ""
     error = nil
-    selectedOnly = false
     catalog = nil
     defer { if !Task.isCancelled { loading = false } }
     do {
