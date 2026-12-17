@@ -1,6 +1,12 @@
 import Foundation
 import SQLite
 
+#if os(Linux)
+  import SQLiteSwiftCSQLite
+#else
+  import SQLite3
+#endif
+
 public final class MessageStore: @unchecked Sendable {
   public static let appleEpochOffset: TimeInterval = 978_307_200
 
@@ -16,7 +22,11 @@ public final class MessageStore: @unchecked Sendable {
   private let queueKey = DispatchSpecificKey<Void>()
   let schema: MessageStoreSchema
 
-  public init(path: String = MessageStore.defaultPath) throws {
+  public convenience init(path: String = MessageStore.defaultPath) throws {
+    try self.init(path: path, readDeadline: nil)
+  }
+
+  package init(path: String, readDeadline: ContinuousClock.Instant?) throws {
     let normalized = NSString(string: path).expandingTildeInPath
     self.path = normalized
     self.queue = DispatchQueue(label: "imsg.db", qos: .userInitiated)
@@ -27,7 +37,14 @@ public final class MessageStore: @unchecked Sendable {
       self.connection = try Connection(location, readonly: true)
       self.connection.busyTimeout = 5
       try registerMessageSearch(in: self.connection)
-      self.schema = try MessageStoreSchema(connection: self.connection)
+      let db = self.connection
+      if let readDeadline {
+        self.schema = try Self.bounded(db, until: readDeadline) {
+          try MessageStoreSchema(connection: db)
+        }
+      } else {
+        self.schema = try MessageStoreSchema(connection: db)
+      }
     } catch {
       throw MessageStore.enhance(error: error, path: normalized)
     }
@@ -74,6 +91,56 @@ public final class MessageStore: @unchecked Sendable {
       hasIsReadColumn: hasIsReadColumn,
       hasDateReadColumn: hasDateReadColumn
     )
+  }
+
+  private final class ReadBudget {
+    let deadline: ContinuousClock.Instant
+    init(_ deadline: ContinuousClock.Instant) { self.deadline = deadline }
+
+    func check() throws {
+      try Task.checkCancellation()
+      guard ContinuousClock.now < deadline else { throw ReadLimit.exceeded }
+    }
+  }
+
+  private enum ReadLimit: Error { case exceeded, nested }
+  private var boundedReadActive = false
+
+  // Install the progress handler only while the owning queue is held. Nested
+  // MessageStore queries run on this queue and share one work deadline.
+  package func withReadDeadline<T>(_ deadline: ContinuousClock.Instant, _ read: () throws -> T)
+    throws -> T
+  {
+    try withConnection { db in
+      guard !boundedReadActive else { throw ReadLimit.nested }
+      boundedReadActive = true
+      defer { boundedReadActive = false }
+      return try Self.bounded(db, until: deadline, read)
+    }
+  }
+
+  private static func bounded<T>(
+    _ db: Connection, until deadline: ContinuousClock.Instant, _ read: () throws -> T
+  ) throws -> T {
+    let budget = ReadBudget(deadline)
+    try budget.check()
+    let previous = db.busyTimeout
+    db.busyTimeout = min(previous, 0.025)
+    sqlite3_progress_handler(
+      db.handle, 500,
+      { context in
+        guard let context else { return 1 }
+        let limit = Unmanaged<ReadBudget>.fromOpaque(context).takeUnretainedValue()
+        return Task.isCancelled || ContinuousClock.now >= limit.deadline ? 1 : 0
+      }, Unmanaged.passUnretained(budget).toOpaque())
+    defer {
+      sqlite3_progress_handler(db.handle, 0, nil, nil)
+      db.busyTimeout = previous
+      withExtendedLifetime(budget) {}
+    }
+    let result = try read()
+    try budget.check()
+    return result
   }
 
   func withConnection<T>(_ block: (Connection) throws -> T) throws -> T {

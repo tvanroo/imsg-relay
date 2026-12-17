@@ -27,6 +27,10 @@ For a new remote assistant, open **Connections → Cloud Bridge** and choose **C
 
 **Remote assistants.** Review each assistant under **Cloud Bridge**. A source must be allowed on this Mac, in Cloud permissions and for that assistant. Photo previews require separate permission.
 
+**If a result changes.** Mac Relay checks the items in a reply again before sending it. If you lock a note, delete a recording, edit a contact or exclude a conversation while a reply is waiting, the assistant may need to search again. This does not recall results already delivered.
+
+**Contacts.** An assistant can look up names, phone numbers and email addresses when you allow Contacts. A contact result shows up to five numbers and five email addresses. Looking up one contact does not create an address book backup. Turn off Contacts for an assistant to stop additional name lookups in Messages. Names already in a conversation may still appear.
+
 **Read and write.** Even with full content, an assistant cannot send messages, edit contacts or delete items through Mac Relay. **Allow reading** and **Allow writing** under **Flows → Routes** control where Mac Relay can copy data. They do not give an assistant permission to make changes.
 
 **Immich libraries.** In Connections, open the Immich server and choose **Use as assistant library**. This changes the library for every assistant already allowed to read Immich. Changing the selected server address, credentials or certificate settings stops sharing. Review the connection and choose **Use as assistant library** again to resume. After a switch, search again for the photo you want. Old results cannot open photos in the new library.

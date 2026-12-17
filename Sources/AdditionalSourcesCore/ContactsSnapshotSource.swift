@@ -296,3 +296,13 @@ public actor ContactsSnapshotSource: ManagedPipeline {
     }
   }
 }
+
+extension InMemoryContactsSnapshotProvider: ContactsReadProviding {
+  public func assistantContacts(
+    identifiers: Set<String>?, limit: Int, deadline: ContinuousClock.Instant
+  ) throws -> [AppleContactRecord] {
+    guard granted else { return [] }
+    return Array(
+      records.lazy.filter { identifiers?.contains($0.identifier) != false }.prefix(max(0, limit)))
+  }
+}

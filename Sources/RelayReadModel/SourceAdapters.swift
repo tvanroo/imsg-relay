@@ -9,6 +9,7 @@ public enum MessageProjectionHelper {
   // The same adapter serves multiple assistants. Gate name resolution before search,
   // ranking and projection, including the recent-message fallback in live searches.
   @TaskLocal private static var contactsAllowed = false
+  static var canResolveNames: Bool { contactsAllowed }
 
   static func withContactsAccess<Result: Sendable>(
     policy: MCPPolicySnapshot, caller: MCPCallerKind, checker: any TCCAuthorizationChecking,
@@ -28,6 +29,16 @@ public enum MessageProjectionHelper {
     return result
   }
 
+  public static func liveConfig() -> RelayConfig {
+    liveConfig(RelayConfigStore())
+  }
+
+  static func liveConfig(_ store: RelayConfigStore) -> RelayConfig {
+    // A missing config is a supported first run. Corrupt or unreadable filters
+    // must never silently become an unrestricted inbox.
+    (try? store.load()) ?? RelayConfig(relayIMessages: false, relaySMS: false)
+  }
+
   public static func isEligible(
     message: Message,
     chatIdentifier: String,
@@ -36,6 +47,7 @@ public enum MessageProjectionHelper {
     filter: RelayMessageFilter = RelayMessageFilter(),
     normalizer: RelayPhoneNormalizer = RelayPhoneNormalizer()
   ) -> Bool {
+    guard message.unsentAt == nil, message.mutationEvent != .unsent else { return false }
     let trimmed = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
     if !message.isFromMe {
       if normalizer.isShortCode(message.sender) || normalizer.isShortCode(chatIdentifier) {
@@ -101,7 +113,7 @@ public enum MessageProjectionHelper {
 
 // MARK: - Live Messages Adapter
 
-public final class MessagesSourceAdapter: MessagesSourceReading, @unchecked Sendable {
+public final class MessagesSourceAdapter: MessagesSourceReading, Sendable {
   private let storeProvider: @Sendable () throws -> MessageStore
   private let configProvider: @Sendable () -> RelayConfig
   private let contactsDirectory: (any ContactDirectoryProviding)?
@@ -109,170 +121,202 @@ public final class MessagesSourceAdapter: MessagesSourceReading, @unchecked Send
   private let normalizer = RelayPhoneNormalizer()
 
   public init(
-    storeProvider: @escaping @Sendable () throws -> MessageStore = { try MessageStore() },
+    storeProvider: (@Sendable () throws -> MessageStore)? = nil,
     configProvider: @escaping @Sendable () -> RelayConfig = {
-      (try? RelayConfigStore().load()) ?? RelayConfig()
+      MessageProjectionHelper.liveConfig()
     },
     contactsDirectory: (any ContactDirectoryProviding)? = nil
   ) {
-    self.storeProvider = storeProvider
+    self.storeProvider =
+      storeProvider ?? {
+        try MessageStore(path: MessageStore.defaultPath, readDeadline: MCPReadBudget.cutoff)
+      }
     self.configProvider = configProvider
     self.contactsDirectory = contactsDirectory
   }
 
-  public func listEligibleMessages(limitHint: Int) async throws -> [NormalizedSourceRecord] {
-    let store = try storeProvider()
-    let config = configProvider()
-    let target = max(25, limitHint)
-    let chats = try store.listChats(limit: 250)
+  private struct Conversation {
+    let id: Int64
+    let identifier: String
+    let name: String
+    let participants: [String]
+    let identity: String
+  }
 
+  private func conversation(_ id: Int64, in store: MessageStore, config: RelayConfig) throws
+    -> Conversation?
+  {
+    guard id > 0, let chat = try store.chatInfo(chatID: id), chat.id == id else { return nil }
+    let identifier = chat.identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !identifier.isEmpty else { return nil }
+    if config.filterMode == .allowlist,
+      config.includedChatIdentifiers.contains(where: {
+        $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == identifier.lowercased()
+      }), try !store.chatIdentifierUniquelyResolves(identifier, to: id)
+    {
+      return nil
+    }
+    let participants = try store.participants(chatID: id)
+    if participants.isEmpty, config.filterMode == .denylist, !config.excludedHandles.isEmpty {
+      return nil
+    }
+    let membership = participants.map { "\($0.utf8.count):\($0)" }.joined()
+    return Conversation(
+      id: id, identifier: identifier, name: chat.name.isEmpty ? identifier : chat.name,
+      participants: participants, identity: ReaderPrivacy.key(chat.guid, identifier, membership))
+  }
+
+  private func project(_ message: Message, chat: Conversation, config: RelayConfig)
+    -> NormalizedSourceRecord?
+  {
+    guard message.chatID == chat.id, message.rowID > 0,
+      MessageProjectionHelper.isEligible(
+        message: message, chatIdentifier: chat.identifier, participants: chat.participants,
+        config: config, filter: filter, normalizer: normalizer)
+    else { return nil }
+
+    var record = MessageProjectionHelper.normalize(
+      message: message, chatName: chat.name, chatIdentifier: chat.identifier,
+      participants: chat.participants, contacts: contactsDirectory)
+    record.messageIdentity = ReaderPrivacy.key(
+      chat.identity, message.guid,
+      String(message.editedAt?.timeIntervalSinceReferenceDate.bitPattern ?? 0))
+    return record
+  }
+
+  private func read<T>(
+    _ operation: (MessageStore, RelayConfig, ContinuousClock.Instant) throws -> T
+  )
+    throws -> T
+  {
+    let deadline = MCPReadBudget.cutoff
+    try check(deadline)
+    do {
+      let config = configProvider()
+      guard config.relayIMessages || config.relaySMS else { throw MCPErrorPayload.sourceDenied() }
+      let store = try storeProvider()
+      if let path = config.messagesDBPath,
+        NSString(string: path).expandingTildeInPath != store.path
+      {
+        throw MCPErrorPayload.itemUnavailable()
+      }
+      let result = try store.withReadDeadline(deadline) { try operation(store, config, deadline) }
+      // A long search or contact lookup may outlive the filters it started with.
+      guard config == configProvider() else { throw MCPErrorPayload.itemUnavailable() }
+      try check(deadline)
+      return result
+    } catch let error as MCPErrorPayload {
+      throw error
+    } catch {
+      try Task.checkCancellation()
+      throw MCPErrorPayload.serviceUnavailable()
+    }
+  }
+
+  private func check(_ deadline: ContinuousClock.Instant) throws {
+    try Task.checkCancellation()
+    guard ContinuousClock.now < deadline else { throw MCPErrorPayload.serviceUnavailable() }
+  }
+
+  public func listEligibleMessages(limitHint: Int) async throws -> [NormalizedSourceRecord] {
+    try read { store, config, deadline in
+      try recent(in: store, config: config, limitHint: limitHint, deadline: deadline)
+    }
+  }
+
+  private func recent(
+    in store: MessageStore, config: RelayConfig, limitHint: Int, deadline: ContinuousClock.Instant
+  ) throws -> [NormalizedSourceRecord] {
+    let target = min(500, max(25, limitHint))
+    let perChatBatch = min(target * 2, 200)
     var collected: [NormalizedSourceRecord] = []
     var seenRowIDs: Set<Int64> = []
-    let perChatBatch = max(50, min(target * 2, 200))
-
-    for chat in chats {
+    for chat in try store.listChats(limit: 250) {
+      try check(deadline)
       if collected.count >= target {
-        let sorted = collected.sorted(by: NormalizedSourceRecord.newestFirstOrder)
-        if let cutoff = sorted[target - 1].timestamp, chat.lastMessageAt < cutoff {
+        collected.sort(by: NormalizedSourceRecord.newestFirstOrder)
+        if let cutoff = collected[target - 1].timestamp, chat.lastMessageAt < cutoff {
           break
         }
       }
 
-      let participants = (try? store.participants(chatID: chat.id)) ?? []
-      let msgs = try store.messages(chatID: chat.id, limit: perChatBatch)
-      for msg in msgs where seenRowIDs.insert(msg.rowID).inserted {
-        guard
-          MessageProjectionHelper.isEligible(
-            message: msg,
-            chatIdentifier: chat.identifier,
-            participants: participants,
-            config: config,
-            filter: filter,
-            normalizer: normalizer
-          )
-        else {
-          continue
-        }
-        collected.append(
-          MessageProjectionHelper.normalize(
-            message: msg,
-            chatName: chat.name,
-            chatIdentifier: chat.identifier,
-            participants: participants,
-            contacts: contactsDirectory
-          )
-        )
+      guard let current = try conversation(chat.id, in: store, config: config) else { continue }
+      for message in try store.messages(chatID: chat.id, limit: perChatBatch) {
+        try check(deadline)
+        guard seenRowIDs.insert(message.rowID).inserted,
+          let record = project(message, chat: current, config: config)
+        else { continue }
+        collected.append(record)
       }
     }
-
     return collected.sorted(by: NormalizedSourceRecord.newestFirstOrder)
   }
 
   public func searchEligibleMessages(query: String, limitHint: Int) async throws
     -> [NormalizedSourceRecord]
   {
-    let store = try storeProvider()
-    let config = configProvider()
-    let searchLimit = max(100, limitHint * 4)
-    let matched = try store.searchMessages(query: query, match: "substring", limit: searchLimit)
-
-    var chatInfoCache: [Int64: ChatInfo?] = [:]
-    var participantsCache: [Int64: [String]] = [:]
-    var recordsByRowID: [Int64: NormalizedSourceRecord] = [:]
-
-    func appendIfEligible(_ msg: Message) {
-      guard recordsByRowID[msg.rowID] == nil else { return }
-      let info: ChatInfo?
-      if let cached = chatInfoCache[msg.chatID] {
-        info = cached
-      } else {
-        info = try? store.chatInfo(chatID: msg.chatID)
-        chatInfoCache[msg.chatID] = info
+    try read { store, config, deadline in
+      let limit = min(250, max(25, limitHint))
+      let matched = try store.searchMessages(query: query, match: "substring", limit: limit * 4)
+      let normalizedQuery = query.precomposedStringWithCanonicalMapping
+      var chats: [Int64: Conversation] = [:]
+      var records: [Int64: NormalizedSourceRecord] = [:]
+      for msg in matched {
+        try check(deadline)
+        if chats[msg.chatID] == nil {
+          chats[msg.chatID] = try conversation(msg.chatID, in: store, config: config)
+        }
+        guard let chat = chats[msg.chatID], let record = project(msg, chat: chat, config: config),
+          record.matchesLiteralQuery(normalizedQuery)
+        else { continue }
+        records[msg.rowID] = record
       }
-      let participants: [String]
-      if let cached = participantsCache[msg.chatID] {
-        participants = cached
-      } else {
-        participants = (try? store.participants(chatID: msg.chatID)) ?? []
-        participantsCache[msg.chatID] = participants
+      // Match recent conversation and contact names under the same filters and deadline.
+      let fallback = try recent(in: store, config: config, limitHint: limit * 2, deadline: deadline)
+      var combined = Array(records.values)
+      var seen = Set(combined.map(\.rawRecordKey))
+      for item in fallback where seen.insert(item.rawRecordKey).inserted {
+        try check(deadline)
+        if item.matchesLiteralQuery(normalizedQuery) { combined.append(item) }
       }
-      let chatIdentifier = info?.identifier ?? ""
-      guard
-        MessageProjectionHelper.isEligible(
-          message: msg,
-          chatIdentifier: chatIdentifier,
-          participants: participants,
-          config: config,
-          filter: filter,
-          normalizer: normalizer
-        )
-      else {
-        return
-      }
-      recordsByRowID[msg.rowID] = MessageProjectionHelper.normalize(
-        message: msg,
-        chatName: info?.name ?? "",
-        chatIdentifier: chatIdentifier,
-        participants: participants,
-        contacts: contactsDirectory
-      )
+      return combined.sorted(by: NormalizedSourceRecord.newestFirstOrder)
     }
+  }
 
-    for msg in matched {
-      appendIfEligible(msg)
-    }
-
-    // Also include recent eligible messages so queries matching participant/contact names work.
-    let recent = try await listEligibleMessages(limitHint: max(50, limitHint * 2))
-    let normalizedQuery = query.precomposedStringWithCanonicalMapping
-    var combined = Array(recordsByRowID.values).filter { $0.matchesLiteralQuery(normalizedQuery) }
-    var existingKeys = Set(combined.map(\.rawRecordKey))
-    for item in recent where existingKeys.insert(item.rawRecordKey).inserted {
-      if item.matchesLiteralQuery(normalizedQuery) {
-        combined.append(item)
-      }
-    }
-
-    return combined.sorted(by: NormalizedSourceRecord.newestFirstOrder)
+  private func lookup(_ rawKey: String, in store: MessageStore, config: RelayConfig) throws
+    -> NormalizedSourceRecord?
+  {
+    let parts = rawKey.split(separator: ":", maxSplits: 1)
+    guard parts.count == 2, let chatID = Int64(parts[0]), chatID > 0,
+      let rowID = Int64(parts[1]), rowID > 0, rawKey == "\(chatID):\(rowID)",
+      let chat = try conversation(chatID, in: store, config: config)
+    else { return nil }
+    let page = try store.messagesAfterPage(afterRowID: rowID - 1, chatID: chatID, limit: 1)
+    guard let msg = page.messages.first, msg.rowID == rowID else { return nil }
+    return project(msg, chat: chat, config: config)
   }
 
   public func readEligibleMessage(matching keyMatch: MCPRecordKeyMatch) async throws
     -> NormalizedSourceRecord?
   {
-    let store = try storeProvider()
-    let config = configProvider()
+    try read { store, config, deadline in
+      if case .exact(let rawKey) = keyMatch {
+        return try lookup(rawKey, in: store, config: config)
+      }
+      return try recent(in: store, config: config, limitHint: 250, deadline: deadline)
+        .first { keyMatch.matches($0.rawRecordKey) }
+    }
+  }
 
-    if case .exact(let rawKey) = keyMatch {
-      let parts = rawKey.split(separator: ":", maxSplits: 1)
-      if parts.count == 2, let chatID = Int64(parts[0]), let rowID = Int64(parts[1]) {
-        let page = try store.messagesAfterPage(afterRowID: rowID - 1, chatID: chatID, limit: 5)
-        if let msg = page.messages.first(where: { $0.rowID == rowID }) {
-          let info = try? store.chatInfo(chatID: chatID)
-          let participants = (try? store.participants(chatID: chatID)) ?? []
-          guard
-            MessageProjectionHelper.isEligible(
-              message: msg,
-              chatIdentifier: info?.identifier ?? "",
-              participants: participants,
-              config: config,
-              filter: filter,
-              normalizer: normalizer
-            )
-          else {
-            return nil
-          }
-          return MessageProjectionHelper.normalize(
-            message: msg,
-            chatName: info?.name ?? "",
-            chatIdentifier: info?.identifier ?? "",
-            participants: participants,
-            contacts: contactsDirectory
-          )
-        }
+  func verify(_ records: [NormalizedSourceRecord]) async throws {
+    guard !records.isEmpty else { return }
+    try read { store, config, deadline in
+      for record in records {
+        try check(deadline)
+        guard record.source == .messages,
+          try lookup(record.rawRecordKey, in: store, config: config) == record
+        else { throw MCPErrorPayload.itemUnavailable() }
       }
     }
-
-    let recent = try await listEligibleMessages(limitHint: 250)
-    return recent.first { keyMatch.matches($0.rawRecordKey) }
   }
 }

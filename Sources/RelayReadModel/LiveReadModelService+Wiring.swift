@@ -10,7 +10,7 @@ extension LiveReadModelService {
     policyStore: any MCPPolicyProviding = MCPPolicyStore(),
     tokenCodec: MCPTokenCodec = MCPTokenCodec(),
     relayConfigProvider: @escaping @Sendable () -> RelayConfig = {
-      (try? RelayConfigStore().load()) ?? RelayConfig()
+      MessageProjectionHelper.liveConfig()
     },
     additionalConfig: AdditionalSourcesConfig = AdditionalSourcesConfig(),
     photosMetadataProvider: (any PhotosMetadataProviding)? = nil,
@@ -26,9 +26,9 @@ extension LiveReadModelService {
       notesDBPath: additionalConfig.notesDatabasePath,
       voiceMemosPath: additionalConfig.voiceMemosSourcePath
     )
-    let contactsDirectory = AppleContactsDirectory(defaultRegion: config.defaultRegion)
+    let contactsDirectory = AssistantMessageDirectory()
     let messagesAdapter = MessagesSourceAdapter(
-      storeProvider: { try MessageStore(path: messagesDBPath) },
+      storeProvider: { try MessageStore(path: messagesDBPath, readDeadline: MCPReadBudget.cutoff) },
       configProvider: relayConfigProvider,
       contactsDirectory: contactsDirectory
     )
@@ -43,12 +43,12 @@ extension LiveReadModelService {
       let photosProvider: any PhotosLibraryProviding = LivePhotosLibraryProvider(
         metadataEnricher: resolvedPhotosEnricher
       )
-      let contactsProvider: any ContactsSnapshotProviding = LiveAppleContactsSnapshotProvider(
+      let contactsProvider: any ContactsReadProviding = LiveAssistantContactsProvider(
         defaultRegion: config.defaultRegion
       )
     #else
       let photosProvider: any PhotosLibraryProviding = MockPhotosLibraryProvider(authState: .denied)
-      let contactsProvider: any ContactsSnapshotProviding = InMemoryContactsSnapshotProvider(
+      let contactsProvider: any ContactsReadProviding = InMemoryContactsSnapshotProvider(
         granted: false, records: []
       )
     #endif

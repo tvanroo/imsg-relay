@@ -211,6 +211,9 @@ public struct NormalizedSourceRecord: Sendable, Equatable {
   public let searchableFields: [String]
   // Internal snapshot only. Never serialize the library identifier or resource names.
   var photoVersion: PhotoReadVersion?
+  var voiceMemoVersion: String?
+  var noteVersion: String?
+  var messageIdentity: String?
   public let resourceID: String?
   public let truncated: Bool
   public let payload: Payload
@@ -379,7 +382,7 @@ public struct NormalizedSourceRecord: Sendable, Equatable {
           displayName: displayName,
           phones: phones,
           emails: emails,
-          truncated: false
+          truncated: truncated
         )
       )
     }

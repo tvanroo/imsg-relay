@@ -7,13 +7,13 @@ public final class LiveReadModelService: ReadModelServiceProtocol, @unchecked Se
   public static let maxSerializedReadBytes = 128 * 1024
 
   private let policyStore: any MCPPolicyProviding
-  private let tccChecker: any TCCAuthorizationChecking
+  let tccChecker: any TCCAuthorizationChecking
   let tokenCodec: MCPTokenCodec
-  private let messages: any MessagesSourceReading
+  let messages: any MessagesSourceReading
   let photos: any PhotosSourceReading
-  private let notes: any NotesSourceReading
-  private let voiceMemos: any VoiceMemosSourceReading
-  private let contacts: any ContactsSourceReading
+  let notes: any NotesSourceReading
+  let voiceMemos: any VoiceMemosSourceReading
+  let contacts: any ContactsSourceReading
   let immich: any ImmichSourceReading
   private let now: @Sendable () -> Date
   private let expanded: MCPScopedReads
@@ -234,7 +234,7 @@ extension LiveReadModelService {
     case .safari, .callHistory, .whatsapp, .mail, .podcasts, .books, .folders:
       throw MCPErrorPayload.sourceDenied()
     case .messages:
-      record = try await MessageProjectionHelper.withContactsAccess(
+      record = try await AssistantMessageDirectory.withAccess(
         policy: policy, caller: caller, checker: tccChecker
       ) {
         try await messages.readEligibleMessage(matching: decodedID.keyMatch)
@@ -255,9 +255,7 @@ extension LiveReadModelService {
       throw MCPErrorPayload.itemUnavailable()
     }
 
-    if source == .photos, let live = photos as? PhotosSourceAdapter {
-      try await live.requireCurrent([record])
-    }
+    try await checkOutgoing([record], source: source, caller: caller, policy: policy)
     let detail = record.toItemDetail(
       id: id,
       previewPermitted: policy.isPhotoPreviewAllowed(
@@ -367,7 +365,7 @@ extension LiveReadModelService {
     case .safari, .callHistory, .whatsapp, .mail, .podcasts, .books, .folders:
       throw MCPErrorPayload.sourceDenied()
     case .messages:
-      return try await MessageProjectionHelper.withContactsAccess(
+      return try await AssistantMessageDirectory.withAccess(
         policy: policy, caller: caller, checker: tccChecker
       ) {
         if let query {
@@ -461,9 +459,7 @@ extension LiveReadModelService {
       nextCursor = nil
     }
 
-    if source == .photos, let live = photos as? PhotosSourceAdapter {
-      try await live.requireCurrent(pageRecords)
-    }
+    try await checkOutgoing(pageRecords, source: source, caller: caller, policy: policy)
     return MCPItemsPage(items: pageItems, nextCursor: nextCursor)
   }
 
