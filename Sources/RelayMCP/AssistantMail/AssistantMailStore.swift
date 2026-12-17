@@ -119,23 +119,28 @@ public actor AssistantMailStore {
     clock: @escaping @Sendable () -> Date
   ) throws {
     let disk = try AssistantMailDisk(directory)
-    let pending = try disk.transaction(initial: Snapshot()) { state in
+    let nextExpiry = try disk.transaction(initial: Snapshot()) { state in
       guard state.version == 1 else { throw AssistantMailError.unavailable }
       let count = state.deliveries.count
       state.trim(at: clock())
-      return (!state.deliveries.isEmpty, count != state.deliveries.count)
+      return (state.deliveries.map(\.expiresAt).min(), count != state.deliveries.count)
     }
     self.disk = disk
     self.clock = clock
     self.suspended = startsSuspended
-    if pending { Task { [weak self] in await self?.sweep() } }
+    // The transaction already pruned expired mail. A second asynchronous sweep
+    // would compete with the first caller for the nonblocking directory lock.
+    if let nextExpiry {
+      Task { [weak self] in await self?.schedule(nextExpiry, initial: true) }
+    }
   }
 
   deinit {
     cleanup?.cancel()
   }
 
-  private func schedule(_ deadline: Date?) {
+  private func schedule(_ deadline: Date?, initial: Bool = false) {
+    if initial, scheduled != nil { return }
     guard deadline != scheduled else { return }
     scheduled = deadline
     cleanup?.cancel()

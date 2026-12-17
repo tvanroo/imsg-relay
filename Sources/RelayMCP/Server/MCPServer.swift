@@ -338,7 +338,9 @@ public actor MCPServer {
     }
     return .object(result)
   }
+}
 
+extension MCPServer {
   private func validateMeta(
     in params: [String: MCPJSONValue],
     requireFor2026: Bool
@@ -376,9 +378,7 @@ public actor MCPServer {
 
     return effectiveVersion
   }
-}
 
-extension MCPServer {
   func makeResultEnvelope(id: MCPJSONValue, result: MCPJSONValue) -> MCPJSONValue {
     .object([
       "jsonrpc": .string("2.0"),

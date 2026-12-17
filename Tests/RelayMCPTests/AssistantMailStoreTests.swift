@@ -208,10 +208,13 @@ struct AssistantMailStoreTests {
     let offline = AssistantMailRoute(
       sender: sender, senderName: "Offline", recipient: recipient, recipientName: "Offline")
     try await store.reconcile([offline, alternate], paused: [sender])
-    let restarted = try AssistantMailStore(directory: dir)
-    #expect(try await restarted.routes() == [second])
-    #expect(try await store.outgoing(for: sender).isEmpty)
-    #expect(try await store.inbox(for: recipient).isEmpty)
+    // Reopening must not launch a competing disk sweep during the next read.
+    for _ in 0..<24 {
+      let restarted = try AssistantMailStore(directory: dir)
+      #expect(try await restarted.routes() == [second])
+      #expect(try await store.outgoing(for: sender).isEmpty)
+      #expect(try await store.inbox(for: recipient).isEmpty)
+    }
     let next = try await store.send(
       from: other, routeID: second.id, requestID: UUID(), text: "Visible")
     #expect(try await store.inbox(for: recipient).map(\.id) == [next])
