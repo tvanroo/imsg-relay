@@ -33,13 +33,8 @@
       do {
         let request = MCPScopedReadRequest(
           source: .folders, selection: selection, deadline: MCPReadBudget.cutoff)
-        return try await FoldersWorker.run(request, on: .permissions) {
-          for id in selection.resourceIDs {
-            try request.checkDeadline()
-            try access.withRoot(id, in: selection) { _ in }
-          }
-          return .authorized
-        }
+        try await FolderPermissionProbe.check(request, access: access)
+        return .authorized
       } catch ReaderError.invalid {
         return .restricted
       } catch {
@@ -268,14 +263,56 @@
     }
   }
 
+  // Resolving a bookmark can block in macOS. Keep probes off the cooperative executor
+  // and separate from PDF work. One stalled provider leaves a slot for another grant.
+  private enum FolderPermissionProbe {
+    private static let queue: OperationQueue = {
+      let queue = OperationQueue()
+      queue.maxConcurrentOperationCount = 2
+      queue.qualityOfService = .userInitiated
+      return queue
+    }()
+
+    static func check(_ request: MCPScopedReadRequest, access: FoldersAccess) async throws {
+      try request.checkDeadline()
+      let stream = AsyncThrowingStream<Void, Error> { continuation in
+        let job = BlockOperation()
+        job.addExecutionBlock { [weak job] in
+          do {
+            for id in request.selection.resourceIDs {
+              guard job?.isCancelled == false else { throw CancellationError() }
+              try request.checkDeadline()
+              try access.withRoot(id, in: request.selection) { _ in }
+            }
+            try request.checkDeadline()
+            continuation.yield(())
+            continuation.finish()
+          } catch {
+            continuation.finish(throwing: error)
+          }
+        }
+        let timer = Task {
+          try await Task.sleep(until: request.deadline, clock: .continuous)
+          continuation.finish(throwing: MCPErrorPayload.serviceUnavailable())
+        }
+        continuation.onTermination = { _ in
+          job.cancel()
+          timer.cancel()
+        }
+        queue.addOperation(job)
+      }
+      for try await _ in stream {
+        try request.checkDeadline()
+        return
+      }
+      throw CancellationError()
+    }
+  }
+
   /// Serialize parser work and bound the caller's wait even if an individual PDFKit
   /// operation stalls. Cancellation stops further traversal and drops late results.
   private actor FoldersWorker {
     static let shared = FoldersWorker()
-    // A slow search or PDF must not consume a different connection’s setup check deadline.
-    // Each probe still opens its own read-only scope and performs all root validation.
-    static let permissions = FoldersWorker()
-
     private func perform<T: Sendable>(
       _ request: MCPScopedReadRequest, _ operation: @Sendable () throws -> T
     )
@@ -288,14 +325,14 @@
     }
 
     static func run<T: Sendable>(
-      _ request: MCPScopedReadRequest, on worker: FoldersWorker = .shared,
+      _ request: MCPScopedReadRequest,
       _ operation: @escaping @Sendable () throws -> T
     ) async throws -> T {
       try request.checkDeadline()
       let stream = AsyncThrowingStream<T, Error> { continuation in
         let job = Task {
           do {
-            continuation.yield(try await worker.perform(request, operation))
+            continuation.yield(try await shared.perform(request, operation))
             continuation.finish()
           } catch {
             continuation.finish(throwing: error)

@@ -64,30 +64,6 @@
         deadline: .now.advanced(by: .seconds(5)))
     }
 
-    @Test func statusDoesNotWaitForAnUnrelatedSearch() async throws {
-      let roots = try Roots()
-      let started = AsyncStream<Void>.makeStream()
-      let release = DispatchSemaphore(value: 0)
-      let slow = roots.reader { _, _ in
-        started.continuation.yield(())
-        _ = release.wait(timeout: .now() + 3)
-        return nil
-      }
-      let search = request()
-      let job = Task {
-        defer { started.continuation.finish() }
-        _ = try await slow.page(search)
-      }
-      var events = started.stream.makeAsyncIterator()
-      let running = await events.next() != nil
-      try #require(running)
-      let approved = await roots.reader().status(for: request(id: "two").selection)
-      release.signal()
-      try await job.value
-      #expect(approved == .authorized)
-      #expect(roots.openings.active == 0)
-    }
-
     @Test func readOnlyBookmarkRoundTrip() async throws {
       let roots = try Roots()
       defer { withExtendedLifetime(roots) {} }
@@ -416,6 +392,72 @@
         #expect(try await fallback.page(request()).records.map(\.title).sorted() == ["A", "B"])
       }
       #expect(roots.openings.active == 0)
+    }
+  }
+
+  extension FoldersReaderTests {
+    @Test func statusDoesNotWaitForAnUnrelatedSearch() async throws {
+      let roots = try Roots()
+      let started = AsyncStream<Void>.makeStream()
+      let release = DispatchSemaphore(value: 0)
+      let slow = roots.reader { _, _ in
+        started.continuation.yield(())
+        _ = release.wait(timeout: .now() + 3)
+        return nil
+      }
+      let search = request()
+      let job = Task {
+        defer { started.continuation.finish() }
+        _ = try await slow.page(search)
+      }
+      var events = started.stream.makeAsyncIterator()
+      let running = await events.next() != nil
+      try #require(running)
+      let approved = await roots.reader().status(for: request(id: "two").selection)
+      release.signal()
+      try await job.value
+      #expect(approved == .authorized)
+      #expect(roots.openings.active == 0)
+    }
+
+    @Test func slowBookmarkCannotBlockAnotherConnection() async throws {
+      let roots = try Roots()
+      let started = AsyncStream<Void>.makeStream()
+      let cleaned = AsyncStream<Bool>.makeStream()
+      let release = DispatchSemaphore(value: 0)
+      let reader = FoldersReader(
+        access: FoldersAccess { data in
+          if data == Data([1]) {
+            started.continuation.yield(())
+            let signalled = release.wait(timeout: .now() + 3) == .success
+            return .init(url: roots.vault) {
+              cleaned.continuation.yield(signalled)
+              cleaned.continuation.finish()
+            }
+          }
+          return .init(url: roots.other, release: {})
+        })
+      let slow = request().selection
+      let job = Task {
+        defer { started.continuation.finish() }
+        return await reader.status(for: slow)
+      }
+      var events = started.stream.makeAsyncIterator()
+      let running = await events.next() != nil
+      try #require(running)
+      let ready = await reader.status(for: request(id: "two").selection)
+      let timedOut = await job.value
+      release.signal()
+      #expect(ready == .authorized)
+      #expect(timedOut == .denied)
+      let watchdog = Task {
+        try await Task.sleep(for: .seconds(3))
+        cleaned.continuation.finish()
+      }
+      defer { watchdog.cancel() }
+      var cleanup = cleaned.stream.makeAsyncIterator()
+      let closedAfterSignal = await cleanup.next()
+      #expect(closedAfterSignal == true)
     }
   }
 #endif
