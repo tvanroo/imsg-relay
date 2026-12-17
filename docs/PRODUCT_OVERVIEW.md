@@ -6,12 +6,10 @@ Canonical product positioning, value statements, feature matrix, and technical s
 
 ## Quick-Copy Positioning Blocks
 
-- **One-Line Tagline:**  
-  *Your local macOS hub for unlocking Apple data — bridging Messages to Gmail for AI agents and archiving Apple Photos, Voice Memos, Notes, and Contacts to self-hosted, Apple-independent storage.*
-- **Short Directory / GitHub Description (~160 chars):**  
-  *Native Apple Silicon macOS app & CLI that archives iMessage/SMS into Gmail for AI agents and syncs Apple Photos, Notes, Voice Memos & Contacts to Immich, NAS, S3, or Restic.*
-- **Website Hero Paragraph:**  
-  *Apple’s ecosystem excels at capture, not openness. **Mac Relay** runs quietly on your Mac as a local, privacy-first bridge—turning your iMessage and SMS history into searchable Gmail threads any AI assistant can read in one API call, while continuously archiving your Apple Photos, Voice Memos, Notes, and Contacts into Immich, NFS/SMB shares, external drives, S3/Backblaze B2, or Restic with cryptographic verification and zero cloud middlemen.*
+- **One-line tagline** — Connect AI assistants to the Mac apps you choose.
+- **Short description** — Mac Relay connects local and cloud AI assistants to approved Mac data. It also saves copies to Gmail, Immich and your own storage.
+- **Website introduction** — Ask Claude to find a detail in Messages. Claude Desktop can connect directly on your Mac with free Local MCP. Claude Web uses Cloud Bridge, a cloud MCP server for assistants running outside your Mac. Both can work side by side on the same screen. You choose what each assistant can read.
+- **Independent relays** — Sending copies to Gmail or backing up photos to Immich runs separately from AI connections. Neither requires Cloud Bridge.
 
 ---
 

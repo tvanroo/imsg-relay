@@ -4,7 +4,7 @@ description: Discover permitted Mac Relay sources before listing, searching or r
 ---
 # Mac Relay access
 
-Use the Mac Relay MCP server selected by the user. Local MCP is a free connection on the Mac. Cloud Bridge is the paid remote connection. A saved Gmail copy has separate access and retention. Never use a different route to bypass a denial.
+Use the Mac Relay MCP server selected by the user. Local MCP is free for a connector running directly on this Mac. Cloud Bridge is the paid cloud MCP server for assistants whose connectors run elsewhere. Determine the route from the configured MCP connection, never from the user’s device, location or model provider. A saved Gmail copy has separate access and retention. Never use a different route to bypass a denial.
 
 ## Check access for this connection
 

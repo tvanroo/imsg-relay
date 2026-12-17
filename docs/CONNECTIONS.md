@@ -2,6 +2,15 @@
 
 Choose a connection to see what an assistant can read and what the Mac saves elsewhere. Review each direction separately. A saved copy can remain at the destination when you remove access. An assistant with Gmail access can still see a copy in that mailbox.
 
+## Where does the assistant connect from?
+
+MCP (Model Context Protocol) lets an assistant request information from Mac Relay. Check where the assistant’s MCP connector runs.
+
+- **On this Mac** — A local connector such as Claude Desktop can use free Local MCP. The assistant may still send results to an online model.
+- **Outside this Mac** — Cloud Bridge is the cloud MCP server for compatible AI assistants. ChatGPT Web uses a hosted connector even in a browser on this Mac. Your Mac must be awake, online and running Mac Relay. Each assistant can read only the sources you approve for it.
+
+Switching screens or leaving home doesn’t determine which connection you need. A Gmail relay saves a separate copy that an assistant can read through its own Gmail permissions.
+
 ## Which path to use
 
 | Goal | Connection | What to expect |
