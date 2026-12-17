@@ -59,6 +59,7 @@ public struct MCPTokenCodec: Sendable {
   private static let maxClockSkewSeconds: TimeInterval = 15
   private static let maxDirectKeyBytes = 58
 
+  private var localReadGeneration: UUID?
   private let key: SymmetricKey
   private let now: @Sendable () -> Date
 
@@ -90,6 +91,22 @@ public struct MCPTokenCodec: Sendable {
   public static func callerFingerprintHash(for caller: MCPCallerKind) -> Data {
     let digest = SHA256.hash(data: Data(caller.fingerprint.utf8))
     return Data(digest.prefix(16))
+  }
+
+  // Bind legacy IDs and cursors to this assistant’s local grant. Revoking and
+  // re-allowing a source cannot revive an ID or disturb another connection.
+  func bound(to policy: MCPPolicySnapshot, for caller: MCPCallerKind) -> Self {
+    var codec = self
+    codec.localReadGeneration = policy.readGeneration(for: caller)
+    return codec
+  }
+
+  private func callerHash(_ caller: MCPCallerKind) -> Data {
+    guard let generation = localReadGeneration else {
+      return Self.callerFingerprintHash(for: caller)
+    }
+    let input = "local-read|\(caller.fingerprint)|\(generation.uuidString)"
+    return Data(SHA256.hash(data: Data(input.utf8)).prefix(16))
   }
 
   private static func sourceByte(_ source: MCPSource) -> UInt8 {
@@ -149,7 +166,7 @@ extension MCPTokenCodec {
     plaintext.append(1)  // version
     plaintext.append(Self.sourceByte(source))
     plaintext.append(Self.queryHash(for: query))  // 16 bytes
-    plaintext.append(Self.callerFingerprintHash(for: caller))  // 16 bytes
+    plaintext.append(callerHash(caller))  // 16 bytes
     guard let revision = UInt32(exactly: policyVersion), revision > 0 else {
       throw MCPTokenError.malformed
     }
@@ -234,7 +251,7 @@ extension MCPTokenCodec {
     guard payload.source == expectedSource else {
       throw MCPTokenError.sourceMismatch
     }
-    guard callerHash == Self.callerFingerprintHash(for: expectedCaller) else {
+    guard callerHash == self.callerHash(expectedCaller) else {
       throw MCPTokenError.callerMismatch
     }
     guard payload.queryHash == Self.queryHash(for: expectedQuery) else {
@@ -268,7 +285,7 @@ extension MCPTokenCodec {
 
     plaintext.append(1)  // version
     plaintext.append(Self.sourceByte(source))
-    plaintext.append(Self.callerFingerprintHash(for: caller))  // 16 bytes
+    plaintext.append(callerHash(caller))  // 16 bytes
     guard let revision = UInt32(exactly: policyVersion), revision > 0 else {
       throw MCPTokenError.malformed
     }
@@ -350,7 +367,7 @@ extension MCPTokenCodec {
     guard source == expectedSource else {
       throw MCPTokenError.sourceMismatch
     }
-    guard callerHash == Self.callerFingerprintHash(for: expectedCaller) else {
+    guard callerHash == self.callerHash(expectedCaller) else {
       throw MCPTokenError.callerMismatch
     }
     guard Int(policyVerRaw) == expectedPolicyVersion else {

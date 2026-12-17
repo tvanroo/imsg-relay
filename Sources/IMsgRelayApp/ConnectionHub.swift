@@ -412,7 +412,7 @@ extension ConnectionHub {
           id: "local/" + harness.rawValue, scope: .local, icon: "desktopcomputer",
           tint: .indigo, title: flows ? sources : harness.displayName,
           detail: flows
-            ? "Read on demand · Local MCP" : "Read on demand · " + sources,
+            ? "Read only · Local MCP" : "Read only · " + sources,
           status: !installed ? "Check setup" : effective.isEmpty ? "Blocked" : "Configured",
           target: EditorTarget(.localMCP, harness.rawValue),
           destination: flows ? harness.displayName : nil))
@@ -429,7 +429,7 @@ extension ConnectionHub {
       let allowed = mcpVM.effectiveCloudSources(for: grant)
       let expired = grant.expiresAt <= Date()
       let detail =
-        "Read on demand · Expires " + grant.expiresAt.formatted(date: .abbreviated, time: .omitted)
+        "Read only · Expires " + grant.expiresAt.formatted(date: .abbreviated, time: .omitted)
       rows.append(
         HubRow(
           id: "cloud/" + grant.grantId, scope: .cloud, icon: "lock.icloud",

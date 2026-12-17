@@ -47,6 +47,7 @@ extension CloudAuthorizedGrant {
 }
 
 struct AssistantDraft: Equatable {
+  var individualLocalAccess = false
   var legacy: Set<MCPSource> = []
   var selections: [MCPSource: MCPResourceSelection] = [:]
   var catalog: MCPCatalogRevision = .expanded
@@ -63,7 +64,8 @@ struct AssistantDraft: Equatable {
   }
 
   init(local identity: MCPAssistantIdentity, policy: MCPPolicySnapshot) {
-    legacy = policy.local.filter { !$0.isExpanded }
+    individualLocalAccess = policy.usesIndividualLocalAccess
+    legacy = policy.localReadSources(for: identity)
     selections = policy.selections(for: identity)
   }
 
@@ -190,14 +192,14 @@ extension AssistantDraft {
     let eligible = grant == nil ? policy.supportedLocalSources : policy.supportedRemoteSources
     return eligible.filter { source in
       if source.isExpanded { return maximum(source, grant: grant) != .off }
-      return grant?.requestedSources.contains(source) == true
+      return grant?.requestedSources.contains(source) ?? individualLocalAccess
     }
   }
 
   mutating func setAll(_ enabled: Bool, grant: CloudAuthorizedGrant?, policy: MCPPolicySnapshot) {
     guard enabled else {
       selections.removeAll()
-      if grant != nil { legacy.removeAll() }
+      if grant != nil || individualLocalAccess { legacy.removeAll() }
       return
     }
     for source in bulkSources(grant: grant, policy: policy) {
@@ -260,38 +262,11 @@ extension RelayMCPViewModel {
   }
 
   func effectiveLocalSources(for harness: HarnessID) -> Set<MCPSource> {
-    let shared = policy.local.filter { !$0.isExpanded }
-    guard let identity = localIdentity(for: harness) else { return shared }
-    return shared.union(policy.selections(for: identity).keys)
+    let identity = localIdentity(for: harness)
+    let reads = policy.localReadSources(for: identity)
+    guard let identity else { return reads }
+    return reads.union(policy.selections(for: identity).keys)
       .intersection(LiveScopedReaders.supportedSources)
-  }
-
-  func saveLocal(
-    _ draft: AssistantDraft, harness: HarnessID, identity: MCPAssistantIdentity,
-    original: MCPPolicySnapshot
-  ) -> Bool {
-    guard draft.isValid, localIdentity(for: harness) == identity, policyStore.reload() == original
-    else {
-      mcpErrorMessage =
-        "The client or permissions changed. Reopen this assistant and review your choices."
-      return false
-    }
-    do {
-      policy = try policyStore.update { try draft.prepare(&$0, remote: false) }
-      if policy.policyVersion != original.policyVersion {
-        Task {
-          await pushPolicyVersionToTunnel(policy.policyVersion)
-          await syncRemotePolicyIfBound()
-        }
-      }
-      policy = try policyStore.setSelections(draft.selections, for: identity)
-      mcpErrorMessage = nil
-      return true
-    } catch {
-      mcpErrorMessage =
-        "Couldn’t save permissions. Previous access still applies. Check the selections and retry."
-      return false
-    }
   }
 
   func saveRemote(

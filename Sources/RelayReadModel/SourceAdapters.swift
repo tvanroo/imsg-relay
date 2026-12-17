@@ -6,6 +6,28 @@ import RelayCore
 // MARK: - Shared Message Eligibility & Projection
 
 public enum MessageProjectionHelper {
+  // The same adapter serves multiple assistants. Gate name resolution before search,
+  // ranking and projection, including the recent-message fallback in live searches.
+  @TaskLocal private static var contactsAllowed = false
+
+  static func withContactsAccess<Result: Sendable>(
+    policy: MCPPolicySnapshot, caller: MCPCallerKind, checker: any TCCAuthorizationChecking,
+    read: () async throws -> Result
+  ) async throws -> Result {
+    guard policy.isAllowed(source: .contacts, for: caller),
+      await checker.status(for: .contacts) == .authorized
+    else {
+      return try await $contactsAllowed.withValue(false) { try await read() }
+    }
+
+    MCPReadBudget.checks?.require(checker, source: .contacts)
+    let result = try await $contactsAllowed.withValue(true) { try await read() }
+    guard await checker.status(for: .contacts) == .authorized else {
+      throw MCPErrorPayload.tccRequired()
+    }
+    return result
+  }
+
   public static func isEligible(
     message: Message,
     chatIdentifier: String,
@@ -40,7 +62,7 @@ public enum MessageProjectionHelper {
   ) -> NormalizedSourceRecord {
     let rawHandle = message.sender.isEmpty ? (participants.first ?? chatIdentifier) : message.sender
     let resolvedName: String
-    if let contacts, !rawHandle.isEmpty {
+    if contactsAllowed, let contacts, !rawHandle.isEmpty {
       resolvedName = contacts.resolve(handle: rawHandle).displayLabel
     } else {
       resolvedName = rawHandle

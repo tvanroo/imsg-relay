@@ -61,9 +61,11 @@ extension SourceSetupGuide {
     """
   static let step12 =
     """
-    Turning on this source under Access on this Mac shares it with all local clients. For a remote assistant, open \
-    Connections → Cloud Bridge and turn on this source under Cloud permissions. Under Connected assistants, choose \
-    Edit access. If the assistant requested this source, turn it on and choose Save access.
+    In shared mode, enabling this source under Access on this Mac lets all local clients read it. For individual \
+    choices, open Local AI clients → Review access → Separate access by assistant. Choose sources, then Save \
+    access → Separate and save. Unidentified clients lose access until you update them. For a remote assistant, \
+    open Cloud Bridge → Cloud permissions. Under Connected assistants, choose Edit access, allow the requested \
+    source and choose Save access.
     """
   static let step13 =
     """
@@ -77,7 +79,9 @@ extension SourceSetupGuide {
     """
   static let step15 =
     """
-    Review saved copies separately in Flows. Using free Gmail copies doesn’t require Local MCP or Cloud Bridge.
+    Assistant access through Mac Relay is read-only. It can’t send messages, edit items or delete them. For saved \
+    copies, open Flows → Routes and check Allow reading or Allow writing. You can use free Gmail copies without an \
+    assistant connection.
     """
   static let step16 =
     """
@@ -253,7 +257,8 @@ extension SourceSetupGuide {
     """
   static let step51 =
     """
-    Start with Search only. Choose Full content if the assistant needs to read more than the visible details.
+    Start with Search only. Choose Full content to let this assistant read eligible text as well as visible \
+    details.
     """
   static let step52 =
     """

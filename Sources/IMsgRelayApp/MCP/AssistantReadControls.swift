@@ -1,0 +1,148 @@
+import RelayReadModel
+import SwiftUI
+
+struct AssistantReadBoundary: View {
+  var body: some View {
+    VStack(alignment: .leading, spacing: 5) {
+      HStack(spacing: 18) {
+        Label("Read only", systemImage: "eye")
+        Label("Writing unavailable", systemImage: "lock")
+          .foregroundStyle(.secondary)
+      }.font(.headline)
+      Text(
+        "Even with Full content, this assistant can’t send messages, edit or delete anything through Mac Relay."
+      )
+      .font(.callout).foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
+    }
+    .accessibilityElement(children: .combine)
+  }
+}
+
+extension AssistantDraft {
+  mutating func chooseIndividualAccess(_ enabled: Bool, saved: Self) {
+    guard !saved.individualLocalAccess else { return }
+    individualLocalAccess = enabled
+    if !enabled { legacy = saved.legacy }
+  }
+
+  mutating func changeRead(_ enabled: Bool, source: MCPSource, local: Bool) {
+    guard !source.isExpanded else { return }
+    if local { individualLocalAccess = true }
+    if enabled { legacy.insert(source) } else { legacy.remove(source) }
+  }
+
+  func needsLocalConfirmation(saved: Self) -> Bool {
+    !saved.individualLocalAccess && (individualLocalAccess || legacy != saved.legacy)
+  }
+}
+
+struct LocalAccessChoice: View {
+  @Binding var draft: AssistantDraft
+  let saved: AssistantDraft
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Toggle(
+        "Separate access by assistant",
+        isOn: Binding(
+          get: { draft.individualLocalAccess },
+          set: { draft.chooseIndividualAccess($0, saved: saved) }
+        )
+      ).toggleStyle(.switch)
+      Text(
+        draft.individualLocalAccess
+          ? "After saving, older local connections need their own setup. New connections start off."
+          : "Some sources are shared on this Mac. Change a shared source here to set separate access."
+      )
+      .font(.callout).foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
+    }
+  }
+}
+
+struct AssistantReadRow: View {
+  let source: MCPSource
+  let local: Bool
+  let requested: Bool
+  let available: Bool
+  @Binding var draft: AssistantDraft
+
+  var body: some View {
+    let shared = local && !draft.individualLocalAccess
+    let enabled = draft.legacy.contains(source)
+    VStack(alignment: .leading, spacing: 3) {
+      HStack {
+        Label(source.displayName, systemImage: source.systemImage)
+        Spacer()
+        if shared && enabled {
+          Text("Shared").font(.callout).foregroundStyle(.secondary)
+        }
+        Toggle(
+          "Read " + source.displayName,
+          isOn: Binding(
+            get: { draft.legacy.contains(source) },
+            set: { draft.changeRead($0, source: source, local: local) })
+        )
+        .labelsHidden().toggleStyle(.switch)
+        .accessibilityLabel("Read " + source.displayName)
+        .accessibilityHint(
+          shared
+            ? "Changing this sets separate access for local assistants."
+            : "Applies to this connection."
+        )
+        .disabled((!available || !requested) && !enabled)
+      }
+      if !requested || !available {
+        Text(
+          !requested
+            ? "This assistant hasn’t requested access."
+            : local ? "Off in Access on this Mac." : "Off on this Mac or in Cloud Bridge."
+        )
+        .font(.caption).foregroundStyle(.secondary)
+      }
+    }
+  }
+}
+
+struct AssistantBulkAccess: View {
+  let target: AssistantTarget
+  let original: MCPPolicySnapshot
+  @ObservedObject var mcpVM: RelayMCPViewModel
+  @Binding var draft: AssistantDraft
+
+  var body: some View {
+    var available = draft
+    if target.grant == nil { available.individualLocalAccess = true }
+    let eligible = available.bulkSources(grant: target.grant, policy: original)
+    let allOn = !eligible.isEmpty && eligible.isSubset(of: draft.enabled)
+    let canDisable = !draft.enabled.isEmpty
+    return VStack(alignment: .leading, spacing: 6) {
+      HStack {
+        Toggle(
+          "Enable all reads",
+          isOn: Binding(
+            get: { allOn },
+            set: { setAll($0) })
+        )
+        .toggleStyle(.switch)
+        .disabled(eligible.isEmpty)
+        .accessibilityValue(
+          "\(eligible.intersection(draft.enabled).count) of \(eligible.count) available")
+        if !allOn && canDisable {
+          Button("Disable all") { setAll(false) }
+        }
+      }
+      Text(
+        "New sources start with Search only where available. Saved copies stay unchanged."
+      )
+      .font(.caption).foregroundStyle(.secondary)
+      SourceBulkCheckView(mcpVM: mcpVM, sources: Set(MCPSource.allCases))
+    }
+  }
+
+  private func setAll(_ enabled: Bool) {
+    if target.grant == nil { draft.individualLocalAccess = true }
+    draft.setAll(enabled, grant: target.grant, policy: original)
+  }
+}

@@ -11,6 +11,7 @@ struct AssistantEditor: View {
   @State private var saved: AssistantDraft
   @State private var draft: AssistantDraft
   @State private var saving = false
+  @State private var confirmIndividual = false
   @State private var error: String?
 
   private let firstSource: MCPSource?
@@ -35,33 +36,36 @@ struct AssistantEditor: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       Text(target.title).font(.title2.weight(.semibold)).lineLimit(2).help(target.title)
-      Text(
-        target.grant == nil
-          ? "Choose what this local assistant can read. Shared sources apply to every local client."
-          : "Review this connection only. Cloud Bridge processes results in memory. Your assistant receives them and may retain them."
-      )
-      .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      AssistantReadBoundary()
       Divider()
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
           if let grant = target.grant {
+            Text(
+              "Cloud Bridge handles results in memory. Your assistant may keep results it receives."
+            )
+            .font(.callout).foregroundStyle(.secondary)
             if mcpVM.needsReview(grant) {
               Label("Waiting for review on this Mac", systemImage: "hand.raised").foregroundStyle(
                 .orange)
             }
           } else if case .local(let harness, _) = target,
-            mcpVM.localIdentity(for: harness) == nil, !draft.selections.isEmpty
+            mcpVM.localIdentity(for: harness) == nil,
+            !draft.selections.isEmpty || draft.individualLocalAccess
           {
             Text(
-              "Saving new sources updates this assistant’s Mac Relay connection. Restart the assistant afterward."
+              "Restart this assistant after saving to use its new connection."
             )
             .foregroundStyle(.secondary)
+          }
+          if target.grant == nil && !saved.individualLocalAccess {
+            LocalAccessChoice(draft: $draft, saved: saved)
           }
           if let firstSource {
             sourceRow(firstSource)
             Divider()
           }
-          bulkActions
+          AssistantBulkAccess(target: target, original: original, mcpVM: mcpVM, draft: $draft)
           Text(
             "New items in selected locations are included. New locations start off."
           )
@@ -106,14 +110,32 @@ struct AssistantEditor: View {
         .font(.caption).foregroundStyle(.secondary)
         Spacer()
         Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
-        Button(saving ? "Saving…" : error == nil ? "Save access" : "Try again") { save() }
-          .keyboardShortcut(.defaultAction)
-          .disabled(saving || mcpVM.isCloudBusy || !draft.isValid || !stillApproved)
+        Button(saving ? "Saving…" : error == nil ? "Save access" : "Try again") {
+          if target.grant == nil && draft.needsLocalConfirmation(saved: saved) {
+            confirmIndividual = true
+          } else {
+            save()
+          }
+        }
+        .keyboardShortcut(.defaultAction)
+        .disabled(saving || mcpVM.isCloudBusy || !draft.isValid || !stillApproved)
       }
     }
     .padding(20)
     .frame(width: 570, height: 550)
     .interactiveDismissDisabled(saving)
+    .alert("Separate local assistant access on this Mac?", isPresented: $confirmIndividual) {
+      Button("Cancel", role: .cancel) {}
+      Button("Separate and save") { if stillApproved { save() } }
+    } message: {
+      Text(
+        """
+        Other identified assistants keep their current access. Older connections without an identity \
+        stop reading until you set them up individually. This change applies to all local assistants \
+        and can’t be undone here.
+        """
+      )
+    }
   }
 
   private var stillApproved: Bool {
@@ -124,34 +146,6 @@ struct AssistantEditor: View {
     case .remote(let grant):
       guard let deviceID = mcpVM.cloudState.deviceId else { return false }
       return grant.isActive(on: deviceID, at: Date()) && mcpVM.grants.contains(grant)
-    }
-  }
-
-  private var bulkActions: some View {
-    let eligible = draft.bulkSources(grant: target.grant, policy: original)
-    let allOn = !eligible.isEmpty && eligible.isSubset(of: draft.enabled)
-    let canDisable = !draft.selections.isEmpty || (target.grant != nil && !draft.legacy.isEmpty)
-    return VStack(alignment: .leading, spacing: 6) {
-      HStack {
-        Toggle(
-          "Enable all sources",
-          isOn: Binding(
-            get: { allOn },
-            set: { draft.setAll($0, grant: target.grant, policy: original) })
-        )
-        .toggleStyle(.switch)
-        .disabled(eligible.isEmpty)
-        .accessibilityValue(
-          "\(eligible.intersection(draft.enabled).count) of \(eligible.count) available")
-        if !allOn && canDisable {
-          Button("Disable all") { draft.setAll(false, grant: target.grant, policy: original) }
-        }
-      }
-      Text(
-        "New sources start with Search only where available. Shared settings stay unchanged."
-      )
-      .font(.caption).foregroundStyle(.secondary)
-      SourceBulkCheckView(mcpVM: mcpVM, sources: Set(MCPSource.allCases))
     }
   }
 
@@ -187,28 +181,11 @@ struct AssistantEditor: View {
         )
         .font(.caption).foregroundStyle(.secondary)
       }
-    } else if remote {
-      let requested = target.grant?.requestedSources.contains(source) == true
-      Toggle(
-        source.displayName,
-        isOn: Binding(
-          get: { draft.legacy.contains(source) },
-          set: { enabled in
-            if enabled { draft.legacy.insert(source) } else { draft.legacy.remove(source) }
-          }
-        )
-      ).disabled((ceiling == .off || !requested) && !draft.legacy.contains(source))
-      if ceiling == .off || !requested {
-        Text(
-          !requested
-            ? "Off for this connection. The assistant hasn’t requested access."
-            : "Off in the shared settings for this Mac or Cloud Bridge."
-        )
-        .font(.caption).foregroundStyle(.secondary)
-      }
     } else {
-      LabeledContent(
-        source.displayName, value: ceiling == .off ? "Off" : "Shared with local clients")
+      AssistantReadRow(
+        source: source, local: !remote,
+        requested: target.grant?.requestedSources.contains(source) ?? true,
+        available: ceiling != .off, draft: $draft)
     }
   }
 
@@ -308,7 +285,7 @@ private struct AssistantSourcePicker: View {
             Text(level.title).tag(level)
           }
         }
-        .labelsHidden().accessibilityLabel(source.displayName).frame(width: 134)
+        .labelsHidden().accessibilityLabel("Read access to " + source.displayName).frame(width: 134)
         .disabled(maximum == .off)
       }
       Text(summary).font(.caption).foregroundStyle(.secondary)

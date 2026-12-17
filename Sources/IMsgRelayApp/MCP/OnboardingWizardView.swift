@@ -137,7 +137,7 @@ private struct OnboardingStepThreeView: View {
       RelayCard(
         title: "Detected Local AI Clients",
         subtitle:
-          "Start with shared sources. Choose Review access on a connected assistant to select additional sources.",
+          "Choose Review access for each assistant. Even Full content is read only. You control saved copies separately.",
         systemImage: "server.rack",
         tint: .indigo
       ) {

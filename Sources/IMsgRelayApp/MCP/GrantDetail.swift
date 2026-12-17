@@ -30,8 +30,10 @@ struct GrantDetail: View {
             "This connection will stop receiving results. Copies already saved elsewhere remain available."
           )
         }
-        RelayCard(title: "Read on demand", subtitle: "These choices apply only to this connection.")
-        {
+        RelayCard(
+          title: "Assistant permissions", subtitle: "These choices apply only to this connection."
+        ) {
+          AssistantReadBoundary()
           let allowed = mcpVM.effectiveCloudSources(for: grant)
           if mcpVM.needsReview(grant) {
             Label(

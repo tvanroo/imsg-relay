@@ -25,7 +25,8 @@ extension RelayMCPViewModel {
     harnessBusyID = harness
     defer { harnessBusyID = nil }
     do {
-      let token = expanded ? UUID().uuidString.lowercased() : nil
+      let identified = expanded || policy.usesIndividualLocalAccess
+      let token = identified ? UUID().uuidString.lowercased() : nil
       let preimage = try harnessService.currentPreimageSHA256(for: harness)
       let plan = try await harnessService.previewInstall(
         for: harness,
@@ -46,7 +47,16 @@ extension RelayMCPViewModel {
     defer { harnessBusyID = nil }
     do {
       let previewed = activePlan?.harness == harness
-      let token = previewed ? previewAssistantToken : nil
+      let original = policy
+      let needsIdentity = original.usesIndividualLocalAccess
+      let token =
+        previewed ? previewAssistantToken : (needsIdentity ? UUID().uuidString.lowercased() : nil)
+      guard policyStore.reload() == original, !needsIdentity || token != nil else {
+        activePlan = nil
+        policy = policyStore.snapshot()
+        mcpErrorMessage = "Access changed. Review the connection again before installing."
+        return
+      }
       if previewed, try harnessService.currentPreimageSHA256(for: harness) != previewPreimage {
         activePlan = nil
         mcpErrorMessage = "The client configuration changed. Review a fresh preview."
@@ -54,8 +64,12 @@ extension RelayMCPViewModel {
       }
       // Revoke before modifying the launcher. A stale client process may still hold its previous token.
       if policy.localAssistants[harness.rawValue] != nil {
-        policy = try policyStore.update { $0.localAssistants[harness.rawValue] = nil }
+        policy = try policyStore.update {
+          guard $0 == original else { throw MCPErrorPayload.consentChanged() }
+          $0.localAssistants[harness.rawValue] = nil
+        }
       }
+      let beforeInstall = policy
       let outcome = try await harnessService.install(
         for: harness,
         replaceConflicting: replaceConflicting,
@@ -66,15 +80,24 @@ extension RelayMCPViewModel {
         try receiptStore.save(receipt.preservingOriginalEntry(from: receiptsByHarness[harness]))
       }
       if let token {
+        let identity = MCPAssistantIdentity.local(token: token)
+        guard outcome.receipt?.assistantIdentity == identity else {
+          throw MCPErrorPayload.consentChanged()
+        }
         policy = try policyStore.update {
-          $0.localAssistants[harness.rawValue] = .local(token: token)
+          guard $0 == beforeInstall else { throw MCPErrorPayload.consentChanged() }
+          $0.localAssistants[harness.rawValue] = identity
         }
       }
       activePlan = nil
-      harnessMessages[harness] =
-        outcome.plan.willModify
-        ? "Installed. \(harness.restartHint)"
-        : "Already configured."
+      if needsIdentity {
+        harnessMessages[harness] =
+          "Installed. Choose Review access to allow sources. \(harness.restartHint)"
+      } else {
+        harnessMessages[harness] =
+          outcome.plan.willModify
+          ? "Installed. \(harness.restartHint)" : "Already configured."
+      }
       mcpErrorMessage = nil
       await refreshHarnesses()
     } catch {
@@ -85,7 +108,10 @@ extension RelayMCPViewModel {
   func revokeLocalAccess(_ harness: HarnessID) {
     do {
       policy = try policyStore.update { $0.localAssistants[harness.rawValue] = nil }
-      harnessMessages[harness] = "Expanded access revoked. Shared local permissions still apply."
+      harnessMessages[harness] =
+        policy.usesIndividualLocalAccess
+        ? "Access revoked. Choose Review access to reconnect."
+        : "Individual permissions removed. Shared sources are still available."
       mcpErrorMessage = nil
     } catch {
       mcpErrorMessage =

@@ -18,6 +18,7 @@ public struct MCPPolicySnapshot: Codable, Equatable, Sendable {
   public var remoteContentSources: Set<MCPSource>
   public var folderBookmarks: [String: Data] = [:]
   public var localAssistants: [String: MCPAssistantIdentity] = [:]
+  var individualLocalReads: [MCPAssistantIdentity: MCPIndividualReadGrant]?
   var grants: [MCPAssistantIdentity: MCPAssistantGrant] = [:]
 
   public static let empty = MCPPolicySnapshot()
@@ -96,11 +97,14 @@ public struct MCPPolicySnapshot: Codable, Equatable, Sendable {
   public func encode(to encoder: Encoder) throws {
     var c = encoder.container(keyedBy: CodingKeys.self)
     try c.encode(policyVersion, forKey: .policyVersion)
-    try c.encode(MCPCatalogRevision.legacy.sources.filter(local.contains), forKey: .local)
-    try c.encode(MCPCatalogRevision.legacy.sources.filter(remote.contains), forKey: .remote)
+    // A reader that ignores the newer section must not grant shared access.
+    let projection = usesIndividualLocalAccess ? [] : MCPCatalogRevision.legacy.sources
+    try c.encode(projection.filter(local.contains), forKey: .local)
+    try c.encode(projection.filter(remote.contains), forKey: .remote)
     try c.encode(photoPreviewAllowed, forKey: .photoPreviewAllowed)
     try c.encode(
-      sourceVersions.filter { MCPSource(rawValue: $0.key)?.isExpanded == false },
+      usesIndividualLocalAccess
+        ? [:] : sourceVersions.filter { MCPSource(rawValue: $0.key)?.isExpanded == false },
       forKey: .sourceVersions)
     try c.encode(gmailFallbackActive, forKey: .gmailFallbackActive)
     let scoped = MCPScopedPolicy(self)
@@ -113,13 +117,14 @@ public struct MCPPolicySnapshot: Codable, Equatable, Sendable {
     if caller.isRemote {
       return remote.contains(source) && caller.allows(source: source)
     }
-    return true
+    return !usesIndividualLocalAccess || localReadSources(for: caller.identity).contains(source)
   }
 
   // A missing or unreadable file resets to version 1. A restored file can also
   // reuse a version. Compare effective permissions without depending on other grants.
   func preservesAccess(of previous: Self, for caller: MCPCallerKind) -> Bool {
     guard policyVersion == previous.policyVersion,
+      readGeneration(for: caller) == previous.readGeneration(for: caller),
       generation(for: caller) == previous.generation(for: caller)
     else { return false }
     return caller.catalogRevision.sources.allSatisfy { source in

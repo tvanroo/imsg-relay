@@ -60,8 +60,9 @@ struct SourceSettings: View {
         }
       }
       RelayCard(
-        title: "Read on demand",
-        subtitle: "Turning off access leaves saved copies alone.",
+        title: "Assistant access · Read only",
+        subtitle:
+          "Assistants can’t send, edit or delete through this connection. Saved copies are separate.",
         systemImage: "eye", tint: .indigo
       ) {
         LabeledContent("On this Mac") {
@@ -72,7 +73,7 @@ struct SourceSettings: View {
         }
         if LiveScopedReaders.isSupportedInBuild(source) {
           Text(
-            source.isExpanded
+            source.isExpanded || mcpVM.policy.usesIndividualLocalAccess
               ? """
               These limits apply before an assistant’s own selections. \
               Lowering a limit can remove access. Raising it requires a fresh selection.
@@ -107,17 +108,13 @@ struct SourceSettings: View {
       let harness = item.harness
       let allowed = mcpVM.effectiveLocalSources(for: harness).contains(source)
       let title = harness.displayName + (allowed ? " · Allowed locally" : " · Off locally")
-      if source.isExpanded {
-        Button(title) {
-          if let identity = mcpVM.beginLocalAccess(for: harness) {
-            editing = .local(harness, identity)
-          }
+      Button(title) {
+        if let identity = mcpVM.beginLocalAccess(for: harness) {
+          editing = .local(harness, identity)
         }
-        .disabled(mcpVM.harnessBusyID != nil)
-        .accessibilityHint("Edit \(source.displayName) access for this assistant")
-      } else {
-        NavigationLink(title, value: EditorTarget(.localMCP, harness.rawValue))
       }
+      .disabled(mcpVM.harnessBusyID != nil)
+      .accessibilityHint("Edit read access to \(source.displayName) for this assistant")
     }
     let now = Date()
     let grants = mcpVM.grants.filter {

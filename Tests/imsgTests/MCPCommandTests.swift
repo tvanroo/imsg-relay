@@ -315,6 +315,18 @@ struct MCPCommandTests {
       #expect(error.description.contains("Fixture directory"))
     }
 
+    let external = try CommandParser(signature: spec.signature).parse(arguments: [
+      "--policy-path", "/tmp/mac-relay-offline-\(UUID().uuidString).json",
+    ])
+    do {
+      try await MCPCommand.run(
+        values: external, runtime: RuntimeOptions(parsedValues: external),
+        inputHandle: .nullDevice, outputHandle: .nullDevice, errorHandle: .nullDevice)
+      Issue.record("Expected rejection before any live reader is opened")
+    } catch MCPCommandError.customLivePolicy {
+      #expect(MCPCommandError.customLivePolicy.description.contains("--fixture-dir"))
+    }
+
     let blankPolicyValues = try CommandParser(signature: spec.signature).parse(arguments: [
       "--policy-path", "   ",
     ])

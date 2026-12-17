@@ -8,9 +8,12 @@ import RelayReadModel
 enum MCPCommandError: Error, CustomStringConvertible {
   case invalidFixtureDirectory(String)
   case missingAssistantCredential
+  case customLivePolicy
 
   var description: String {
     switch self {
+    case .customLivePolicy:
+      return "Live reads use your Mac Relay permissions. Use --policy-path only with --fixture-dir."
     case .missingAssistantCredential:
       return
         "Catalog 2 requires MAC_RELAY_MCP_ASSISTANT_TOKEN from this assistant’s Mac Relay setup."
@@ -41,7 +44,7 @@ enum MCPCommand {
             label: "policyPath",
             names: [.long("policy-path")],
             help:
-              "Path to mcp-policy.json (defaults to ~/Library/Application Support/mac-relay/mcp-policy.json)"
+              "Optional policy for offline fixtures. Live reads always use the Mac Relay policy."
           ),
           .make(
             label: "fixtureDir",
@@ -84,13 +87,21 @@ enum MCPCommand {
     environment: [String: String] = ProcessInfo.processInfo.environment
   ) async throws {
     let credential = try credential(values: values, environment: environment)
-    let hasCustomPolicy = values.option("policyPath") != nil
     let hasFixtureDir = values.option("fixtureDir") != nil
+
+    if !hasFixtureDir, let path = values.option("policyPath") {
+      let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else { throw ParsedValuesError.invalidOption("policy-path") }
+      let file = URL(fileURLWithPath: NSString(string: trimmed).expandingTildeInPath)
+      guard file.standardizedFileURL == RelayCorePaths.mcpPolicyFile.standardizedFileURL else {
+        throw MCPCommandError.customLivePolicy
+      }
+    }
 
     // When running live against the default Mac Relay policy, proxy through the running
     // Mac Relay.app's owner-only (0600) Unix socket if available so local harnesses inherit
     // Mac Relay.app's macOS Keychain ACLs (Immich API key), Local Network permission, and TCC grants.
-    if !hasCustomPolicy && !hasFixtureDir {
+    if !hasFixtureDir {
       if await MCPLocalSocketClientProxy.tryRunProxy(
         socketURL: RelayCorePaths.mcpLocalSocket,
         credential: credential,
@@ -102,7 +113,7 @@ enum MCPCommand {
     }
 
     let policyURL: URL
-    if let rawPolicyPath = values.option("policyPath") {
+    if hasFixtureDir, let rawPolicyPath = values.option("policyPath") {
       let trimmed = rawPolicyPath.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !trimmed.isEmpty else {
         throw ParsedValuesError.invalidOption("policy-path")

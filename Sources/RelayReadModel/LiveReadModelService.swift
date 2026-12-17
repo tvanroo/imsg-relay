@@ -139,19 +139,15 @@ extension LiveReadModelService {
     let policy = try await enforceSourceAccess(source: source, caller: caller)
     let clampedLimit = min(max(1, limit), Self.maxLimit)
     let decodedCursor = try decodeCursorIfPresent(
-      cursor,
-      source: source,
-      query: nil,
-      caller: caller,
-      policyVersion: policy.policyVersion
-    )
+      cursor, source: source, query: nil, caller: caller, policy: policy)
 
     let snapshotTime = decodedCursor?.snapshotTime ?? now()
     let snapshotMicros =
       decodedCursor?.snapshotTimeMicros ?? MCPTokenCodec.timestampMicros(snapshotTime)
     let limitHint = decodedCursor == nil ? clampedLimit * 2 : 250
 
-    let records = try await fetchRecords(source: source, query: nil, limitHint: limitHint)
+    let records = try await fetchRecords(
+      source: source, query: nil, limitHint: limitHint, policy: policy, caller: caller)
     let page = try buildPage(
       from: records,
       source: source,
@@ -165,7 +161,7 @@ extension LiveReadModelService {
     )
 
     try await reverifyAccess(
-      source: source, caller: caller, expectedVersion: policy.policyVersion, requirePreview: false)
+      source: source, caller: caller, expectedPolicy: policy, requirePreview: false)
     return page
   }
 
@@ -188,19 +184,15 @@ extension LiveReadModelService {
     let policy = try await enforceSourceAccess(source: source, caller: caller)
     let clampedLimit = min(max(1, limit), Self.maxLimit)
     let decodedCursor = try decodeCursorIfPresent(
-      cursor,
-      source: source,
-      query: query,
-      caller: caller,
-      policyVersion: policy.policyVersion
-    )
+      cursor, source: source, query: query, caller: caller, policy: policy)
 
     let snapshotTime = decodedCursor?.snapshotTime ?? now()
     let snapshotMicros =
       decodedCursor?.snapshotTimeMicros ?? MCPTokenCodec.timestampMicros(snapshotTime)
     let limitHint = decodedCursor == nil ? clampedLimit * 2 : 250
 
-    let records = try await fetchRecords(source: source, query: query, limitHint: limitHint)
+    let records = try await fetchRecords(
+      source: source, query: query, limitHint: limitHint, policy: policy, caller: caller)
     let normalizedQuery = query.precomposedStringWithCanonicalMapping
     var matched: [NormalizedSourceRecord]
     if source == .immich {
@@ -238,7 +230,7 @@ extension LiveReadModelService {
     )
 
     try await reverifyAccess(
-      source: source, caller: caller, expectedVersion: policy.policyVersion, requirePreview: false)
+      source: source, caller: caller, expectedPolicy: policy, requirePreview: false)
     return page
   }
 
@@ -255,7 +247,7 @@ extension LiveReadModelService {
       id,
       expectedSource: source,
       caller: caller,
-      policyVersion: policy.policyVersion
+      policy: policy
     )
 
     let record: NormalizedSourceRecord?
@@ -263,7 +255,11 @@ extension LiveReadModelService {
     case .safari, .callHistory, .whatsapp, .mail, .podcasts, .books, .folders:
       throw MCPErrorPayload.sourceDenied()
     case .messages:
-      record = try await messages.readEligibleMessage(matching: decodedID.keyMatch)
+      record = try await MessageProjectionHelper.withContactsAccess(
+        policy: policy, caller: caller, checker: tccChecker
+      ) {
+        try await messages.readEligibleMessage(matching: decodedID.keyMatch)
+      }
     case .photos:
       record = try await photos.readPhoto(matching: decodedID.keyMatch)
     case .notes:
@@ -293,7 +289,7 @@ extension LiveReadModelService {
     }
 
     try await reverifyAccess(
-      source: source, caller: caller, expectedVersion: policy.policyVersion, requirePreview: false)
+      source: source, caller: caller, expectedPolicy: policy, requirePreview: false)
     return detail
   }
 
@@ -319,7 +315,7 @@ extension LiveReadModelService {
   func reverifyAccess(
     source: MCPSource,
     caller: MCPCallerKind,
-    expectedVersion: Int,
+    expectedPolicy: MCPPolicySnapshot,
     requirePreview: Bool
   ) async throws {
     guard await tccChecker.status(for: source) == .authorized else {
@@ -327,7 +323,7 @@ extension LiveReadModelService {
     }
     let latest = policyStore.freshSnapshot()
     try Task.checkCancellation()
-    guard latest.policyVersion == expectedVersion,
+    guard latest.preservesAccess(of: expectedPolicy, for: caller),
       latest.isAllowed(source: source, for: caller)
     else {
       throw MCPErrorPayload.consentChanged()
@@ -342,16 +338,16 @@ extension LiveReadModelService {
     source: MCPSource,
     query: String?,
     caller: MCPCallerKind,
-    policyVersion: Int
+    policy: MCPPolicySnapshot
   ) throws -> MCPCursorPayload? {
     guard let cursor else { return nil }
     do {
-      return try tokenCodec.decodeCursor(
+      return try tokenCodec.bound(to: policy, for: caller).decodeCursor(
         cursor,
         expectedSource: source,
         expectedQuery: query,
         expectedCaller: caller,
-        expectedPolicyVersion: policyVersion
+        expectedPolicyVersion: policy.policyVersion
       )
     } catch MCPTokenError.policyVersionMismatch {
       throw MCPErrorPayload.consentChanged()
@@ -364,14 +360,14 @@ extension LiveReadModelService {
     _ id: String,
     expectedSource: MCPSource,
     caller: MCPCallerKind,
-    policyVersion: Int
+    policy: MCPPolicySnapshot
   ) throws -> MCPDecodedItemID {
     do {
-      return try tokenCodec.decodeItemID(
+      return try tokenCodec.bound(to: policy, for: caller).decodeItemID(
         id,
         expectedSource: expectedSource,
         expectedCaller: caller,
-        expectedPolicyVersion: policyVersion
+        expectedPolicyVersion: policy.policyVersion
       )
     } catch MCPTokenError.policyVersionMismatch {
       throw MCPErrorPayload.consentChanged()
@@ -383,16 +379,20 @@ extension LiveReadModelService {
   private func fetchRecords(
     source: MCPSource,
     query: String?,
-    limitHint: Int
+    limitHint: Int, policy: MCPPolicySnapshot, caller: MCPCallerKind
   ) async throws -> [NormalizedSourceRecord] {
     switch source {
     case .safari, .callHistory, .whatsapp, .mail, .podcasts, .books, .folders:
       throw MCPErrorPayload.sourceDenied()
     case .messages:
-      if let query {
-        return try await messages.searchEligibleMessages(query: query, limitHint: limitHint)
+      return try await MessageProjectionHelper.withContactsAccess(
+        policy: policy, caller: caller, checker: tccChecker
+      ) {
+        if let query {
+          return try await messages.searchEligibleMessages(query: query, limitHint: limitHint)
+        }
+        return try await messages.listEligibleMessages(limitHint: limitHint)
       }
-      return try await messages.listEligibleMessages(limitHint: limitHint)
     case .photos:
       if let query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         return try await photos.searchPhotos(query: query)
@@ -444,7 +444,7 @@ extension LiveReadModelService {
     var runningBytes = 32  // envelope overhead
 
     for record in remaining.prefix(limit) {
-      let scopedID = try tokenCodec.encodeItemID(
+      let scopedID = try tokenCodec.bound(to: policy, for: caller).encodeItemID(
         source: source,
         rawRecordKey: record.rawRecordKey,
         caller: caller,
@@ -466,7 +466,7 @@ extension LiveReadModelService {
     let hasMore = remaining.count > pageItems.count
     let nextCursor: String?
     if hasMore, let lastRecord = pageRecords.last {
-      nextCursor = try tokenCodec.encodeCursor(
+      nextCursor = try tokenCodec.bound(to: policy, for: caller).encodeCursor(
         source: source,
         query: query,
         snapshotTime: snapshotTime,

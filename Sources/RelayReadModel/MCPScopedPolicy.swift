@@ -8,6 +8,7 @@ struct MCPAssistantGrant: Codable, Equatable, Sendable {
 
 struct MCPScopedPolicy: Codable, Sendable {
   let schema: Int
+  let individualReads: [MCPIndividualReadGrant]?
   let local: [MCPSource]
   let remote: [MCPSource]
   let localContent: [MCPSource]
@@ -18,31 +19,54 @@ struct MCPScopedPolicy: Codable, Sendable {
   let grants: [MCPAssistantIdentity: MCPAssistantGrant]
 
   init(_ snapshot: MCPPolicySnapshot) {
-    schema = 2
-    let sources = MCPSource.allCases.filter(\.isExpanded)
+    schema = snapshot.usesIndividualLocalAccess ? 3 : 2
+    individualReads = snapshot.individualLocalReads?.values.sorted {
+      $0.identity.digest < $1.identity.digest
+    }
+    let sources = MCPSource.allCases.filter { snapshot.usesIndividualLocalAccess || $0.isExpanded }
     local = sources.filter(snapshot.local.contains)
     remote = sources.filter(snapshot.remote.contains)
     localContent = sources.filter(snapshot.localContentSources.contains)
     remoteContent = sources.filter(snapshot.remoteContentSources.contains)
-    versions = snapshot.sourceVersions.filter { MCPSource(rawValue: $0.key)?.isExpanded == true }
+    versions = snapshot.sourceVersions.filter {
+      snapshot.usesIndividualLocalAccess || MCPSource(rawValue: $0.key)?.isExpanded == true
+    }
     bookmarks = snapshot.folderBookmarks
     assistants = snapshot.localAssistants
     grants = snapshot.grants
   }
 
   var isEmpty: Bool {
-    local.isEmpty && versions.isEmpty && bookmarks.isEmpty && assistants.isEmpty && grants.isEmpty
+    individualReads == nil && local.isEmpty && versions.isEmpty && bookmarks.isEmpty
+      && assistants.isEmpty && grants.isEmpty
   }
 }
 
 extension MCPPolicySnapshot {
   mutating func apply(_ scoped: MCPScopedPolicy) throws {
-    guard scoped.schema == 2,
+    guard
       [scoped.local, scoped.remote, scoped.localContent, scoped.remoteContent].allSatisfy({
-        Set($0).count == $0.count && $0.allSatisfy(\.isExpanded)
-      }),
-      scoped.versions.keys.allSatisfy({ MCPSource(rawValue: $0)?.isExpanded == true })
+        Set($0).count == $0.count
+      })
     else { throw MCPErrorPayload.sourceDenied() }
+    switch (scoped.schema, scoped.individualReads) {
+    case (2, nil):
+      guard scoped.local.allSatisfy(\.isExpanded), scoped.remote.allSatisfy(\.isExpanded),
+        scoped.versions.keys.allSatisfy({ MCPSource(rawValue: $0)?.isExpanded == true })
+      else { throw MCPErrorPayload.sourceDenied() }
+    case (3, .some(let individual)):
+      guard local.isEmpty, remote.isEmpty, sourceVersions.isEmpty else {
+        throw MCPErrorPayload.sourceDenied()
+      }
+      individualLocalReads = [:]
+      for grant in individual {
+        guard individualLocalReads?[grant.identity] == nil else {
+          throw MCPErrorPayload.sourceDenied()
+        }
+        individualLocalReads?[grant.identity] = grant
+      }
+    default: throw MCPErrorPayload.sourceDenied()
+    }
     local.formUnion(scoped.local)
     remote.formUnion(scoped.remote)
     localContentSources = Set(scoped.localContent)
@@ -72,6 +96,7 @@ extension MCPPolicySnapshot {
     guard source.isExpanded, caller.allows(source: source),
       (caller.isRemote ? remote : local).contains(source),
       let assistant = caller.identity, let grant = grants[assistant],
+      !usesIndividualLocalAccess || caller.isRemote || localAssistants.values.contains(assistant),
       !caller.isRemote || grant.revision == caller.grantRevision,
       var result = selections(for: assistant)[source]
     else { return nil }
@@ -87,6 +112,7 @@ extension MCPPolicySnapshot {
   }
 
   func validate() throws {
+    try validateIndividualReads()
     guard (1..<Int(UInt32.max)).contains(policyVersion),
       sourceVersions.allSatisfy({
         MCPSource(rawValue: $0.key) != nil && (0..<Int(UInt32.max)).contains($0.value)
@@ -100,30 +126,36 @@ extension MCPPolicySnapshot {
       localAssistants.values.allSatisfy({ !$0.isRemote })
     else { throw MCPErrorPayload.sourceDenied() }
     for (assistant, grant) in grants {
-      guard MCPTokenCodec.base64URLDecode(assistant.digest)?.count == 32,
-        grant.revision > 0, !grant.selections.isEmpty
+      try validateGrant(grant, for: assistant)
+    }
+  }
+
+  private func validateGrant(_ grant: MCPAssistantGrant, for assistant: MCPAssistantIdentity) throws
+  {
+    guard MCPTokenCodec.base64URLDecode(assistant.digest)?.count == 32,
+      grant.revision > 0, !grant.selections.isEmpty
+    else { throw MCPErrorPayload.sourceDenied() }
+    for (source, selection) in grant.selections {
+      let fields = Set(LiveScopedReaders.fields(for: source))
+      let content = assistant.isRemote ? remoteContentSources : localContentSources
+      guard source.isExpanded, (assistant.isRemote ? remote : local).contains(source),
+        !selection.canReadContent || content.contains(source),
+        selection.canReadContent
+          || selection.fields.isDisjoint(with: ["voicemail", "transcripts"]),
+        selection.fields.isSubset(of: fields), fields.isEmpty || !selection.fields.isEmpty,
+        source != .callHistory || !selection.fields.isDisjoint(with: ["incoming", "outgoing"]),
+        source != .podcasts || !selection.fields.isDisjoint(with: ["playback", "saved"]),
+        selection.bookmarks.isEmpty,
+        !selection.resourceIDs.isEmpty,
+        selection.resourceIDs.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 4096 && $0 != "*" }),
+        source != .folders || selection.resourceIDs.isSubset(of: folderBookmarks.keys)
       else { throw MCPErrorPayload.sourceDenied() }
-      for (source, selection) in grant.selections {
-        let fields = Set(LiveScopedReaders.fields(for: source))
-        let content = assistant.isRemote ? remoteContentSources : localContentSources
-        guard source.isExpanded, (assistant.isRemote ? remote : local).contains(source),
-          !selection.canReadContent || content.contains(source),
-          selection.canReadContent
-            || selection.fields.isDisjoint(with: ["voicemail", "transcripts"]),
-          selection.fields.isSubset(of: fields), fields.isEmpty || !selection.fields.isEmpty,
-          source != .callHistory || !selection.fields.isDisjoint(with: ["incoming", "outgoing"]),
-          source != .podcasts || !selection.fields.isDisjoint(with: ["playback", "saved"]),
-          selection.bookmarks.isEmpty,
-          !selection.resourceIDs.isEmpty,
-          selection.resourceIDs.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 4096 && $0 != "*" }),
-          source != .folders || selection.resourceIDs.isSubset(of: folderBookmarks.keys)
-        else { throw MCPErrorPayload.sourceDenied() }
-      }
     }
   }
 
   // Persist reductions. Lifting a device ceiling later must never expand a prior grant.
   mutating func narrowGrants(previous: Self) {
+    narrowIndividualReads()
     localContentSources.formIntersection(local)
     remoteContentSources.formIntersection(remote.intersection(localContentSources))
     for identity in Set(previous.localAssistants.values).subtracting(localAssistants.values) {
@@ -157,32 +189,52 @@ extension MCPPolicyStore {
     for assistant: MCPAssistantIdentity, grantRevision: Int = 1
   ) throws -> MCPPolicySnapshot {
     try update { policy in
-      guard !selections.isEmpty else {
-        policy.grants[assistant] = nil
-        return
-      }
-      // Check new grants here, outside decode and general policy validation. Older
-      // oversized selections must remain loadable so they can be narrowed or revoked.
-      guard selections.allSatisfy({ !$0.value.exceedsLimit(for: $0.key) }) else {
-        throw MCPErrorPayload.sourceDenied()
-      }
-      var normalized = selections
-      if let folders = selections[.folders] {
-        for (id, data) in folders.bookmarks {
-          guard policy.folderBookmarks[id] == data, folders.resourceIDs.contains(id) else {
-            throw MCPErrorPayload.sourceDenied()
-          }
-        }
-        normalized[.folders]?.bookmarks = [:]
-      }
-      if let old = policy.grants[assistant] {
-        if old.revision == grantRevision, old.selections == normalized { return }
-        if assistant.isRemote && grantRevision <= old.revision {
-          throw MCPErrorPayload.consentChanged()
-        }
-      }
-      policy.grants[assistant] = MCPAssistantGrant(revision: grantRevision, selections: normalized)
-      try policy.validate()
+      try policy.replaceSelections(selections, for: assistant, grantRevision: grantRevision)
     }
+  }
+}
+
+extension MCPPolicySnapshot {
+  /// Call within a single policy update to commit resource and source choices together.
+  public mutating func setLocalSelections(
+    _ selections: [MCPSource: MCPResourceSelection], for identity: MCPAssistantIdentity
+  ) throws {
+    guard !identity.isRemote, localAssistants.values.contains(identity) else {
+      throw MCPErrorPayload.sourceDenied()
+    }
+    try replaceSelections(selections, for: identity, grantRevision: 1)
+  }
+
+  fileprivate mutating func replaceSelections(
+    _ selections: [MCPSource: MCPResourceSelection], for assistant: MCPAssistantIdentity,
+    grantRevision: Int
+  ) throws {
+    guard !selections.isEmpty else {
+      grants[assistant] = nil
+      return
+    }
+    // Check new grants here, outside decode and general policy validation. Older
+    // oversized selections must remain loadable so they can be narrowed or revoked.
+    guard selections.allSatisfy({ !$0.value.exceedsLimit(for: $0.key) }) else {
+      throw MCPErrorPayload.sourceDenied()
+    }
+    var normalized = selections
+    if let folders = selections[.folders] {
+      for (id, data) in folders.bookmarks {
+        guard folderBookmarks[id] == data, folders.resourceIDs.contains(id) else {
+          throw MCPErrorPayload.sourceDenied()
+        }
+      }
+      normalized[.folders]?.bookmarks = [:]
+    }
+    if let old = grants[assistant] {
+      if old.revision == grantRevision, old.selections == normalized { return }
+      if assistant.isRemote && grantRevision <= old.revision {
+        throw MCPErrorPayload.consentChanged()
+      }
+    }
+    let grant = MCPAssistantGrant(revision: grantRevision, selections: normalized)
+    try validateGrant(grant, for: assistant)
+    grants[assistant] = grant
   }
 }

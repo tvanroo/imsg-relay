@@ -20,7 +20,7 @@ extension LiveReadModelService {
       id,
       expectedSource: targetSource,
       caller: caller,
-      policyVersion: policy.policyVersion
+      policy: policy
     )
 
     let rawImageData: Data
@@ -32,7 +32,7 @@ extension LiveReadModelService {
     let sanitized = try PhotoPreviewSanitizer.sanitizeStillImage(data: rawImageData)
 
     try await reverifyAccess(
-      source: targetSource, caller: caller, expectedVersion: policy.policyVersion,
+      source: targetSource, caller: caller, expectedPolicy: policy,
       requirePreview: true)
 
     return MCPPhotoPreview(
@@ -63,7 +63,7 @@ extension LiveReadModelService {
           rawID,
           expectedSource: targetSource,
           caller: caller,
-          policyVersion: policy.policyVersion
+          policy: policy
         )
         let rec: NormalizedSourceRecord?
         if targetSource == .immich {
@@ -86,7 +86,7 @@ extension LiveReadModelService {
         guard case .photo(let mediaType, _, _, _) = rec.payload,
           mediaType == .image || mediaType == .live
         else { continue }
-        let encodedID = try tokenCodec.encodeItemID(
+        let encodedID = try tokenCodec.bound(to: policy, for: caller).encodeItemID(
           source: targetSource,
           rawRecordKey: rec.rawRecordKey,
           caller: caller,
@@ -130,7 +130,7 @@ extension LiveReadModelService {
 
     let composed = try PhotoPreviewSanitizer.composeContactSheet(tiles: tileImages)
     try await reverifyAccess(
-      source: targetSource, caller: caller, expectedVersion: policy.policyVersion,
+      source: targetSource, caller: caller, expectedPolicy: policy,
       requirePreview: true)
 
     return MCPPhotoContactSheet(

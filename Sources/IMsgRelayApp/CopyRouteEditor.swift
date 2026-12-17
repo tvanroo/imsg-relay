@@ -104,14 +104,16 @@ struct CopyRouteEditor: View {
       if reviewing {
         review(choices)
       } else {
-        Text("These settings apply to saved copies. Assistant access is separate.")
-          .foregroundStyle(.secondary)
+        Text(
+          "Mac Relay can read from a source and write to a destination for saved copies. These switches never give assistants write access."
+        )
+        .foregroundStyle(.secondary)
         HStack {
           if choices.contains(where: { $0.id.from == endpoint }) {
-            permission("Read from", key: \.readDisabled, endpoint)
+            permission("Allow reading", key: \.readDisabled, endpoint)
           }
           if choices.contains(where: { $0.id.to == endpoint }) {
-            permission("Write to", key: \.writeDisabled, endpoint)
+            permission("Allow writing", key: \.writeDisabled, endpoint)
           }
           Spacer()
           let count = choices.filter(\.configured).count

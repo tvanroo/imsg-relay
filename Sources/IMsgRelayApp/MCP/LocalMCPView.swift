@@ -20,14 +20,16 @@ struct LocalMCPView: View {
           }
           .accessibilityLabel("Re-scan permissions and local AI clients")
 
-          Button(mcpVM.isProbingServer ? "Probing…" : "Probe legacy server") {
-            Task { await mcpVM.probeLocalMCPServer() }
+          if !mcpVM.policy.usesIndividualLocalAccess {
+            Button(mcpVM.isProbingServer ? "Probing…" : "Probe legacy server") {
+              Task { await mcpVM.probeLocalMCPServer() }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(
+              mcpVM.isProbingServer || !mcpVM.policy.local.contains(where: { !$0.isExpanded })
+            )
+            .accessibilityLabel("Run stdio MCP server self-test")
           }
-          .buttonStyle(.borderedProminent)
-          .disabled(
-            mcpVM.isProbingServer || !mcpVM.policy.local.contains(where: { !$0.isExpanded })
-          )
-          .accessibilityLabel("Run stdio MCP server self-test")
         }
       }
 
@@ -121,17 +123,16 @@ struct LocalMCPSourcesCard: View {
   var body: some View {
     RelayCard(
       title: "Access on this Mac",
-      subtitle:
-        """
-        Messages, Photos, Notes, Voice Memos, Contacts and Immich are shared with all local clients when \
-        enabled. Other sources need a separate selection for each assistant.
-        """,
+      subtitle: mcpVM.policy.usesIndividualLocalAccess
+        ? "Each local assistant needs its own approval. New connections start with no access."
+        : "Messages, Photos, Notes, Voice Memos, Contacts and Immich are shared when enabled. "
+          + "Choose Review access on a local assistant to set individual permissions.",
       systemImage: "checklist", tint: .blue
     ) {
       Text(
         """
-        Search only lets an assistant find items by their visible details. Full content also lets it read \
-        eligible text. Turning a source off here disables cloud access too.
+        Search only lets assistants find items by their visible details. Full content also lets them read \
+        eligible text. Neither allows changes. Turning a source off here disables cloud access too.
         """
       )
       .font(.callout).foregroundStyle(.secondary)
@@ -148,7 +149,7 @@ private struct LocalMCPHarnessesCard: View {
     RelayCard(
       title: "Local AI clients",
       subtitle:
-        "Inspect diffs before writing user-scope configuration. Every install saves an undo receipt.",
+        "Review what each assistant can read. Mac Relay saves your previous setup when you install.",
       systemImage: "server.rack",
       tint: .indigo
     ) {
@@ -203,6 +204,8 @@ private struct HarnessDetectionRow: View {
       }
 
       if detection.status == .configured {
+        Text(readSummary).font(.callout).foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
         localAccess
       }
       if mcpVM.policy.localAssistants[detection.harness.rawValue] != nil,
@@ -212,7 +215,7 @@ private struct HarnessDetectionRow: View {
           "The saved connection no longer matches this configuration. Its previous launcher may still have access."
         )
         .font(.callout).foregroundStyle(.orange)
-        Button("Revoke previous expanded access", role: .destructive) {
+        Button("Revoke previous connection", role: .destructive) {
           mcpVM.revokeLocalAccess(detection.harness)
         }
         .disabled(mcpVM.harnessBusyID != nil)
@@ -246,6 +249,20 @@ private struct HarnessDetectionRow: View {
       Color(nsColor: .windowBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
   }
 
+  private var readSummary: String {
+    let identified = mcpVM.localIdentity(for: detection.harness) != nil
+    if mcpVM.policy.usesIndividualLocalAccess && !identified {
+      return "Access is off. Choose Review access to reconnect this assistant."
+    }
+    let sources = mcpVM.effectiveLocalSources(for: detection.harness)
+    guard !sources.isEmpty else { return "No read access. Choose Review access to allow sources." }
+    let shared = !mcpVM.policy.usesIndividualLocalAccess
+    let names = MCPSource.allCases.filter(sources.contains).map {
+      shared && !$0.isExpanded ? $0.displayName + " (shared)" : $0.displayName
+    }
+    return "Read only · " + names.joined(separator: ", ")
+  }
+
   private var localAccess: some View {
     HStack {
       Button("Review access…") {
@@ -255,11 +272,13 @@ private struct HarnessDetectionRow: View {
       }
       if mcpVM.localIdentity(for: detection.harness) != nil {
         Button("Check access") { Task { await mcpVM.probeAssistant(detection.harness) } }
-        Menu("More") {
-          Button("Use shared sources only…") {
-            Task { await mcpVM.previewInstall(for: detection.harness) }
-          }
-        }.fixedSize()
+        if !mcpVM.policy.usesIndividualLocalAccess {
+          Menu("More") {
+            Button("Use shared sources only…") {
+              Task { await mcpVM.previewInstall(for: detection.harness) }
+            }
+          }.fixedSize()
+        }
       }
     }
     .controlSize(.small).disabled(mcpVM.harnessBusyID != nil)
@@ -365,7 +384,7 @@ private struct HarnessDiffPreviewSheet: View {
         Text(
           """
           Adds a private launcher credential to this client’s configuration and restricts the file to your Mac \
-          user. After installation, review access before sharing additional sources. Your assistant can retain \
+          user. Choose Review access after installation to allow sources. Your assistant can retain \
           approved results.
           """
         )
