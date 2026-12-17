@@ -96,7 +96,8 @@ extension RelayMCPViewModel {
       identityStore: identityStore,
       entitlementVerifier: verifier,
       gatewayPublicKey: environment.pinnedGatewayPublicKey,
-      allowInsecureLocalTunnelURL: endpoint.allowsInsecureLocalTransport
+      allowInsecureLocalTunnelURL: endpoint.allowsInsecureLocalTransport,
+      supportsAssistantMessaging: true
     )
     return CloudClientStack(client: liveClient, verifier: verifier, isMock: false)
   }
@@ -205,6 +206,9 @@ extension RelayMCPViewModel {
 
   func teardownKeepAwake() {
     isTornDown = true
+    mailGrantCheck?.cancel()
+    mailGrantExpiry?.cancel()
+    Task { [assistantMail] in await assistantMail?.suspend() }
     trialExpiryTask?.cancel()
     grantExpiryTask?.cancel()
     resetCloudAccessSync()
@@ -262,7 +266,7 @@ extension RelayMCPViewModel {
 
     let endpoint = activeEndpointResolution
     let service = LiveReadModelService.makeLive(policyStore: policyStore)
-    let server = MCPServer(service: service, policyStore: policyStore)
+    let server = MCPServer(service: service, policyStore: policyStore, assistantMail: assistantMail)
     let config = CloudTunnelConfiguration(
       deviceId: deviceID,
       initialPolicyVersion: policy.policyVersion,

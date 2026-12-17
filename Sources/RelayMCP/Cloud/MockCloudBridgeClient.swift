@@ -17,6 +17,7 @@ public actor MockCloudBridgeClient: CloudBridgeClientProtocol {
   private var graceEnd: Date?
   private var serverEpoch: Int
   private let initialPolicyVersion: Int
+  private let supportsAssistantMessaging: Bool
   private let issuerOrigin: String
   private let issuerKID: String
   private let issuerPrivateKey: Curve25519.Signing.PrivateKey
@@ -38,7 +39,7 @@ public actor MockCloudBridgeClient: CloudBridgeClientProtocol {
     periodEnd: Date = Date().addingTimeInterval(30 * 86_400),
     graceEnd: Date? = nil,
     serverEpoch: Int = 1,
-    initialPolicyVersion: Int = 0,
+    initialPolicyVersion: Int = 0, supportsAssistantMessaging: Bool = false,
     issuerOrigin: String = "https://api.mac-relay.com",
     issuerKID: String = "mock-k1",
     issuerPrivateKey: Curve25519.Signing.PrivateKey = Curve25519.Signing.PrivateKey(),
@@ -53,6 +54,7 @@ public actor MockCloudBridgeClient: CloudBridgeClientProtocol {
     self.graceEnd = graceEnd
     self.serverEpoch = serverEpoch
     self.initialPolicyVersion = initialPolicyVersion
+    self.supportsAssistantMessaging = supportsAssistantMessaging
     self.issuerOrigin = issuerOrigin
     self.issuerKID = issuerKID
     self.issuerPrivateKey = issuerPrivateKey
@@ -249,15 +251,9 @@ extension MockCloudBridgeClient {
     }
     let requestId = nextOpaqueID(prefix: "pair")
     let digits = nextSixDigitCode()
-    let request = CloudPairingRequest(
-      requestId: requestId,
-      pairCode: access == nil ? digits : "mock-01\(digits.prefix(2))-\(digits.suffix(4))",
-      clientId: nextOpaqueID(prefix: "cli"),
-      origin: "https://claude.ai",
-      requestedSources: access?.sources ?? device.remoteSources,
-      requestsPhotoPreview: access?.preview ?? false,
-      expiresAt: now().addingTimeInterval(120)
-    )
+    let request = device.request(
+      requestId: requestId, clientId: nextOpaqueID(prefix: "cli"), digits: digits, access: access,
+      expiresAt: now().addingTimeInterval(120))
     pairings[requestId] = MockPendingPairing(
       request: request, deviceId: deviceId,
       directCeiling: access == nil ? nil : device.remoteSources)
@@ -320,6 +316,7 @@ extension MockCloudBridgeClient {
       !sources.isSubset(of: previous.requestedSources)
       || !contentSources.isSubset(of: previous.requestedContentSources)
     guard catalogRevision <= device.catalogRevision, additional == approveAdditionalSources,
+      !(previous.allowsAssistantSend || previous.allowsAssistantReceive) || catalogRevision == 2,
       !additional
         || (approveAdditionalSources && !previous.pendingApproval
           && sources.subtracting(previous.requestedSources).allSatisfy(\.isExpanded)),
@@ -335,7 +332,9 @@ extension MockCloudBridgeClient {
       expiresAt: previous.expiresAt, grantRevision: grantRevision + 1,
       catalogRevision: catalogRevision,
       contentSources: contentSources, requestedSources: previous.requestedSources.union(sources),
-      requestedContentSources: previous.requestedContentSources.union(contentSources))
+      requestedContentSources: previous.requestedContentSources.union(contentSources),
+      allowsAssistantSend: previous.allowsAssistantSend,
+      allowsAssistantReceive: previous.allowsAssistantReceive)
     grants[index] = updated
     return updated
   }
@@ -349,7 +348,7 @@ extension MockCloudBridgeClient {
 
   public func syncRemotePolicy(deviceId: String, policy: MCPPolicySnapshot) async throws -> Int {
     var device = try requireBoundDevice(deviceId: deviceId)
-    let next = try CloudDevicePolicy(policy)
+    let next = try CloudDevicePolicy(policy, supportsAssistantMessaging: supportsAssistantMessaging)
     if next == device.policy { return next.version }
     let version = device.policy?.version ?? initialPolicyVersion
     guard next.version > version else {

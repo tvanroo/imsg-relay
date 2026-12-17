@@ -13,6 +13,7 @@ enum RelayEditor: String, Hashable {
   case additionalSources = "Mac backups"
   case localMCP = "Local MCP"
   case cloudBridge = "Cloud Bridge"
+  case assistantMail = "Assistant messages"
   case archiveFlows = "Archive flows"
   case source = "Source permissions"
 }
@@ -94,6 +95,8 @@ struct SettingsView: View {
       } else {
         CloudBridgeView(vm: vm, mcpVM: mcpVM)
       }
+    case .assistantMail:
+      AssistantMailEditor(vm: mcpVM, target: target.id) { path.append($0) }
     case .archiveFlows:
       ArchiveFlowEditor(vm: vm, focus: target.archive)
     }

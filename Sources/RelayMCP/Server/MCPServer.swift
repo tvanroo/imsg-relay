@@ -41,6 +41,7 @@ public actor MCPServer {
   let service: any ReadModelServiceProtocol
   let policyReloadHandler: (@Sendable () -> Void)?
   let callerProvider: @Sendable () -> MCPCallerKind
+  let mail: MCPMailAccess?
   let configuration: MCPServerConfiguration
 
   private var activeProtocolVersion: MCPProtocolVersion = .v20260728
@@ -50,9 +51,11 @@ public actor MCPServer {
     service: any ReadModelServiceProtocol,
     policyStore: MCPPolicyStore? = nil,
     caller: MCPCallerKind = .local,
-    configuration: MCPServerConfiguration = MCPServerConfiguration()
+    configuration: MCPServerConfiguration = MCPServerConfiguration(),
+    assistantMail: AssistantMailStore? = nil
   ) {
     self.service = service
+    self.mail = MCPMailAccess(store: assistantMail, policy: policyStore)
     if let policyStore {
       self.policyReloadHandler = { _ = policyStore.reload() }
     } else {
@@ -70,8 +73,21 @@ public actor MCPServer {
   ) {
     self.service = service
     self.policyReloadHandler = policyReloadHandler
+    self.mail = nil
     self.callerProvider = callerProvider
     self.configuration = configuration
+  }
+
+  // Only the authenticated tunnel path may supply cloud assistant scopes.
+  init(
+    tunnelParent: MCPServer, permissions: CloudCallPermissions,
+    sessionIsCurrent: @escaping @Sendable () -> Bool
+  ) {
+    self.service = tunnelParent.service
+    self.policyReloadHandler = tunnelParent.policyReloadHandler
+    self.callerProvider = { permissions.caller }
+    self.configuration = tunnelParent.configuration
+    self.mail = tunnelParent.mail?.scoped(to: permissions, sessionIsCurrent: sessionIsCurrent)
   }
 
   public var currentProtocolVersion: MCPProtocolVersion {
@@ -214,7 +230,7 @@ public actor MCPServer {
       case "tools/list":
         let effectiveVersion = try validateMeta(
           in: params, requireFor2026: configuration.require2026Meta)
-        let result = try handleToolsList(params: params, protocolVersion: effectiveVersion)
+        let result = try await handleToolsList(params: params, protocolVersion: effectiveVersion)
         return makeResultEnvelope(id: id, result: result)
 
       case "tools/call":
@@ -303,15 +319,19 @@ public actor MCPServer {
   private func handleToolsList(
     params: [String: MCPJSONValue],
     protocolVersion: MCPProtocolVersion
-  ) throws -> MCPJSONValue {
+  ) async throws -> MCPJSONValue {
     guard Set(params.keys).isSubset(of: ["cursor", "_meta"]) else {
       throw RPCDispatchError.invalidParams
     }
     if let cursor = params["cursor"], cursor.stringValue == nil {
       throw RPCDispatchError.invalidParams
     }
+    let caller = callerProvider()
+    let catalog = MCPToolCatalog.toolsListJSONValue(revision: caller.catalogRevision)
+    let additional = await mail?.descriptors(for: caller) ?? []
+    guard callerProvider() == caller else { throw RPCDispatchError.invalidParams }
     var result: [String: MCPJSONValue] = [
-      "tools": MCPToolCatalog.toolsListJSONValue(revision: callerProvider().catalogRevision)
+      "tools": .array((catalog.arrayValue ?? []) + additional)
     ]
     if protocolVersion == .v20260728 {
       result["resultType"] = .string("complete")

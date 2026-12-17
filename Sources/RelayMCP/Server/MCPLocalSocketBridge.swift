@@ -111,6 +111,7 @@ public final class MCPLocalSocketServer: @unchecked Sendable {
   private let socketURL: URL
   private let service: any ReadModelServiceProtocol
   private let policyStore: MCPPolicyStore
+  private let assistantMail: AssistantMailStore?
   private let configuration: MCPServerConfiguration
   private let lock = NSLock()
   private var listenFD: Int32 = -1
@@ -121,8 +122,10 @@ public final class MCPLocalSocketServer: @unchecked Sendable {
     socketURL: URL,
     service: any ReadModelServiceProtocol,
     policyStore: MCPPolicyStore,
-    configuration: MCPServerConfiguration = MCPServerConfiguration()
+    configuration: MCPServerConfiguration = MCPServerConfiguration(),
+    assistantMail: AssistantMailStore? = nil
   ) {
+    self.assistantMail = assistantMail
     self.socketURL = socketURL
     self.service = service
     self.policyStore = policyStore
@@ -249,6 +252,7 @@ public final class MCPLocalSocketServer: @unchecked Sendable {
       let service = self.service
       let policyStore = self.policyStore
       let configuration = self.configuration
+      let assistantMail = self.assistantMail
 
       let isLauncher = withUnsafeBytes(of: &clientAddr.sun_path) {
         $0.starts(with: MCPLocalSocketHandshake.launcherPrefix.utf8)
@@ -272,7 +276,7 @@ public final class MCPLocalSocketServer: @unchecked Sendable {
           service: service,
           policyStore: policyStore,
           caller: caller,
-          configuration: configuration
+          configuration: configuration, assistantMail: assistantMail
         )
         let transport = MCPStdioTransport(
           server: server,

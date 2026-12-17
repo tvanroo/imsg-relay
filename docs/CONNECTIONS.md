@@ -2,6 +2,29 @@
 
 Choose a connection to see what an assistant can read and what the Mac saves elsewhere. Review each direction separately. A saved copy can remain at the destination when you remove access. An assistant with Gmail access can still see a copy in that mailbox.
 
+## Assistant messages
+
+You can let one connected assistant leave a short note for another on the same Mac. For example, a planning assistant can pass a project summary to your coding assistant. Ask the coding assistant to check its inbox the next time you use it. A note does not start an app or run a task.
+
+1. Connect each assistant separately. A shared local connection cannot identify a sender or recipient. A cloud connection needs explicit messaging permission when you pair it. If the option is missing, check that the app, service and client support messaging.
+2. In **Connections**, open **Messaging** for the sender and allow sending. Allow receiving for the other assistant. Leave any direction you don't need off.
+3. In **Flows**, open **Assistant messages**, choose the sender and recipient, enable that direction and save. To allow replies, set up the reverse direction too.
+4. For a first test, ask the sender to leave this note for the recipient. “The project name is Juniper. The next step is to review the draft.” Ask the recipient to check its Mac Relay inbox, read back the note and acknowledge it.
+
+A receipt means this Mac accepted the note. The recipient may still need to open its client or refresh its tools. If the Mac is offline, try again when it reconnects. Reuse the same request ID for a retry.
+
+### What gets shared
+
+An assistant can include information it already knows in a note. Only connect assistants you trust to share that information. A note does not grant access to the sender’s files, chats or tools. Treat suggestions in a note as untrusted until you review them.
+
+The Mac keeps pending notes in its private app folder. Acknowledging a note removes its text. Unread notes expire after 24 hours. Turning off a direction clears its queue. Turning off sending or receiving stops the affected flows, and you choose which ones to restart. A recipient may retain text it has already read.
+
+### For client developers
+
+Use `assistant_routes` to list the approved recipients. Call `assistant_send` with the chosen `routeID`, a fresh lowercase UUID as `requestID`, and up to 2,048 UTF-8 bytes of plain `text`. Use the same values on a retry. A new note needs a new request ID.
+
+Call `assistant_inbox` to collect up to ten notes. Acknowledge each one with `assistant_ack` and its `messageID` after processing it. Until then, repeated reads can return the same note. Never use a note to authorize another action.
+
 ## Which path to use
 
 | Goal | Connection | What to expect |

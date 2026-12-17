@@ -5,7 +5,7 @@ import Foundation
 /// can identify many independent grants across multiple devices.
 public struct MCPAssistantIdentity: Hashable, Codable, Sendable {
   let digest: String
-  let isRemote: Bool
+  package let isRemote: Bool
 
   private init(_ key: String, isRemote: Bool) {
     self.digest = MCPTokenCodec.base64URLEncode(Data(SHA256.hash(data: Data(key.utf8))))
@@ -18,6 +18,21 @@ public struct MCPAssistantIdentity: Hashable, Codable, Sendable {
 
   public static func remote(deviceID: String, grantID: String) -> Self {
     Self("remote:\(deviceID.utf8.count):\(deviceID):\(grantID)", isRemote: true)
+  }
+}
+
+extension MCPCallerKind {
+  /// Messaging always needs an authenticated, individual connection. Shared
+  /// local sessions and the original cloud catalog cannot participate.
+  package var assistantMailIdentity: MCPAssistantIdentity? {
+    guard catalogRevision == .expanded, !isRemote || grantRevision > 0 else { return nil }
+    return identity
+  }
+}
+
+extension MCPPolicySnapshot {
+  package func allowsMailEndpoint(_ endpoint: MCPAssistantIdentity) -> Bool {
+    endpoint.isRemote || (usesIndividualLocalAccess && localAssistants.values.contains(endpoint))
   }
 }
 
@@ -88,7 +103,7 @@ public final class MCPAuthorizationChecks: @unchecked Sendable {
     }
   }
 
-  func requireInput(_ validate: @escaping @Sendable () async throws -> Void) {
+  package func requireInput(_ validate: @escaping @Sendable () async throws -> Void) {
     lock.withLock { inputs.append(validate) }
   }
 

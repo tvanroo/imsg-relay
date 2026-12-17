@@ -44,7 +44,8 @@ struct CloudAssistantAccess {
     }) {
       state = .missingSelection
     } else {
-      state = allowed.isEmpty ? .noSources : .ready
+      let messaging = grant.allowsAssistantSend || grant.allowsAssistantReceive
+      state = allowed.isEmpty && !messaging ? .noSources : .ready
     }
   }
 
@@ -77,11 +78,21 @@ struct CloudAssistantAccess {
     return state == .expired ? "Expired \(date)" : "Expires \(date)"
   }
 
+  var messagingLabel: String? {
+    guard canEdit, !grant.pendingApproval else { return nil }
+    switch (grant.allowsAssistantSend, grant.allowsAssistantReceive) {
+    case (true, true): return "Assistant messaging · Send and receive"
+    case (true, false): return "Assistant messaging · Send only"
+    case (false, true): return "Assistant messaging · Receive only"
+    case (false, false): return nil
+    }
+  }
+
   var summary: String {
     guard canEdit else { return state == .expired ? dateLabel : "Unavailable" }
-    guard !allowed.isEmpty else { return "No sources shared · " + dateLabel }
     let count = allowed.count == 1 ? "1 source" : "\(allowed.count) sources"
-    return "Read only · " + count + " · " + dateLabel
+    let reads = allowed.isEmpty ? "No sources shared" : "Read only · " + count
+    return [messagingLabel, reads, dateLabel].compactMap { $0 }.joined(separator: " · ")
   }
 
   func matches(_ query: String) -> Bool {
@@ -141,6 +152,7 @@ extension RelayMCPViewModel {
           } catch { return }
         }
         guard !Task.isCancelled, self?.isTornDown == false else { return }
+        self?.reconcileAssistantMail()
         self?.objectWillChange.send()
       }
     }

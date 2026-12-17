@@ -53,8 +53,8 @@ struct CloudPairingAndGrantsCard: View {
     if !mcpVM.isCloudDeviceBound { return "Activate Cloud Bridge on this Mac first." }
     if !mcpVM.cloudState.cloudBridgeEnabled { return "Turn on Cloud Bridge first." }
     if mcpVM.cloudAccessSync.busy { return "Updating Cloud permissions…" }
-    if mcpVM.policy.supportedRemoteSources.isEmpty {
-      return "Choose a source in Cloud permissions first."
+    if mcpVM.policy.supportedRemoteSources.isEmpty && !direct.allowsMail {
+      return "Choose a source in Cloud permissions or select assistant messaging in Direct access."
     }
     return nil
   }
@@ -142,15 +142,15 @@ struct CloudPairingAndGrantsCard: View {
           }
           .buttonStyle(.borderedProminent)
           .disabled(preparing || mcpVM.isCloudBusy || prerequisite != nil)
-          if let message = prerequisite ?? copyIssue {
-            Text(message).foregroundStyle(.secondary)
-          } else if let copiedAccess, remaining > 0 {
+          if let copiedAccess, remaining > 0 {
             Text("Copied prompt · Direct access · " + copiedAccess)
               .fixedSize(horizontal: false, vertical: true)
             Text(
               "Start setup within \(remaining / 60):\(String(format: "%02d", remaining % 60))"
             )
             .monospacedDigit().foregroundStyle(.secondary)
+          } else if let message = prerequisite ?? copyIssue {
+            Text(message).foregroundStyle(.secondary)
           }
         }
         .onDisappear { resetDraft() }

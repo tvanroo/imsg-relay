@@ -6,11 +6,12 @@ struct AssistantReadBoundary: View {
     VStack(alignment: .leading, spacing: 5) {
       HStack(spacing: 18) {
         Label("Read only", systemImage: "eye")
-        Label("Writing unavailable", systemImage: "lock")
+        Label("No changes to Mac data", systemImage: "lock")
           .foregroundStyle(.secondary)
       }.font(.headline)
       Text(
-        "Even with Full content, this assistant can’t send messages, edit or delete anything through Mac Relay."
+        "Even with Full content, the assistant can’t text your contacts, edit or delete your data. "
+          + "You control notes between assistants separately in Flows."
       )
       .font(.callout).foregroundStyle(.secondary)
       .fixedSize(horizontal: false, vertical: true)

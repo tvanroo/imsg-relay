@@ -147,6 +147,8 @@ public struct CloudAuthorizedGrant: Equatable, Sendable {
   public let deviceId: String
   public let sources: Set<MCPSource>
   public let allowsPhotoPreview: Bool
+  public let allowsAssistantSend: Bool
+  public let allowsAssistantReceive: Bool
   public let createdAt: Date?
   public let expiresAt: Date
   public let revokedAt: Date?
@@ -179,7 +181,8 @@ public struct CloudAuthorizedGrant: Equatable, Sendable {
     contentSources: Set<MCPSource> = [],
     requestedSources: Set<MCPSource>? = nil,
     requestedContentSources: Set<MCPSource> = [],
-    pendingApproval: Bool = false
+    pendingApproval: Bool = false,
+    allowsAssistantSend: Bool = false, allowsAssistantReceive: Bool = false
   ) {
     self.grantId = grantId
     self.clientId = clientId
@@ -198,6 +201,9 @@ public struct CloudAuthorizedGrant: Equatable, Sendable {
     self.requestedSources = requestedSources ?? sources
     self.requestedContentSources = requestedContentSources
     self.pendingApproval = pendingApproval
+    let supportsMessaging = catalogRevision == MCPCatalogRevision.expanded.rawValue
+    self.allowsAssistantSend = supportsMessaging && allowsAssistantSend
+    self.allowsAssistantReceive = supportsMessaging && allowsAssistantReceive
   }
 }
 
@@ -242,6 +248,8 @@ public struct CloudPairingRequest: Equatable, Sendable {
   public let origin: String
   public let requestedSources: Set<MCPSource>
   public let requestsPhotoPreview: Bool
+  public let requestsAssistantSend: Bool
+  public let requestsAssistantReceive: Bool
   public let expiresAt: Date
 
   public init(
@@ -251,7 +259,8 @@ public struct CloudPairingRequest: Equatable, Sendable {
     origin: String,
     requestedSources: Set<MCPSource>,
     requestsPhotoPreview: Bool,
-    expiresAt: Date
+    expiresAt: Date,
+    requestsAssistantSend: Bool = false, requestsAssistantReceive: Bool = false
   ) {
     self.requestId = requestId
     self.pairCode = pairCode
@@ -259,6 +268,8 @@ public struct CloudPairingRequest: Equatable, Sendable {
     self.origin = origin
     self.requestedSources = requestedSources
     self.requestsPhotoPreview = requestsPhotoPreview
+    self.requestsAssistantSend = requestsAssistantSend
+    self.requestsAssistantReceive = requestsAssistantReceive
     self.expiresAt = expiresAt
   }
 }

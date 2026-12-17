@@ -28,6 +28,7 @@ public actor CloudTunnelClient {
 
   public private(set) var state: CloudTunnelConnectionState = .disconnected
   public private(set) var lastDisconnectError: String?
+  private var mailSession = MCPMailSession()
   private var currentPolicyVersion: Int
   private var currentSessionEpoch: Int = 0
   private var activeSession: Session?
@@ -81,6 +82,10 @@ public actor CloudTunnelClient {
   }
 
   public func updatePolicyVersion(_ version: Int, sessionEpoch: Int? = nil) async {
+    if currentPolicyVersion != max(0, version) || (sessionEpoch ?? 0) > currentSessionEpoch {
+      mailSession.invalidate()
+      mailSession = MCPMailSession()
+    }
     currentPolicyVersion = max(0, version)
     if let sessionEpoch, sessionEpoch > currentSessionEpoch {
       currentSessionEpoch = sessionEpoch
@@ -243,9 +248,10 @@ extension CloudTunnelClient {
     let deadline = received.advanced(by: permissions.budget)
     guard ContinuousClock.now < deadline else { return }
     let caller = permissions.caller
-    let server = MCPServer(
-      service: mcpServer.service, policyReloadHandler: mcpServer.policyReloadHandler,
-      callerProvider: { caller }, configuration: mcpServer.configuration)
+    let server = MCPServer(tunnelParent: mcpServer, permissions: permissions) {
+      [mailSession, until = env.until, now] in
+      mailSession.isActive && until >= Int64(now().timeIntervalSince1970)
+    }
     let rpcReq: MCPJSONValue = .object([
       "jsonrpc": .string("2.0"), "id": .string(rid), "method": .string("tools/call"),
       "params": .object(["name": .string(toolName), "arguments": .object(args)]),
@@ -328,7 +334,7 @@ extension CloudTunnelClient {
       let origin = root["origin"]?.stringValue, Self.isPairingOrigin(origin)
     else { throw CloudTunnelError.invalidCallPayload("Invalid pairing request.") }
     guard let sources = try? CloudGrantConsent.sourceSet(root["sources"] ?? .array([])),
-      let canPreview = CloudCallPermissions.previewScope(root["scope"])
+      let scope = CloudAssistantScope(root["scope"])
     else { throw CloudTunnelError.invalidCallPayload("Invalid pairing permissions.") }
     let remaining = exp - Int64(now().timeIntervalSince1970)
     guard (1...300).contains(remaining), isCurrent(env),
@@ -338,8 +344,9 @@ extension CloudTunnelClient {
     await onPairRequest?(
       CloudPairingRequest(
         requestId: rid, pairCode: "", clientId: cid,
-        origin: origin, requestedSources: sources, requestsPhotoPreview: canPreview,
-        expiresAt: Date(timeIntervalSince1970: Double(exp))))
+        origin: origin, requestedSources: sources, requestsPhotoPreview: scope.preview,
+        expiresAt: Date(timeIntervalSince1970: Double(exp)),
+        requestsAssistantSend: scope.send, requestsAssistantReceive: scope.receive))
   }
 
   private static func isPairingOrigin(_ origin: String) -> Bool {
@@ -454,6 +461,8 @@ extension CloudTunnelClient {
   }
   private func transition(to next: CloudTunnelConnectionState) async {
     guard state != next else { return }
+    mailSession.invalidate()
+    mailSession = MCPMailSession()
     state = next
     await onStateChange?(next)
   }

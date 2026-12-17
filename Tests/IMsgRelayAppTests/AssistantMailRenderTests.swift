@@ -1,0 +1,81 @@
+import AppKit
+import RelayMCP
+import RelayReadModel
+import SwiftUI
+import Testing
+
+@testable import IMsgRelayApp
+
+@MainActor
+struct AssistantMailRenderTests {
+  @Test func directionAndPermissions() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer {
+      try? FileManager.default.removeItem(at: root)
+      defaults.removePersistentDomain(forName: suite)
+    }
+    let store = try AssistantMailStore(
+      directory: root.appendingPathComponent("mail"), startsSuspended: true)
+    let model = RelayMCPViewModel(
+      policyStore: MCPPolicyStore(fileURL: root.appendingPathComponent("policy.json")),
+      receiptStore: HarnessReceiptStore(fileURL: root.appendingPathComponent("receipts.json")),
+      identityStore: DeviceIdentityStore(stateFileURL: root.appendingPathComponent("cloud.json")),
+      cloudClient: MockCloudBridgeClient(), tccChecker: StaticTCCAuthorizationChecker(),
+      userDefaults: defaults, mailStore: store)
+    try model.policy.enableIndividualLocalAccess()
+    let sender = MCPAssistantIdentity.local(token: UUID().uuidString)
+    let recipient = MCPAssistantIdentity.local(token: UUID().uuidString)
+    for (harness, identity) in [(HarnessID.claudeDesktop, sender), (.codexCLI, recipient)] {
+      model.policy.localAssistants[harness.rawValue] = identity
+      model.harnessDetections.append(
+        HarnessDetectionResult(
+          harness: harness, status: .configured, targetPath: root,
+          cliAvailable: true, appInstalled: true, assistantIdentity: identity))
+    }
+    let flow = MessageDirection(sender: sender, recipient: recipient, enabled: true)
+    let selected = AssistantMailSettings(send: [sender], receive: [recipient], flows: [flow])
+    let saved = await model.saveMail(selected, original: AssistantMailSettings())
+    #expect(saved)
+    let routes = try await store.routes()
+    #expect(routes.map(\.sender) == [sender])
+    #expect(model.assistantMailRows().first?.status == "On")
+    if let path = ProcessInfo.processInfo.environment["MR_ASSISTANT_MAIL_UI"] {
+      let directory = URL(fileURLWithPath: path, isDirectory: true)
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      let connection = try #require(model.messageConnections.first)
+      for (id, name) in [(flow.id.uuidString, "flow"), (connection.hubID, "permissions")] {
+        let view = AssistantMailEditor(vm: model, target: id) { _ in }
+        try render(view, dark: false, to: directory.appendingPathComponent(name + "-light.png"))
+        try render(view, dark: true, to: directory.appendingPathComponent(name + "-dark.png"))
+      }
+    }
+    var stopped = selected
+    stopped.setLimits(sender, sends: false, receives: false)
+    let stoppedSaved = await model.saveMail(stopped, original: selected)
+    #expect(stoppedSaved)
+    let empty = try await store.routes()
+    #expect(empty.isEmpty)
+    #expect(model.assistantMailRows().first?.status == "Off")
+  }
+
+  private func render(_ view: some View, dark: Bool, to url: URL) throws {
+    _ = NSApplication.shared
+    let frame = NSRect(x: 0, y: 0, width: dark ? 670 : 850, height: 720)
+    let window = NSWindow(
+      contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+    window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+    let host = NSHostingView(
+      rootView: view.frame(width: frame.width, height: frame.height)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .environment(\.colorScheme, dark ? .dark : .light))
+    window.contentView = host
+    host.layoutSubtreeIfNeeded()
+    window.displayIfNeeded()
+    let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: bitmap)
+    let image = try #require(bitmap.representation(using: .png, properties: [:]))
+    try image.write(to: url, options: .atomic)
+  }
+}

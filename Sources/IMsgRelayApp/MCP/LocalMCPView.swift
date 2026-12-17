@@ -266,7 +266,7 @@ private struct HarnessDetectionRow: View {
       switch detection.status {
       case .configured:
         mcpVM.effectiveLocalSources(for: detection.harness).isEmpty
-          ? ("Access off", .secondary) : ("Read only", .green)
+          ? ("Read access off", .secondary) : ("Read only", .green)
       case .availableNotConfigured: ("Available", .blue)
       case .notInstalled: ("Not Installed", .gray)
       case .conflict: ("Conflict", .orange)

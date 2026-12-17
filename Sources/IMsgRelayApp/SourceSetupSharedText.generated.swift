@@ -83,9 +83,9 @@ extension SourceSetupGuide {
     """
   static let step23 =
     """
-    Assistant access through Mac Relay is read-only. It can’t send messages, edit items or delete them. For saved \
-    copies, open Flows → Routes and check Allow reading or Allow writing. You can use free Gmail copies without an \
-    assistant connection.
+    Assistant access to this source is read-only. It can’t send messages to people, edit items or delete them. \
+    Assistant messages require separate permission. For saved copies, open Flows → Routes and check Allow reading \
+    or Allow writing. You can use free Gmail copies without an assistant connection.
     """
   static let step30 =
     """

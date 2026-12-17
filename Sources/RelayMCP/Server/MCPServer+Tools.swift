@@ -1,6 +1,11 @@
 import Foundation
 import RelayReadModel
 
+private enum DispatchArguments: Sendable {
+  case source(MCPValidatedToolArguments)
+  case mail(MCPMailAccess, MCPAssistantMailTool.Request)
+}
+
 extension MCPServer {
   func handleToolsCall(
     id: MCPJSONValue,
@@ -15,10 +20,15 @@ extension MCPServer {
 
     let start = ContinuousClock.now
     let caller = callerProvider()
-    let validatedArgs: MCPValidatedToolArguments
+    let validatedArgs: DispatchArguments
     do {
-      validatedArgs = try MCPToolCatalog.validateArguments(
-        params["arguments"], for: rawName, revision: caller.catalogRevision)
+      if let tool = MCPAssistantMailTool(rawValue: rawName), let mail {
+        validatedArgs = .mail(mail, try tool.validate(params["arguments"]))
+      } else {
+        validatedArgs = .source(
+          try MCPToolCatalog.validateArguments(
+            params["arguments"], for: rawName, revision: caller.catalogRevision))
+      }
     } catch {
       return makeErrorEnvelope(id: id, code: -32602, message: "Invalid params")
     }
@@ -29,12 +39,19 @@ extension MCPServer {
       return try await MCPRequestDeadline.run(until: deadline) {
         self.policyReloadHandler?()
         let recheck = self.service.makeReturnCheck(caller: caller)
-        let result = try await self.runValidatedToolCall(
-          id: id,
-          args: validatedArgs,
-          caller: caller,
-          protocolVersion: protocolVersion
-        )
+        let result: MCPJSONValue
+        switch validatedArgs {
+        case .source(let arguments):
+          result = try await self.runValidatedToolCall(
+            id: id, args: arguments, caller: caller, protocolVersion: protocolVersion)
+        case .mail(let access, let request):
+          try await recheck()
+          guard self.callerProvider() == caller else { throw MCPErrorPayload.consentChanged() }
+          let structured = try await access.execute(request, caller: caller)
+          result = try await self.makeNonMediaSuccessEnvelope(
+            id: id, remote: caller.isRemote, structuredContent: structured,
+            protocolVersion: protocolVersion)
+        }
         try Task.checkCancellation()
         self.policyReloadHandler?()
         try await recheck()
@@ -43,6 +60,15 @@ extension MCPServer {
       }
     } catch let mcpError as MCPErrorPayload {
       return makeToolErrorEnvelope(id: id, payload: mcpError, protocolVersion: protocolVersion)
+    } catch let error as AssistantMailError {
+      let payload: MCPErrorPayload
+      switch error {
+      case .denied: payload = .sourceDenied()
+      case .invalidInput, .conflict:
+        return makeErrorEnvelope(id: id, code: -32602, message: "Invalid params")
+      case .full, .unavailable: payload = .serviceUnavailable()
+      }
+      return makeToolErrorEnvelope(id: id, payload: payload, protocolVersion: protocolVersion)
     } catch is MCPTimeoutError {
       return makeToolErrorEnvelope(
         id: id,
@@ -218,6 +244,11 @@ extension MCPServer {
   }
 
   private static func reducingText(in structured: MCPJSONValue) -> MCPJSONValue? {
+    // The inbox has no cursor. Deliver a shorter batch of whole notes if
+    // escaping exceeds the budget. The tail stays pending for the next poll.
+    if let messages = structured["messages"]?.arrayValue, messages.count > 1 {
+      return .object(["messages": .array(Array(messages.dropLast()))])
+    }
     // Keep every row and the exact continuation. Dropping rows here would skip records.
     if var page = structured.objectValue, let items = page["items"]?.arrayValue,
       let name = items.first?["source"]?.stringValue, MCPSource(rawValue: name)?.isExpanded == true

@@ -18,7 +18,7 @@ struct ConnectionHub: View {
 
   private var scopePicker: some View {
     Picker("Show", selection: $scope) {
-      ForEach(HubScope.allCases.filter { !flows || $0 != .mac }, id: \.self) {
+      ForEach(HubScope.allCases.filter { flows ? $0 != .mac : $0 != .assistants }, id: \.self) {
         Text($0.rawValue).tag($0)
       }
     }
@@ -39,7 +39,7 @@ struct ConnectionHub: View {
       RelayPageHeader(
         title: flows ? "Flows" : "Connections",
         subtitle: flows
-          ? "See where copies go and which assistants can read your data on demand."
+          ? "Review copies, source access and messages between assistants."
           : "Manage your Mac sources, accounts, storage and assistants."
       ) {
         Menu {
@@ -50,6 +50,9 @@ struct ConnectionHub: View {
                 flows && !vm.multiConfig.destinations.isEmpty ? .archiveFlows : .destinations))
           }
           Divider()
+          if flows {
+            Button("Assistant messages…") { open(EditorTarget(.assistantMail)) }
+          }
           Button("Local assistant…") { open(EditorTarget(.localMCP)) }
           Button("Cloud assistant…") { open(EditorTarget(.cloudBridge)) }
         } label: {
@@ -113,6 +116,15 @@ struct ConnectionHub: View {
               }
               .buttonStyle(.plain)
               .accessibilityHint("Open settings")
+              if !flows,
+                let connection = mcpVM.messageConnections.first(where: { $0.hubID == row.id })
+              {
+                Button("Messaging · " + mcpVM.mailSettings.summary(connection.id) + "…") {
+                  open(EditorTarget(.assistantMail, row.id))
+                }
+                .help("Assistant messages · " + mcpVM.mailSettings.summary(connection.id))
+                .accessibilityLabel("Messaging for " + connection.name)
+              }
               if let endpoint = row.endpoint {
                 Button {
                   selectedRoutes = RouteEditorSelection(endpoint: endpoint, route: row.route)
@@ -192,6 +204,7 @@ extension ConnectionHub {
     }
     rows += archiveRows()
     rows += assistantRows()
+    if flows { rows += mcpVM.assistantMailRows() }
     return rows
   }
 
@@ -424,10 +437,14 @@ extension ConnectionHub {
       let installed = detection.status == .configured
       guard installed || mcpVM.receiptsByHarness[harness] != nil else { continue }
       let effective = mcpVM.effectiveLocalSources(for: harness)
+      let messaging =
+        mcpVM.localIdentity(for: harness).map {
+          mcpVM.mailSettings.send.contains($0) || mcpVM.mailSettings.receive.contains($0)
+        } ?? false
       rows.append(
         .localAssistant(
           id: harness.rawValue, name: harness.displayName, installed: installed,
-          sources: effective.isEmpty ? nil : names(effective), flows: flows))
+          sources: effective.isEmpty ? nil : names(effective), flows: flows, messaging: messaging))
     }
     if !flows {
       rows.append(

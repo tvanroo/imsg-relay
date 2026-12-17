@@ -16,6 +16,7 @@ enum HubScope: String, CaseIterable {
   case archive = "Storage"
   case local = "Local MCP"
   case cloud = "Cloud"
+  case assistants = "Assistant messages"
 }
 
 /// IDs are namespaced by connection type. Names can change or repeat.
@@ -46,14 +47,15 @@ struct HubRow: Identifiable {
 
 extension HubRow {
   static func localAssistant(
-    id: String, name: String, installed: Bool, sources: String?, flows: Bool
+    id: String, name: String, installed: Bool, sources: String?, flows: Bool,
+    messaging: Bool = false
   ) -> Self {
     let showRoute = flows && sources != nil
     return Self(
       id: "local/" + id, scope: .local, icon: "desktopcomputer", tint: .indigo,
       title: showRoute ? (sources ?? name) : name,
       detail: sources.map { "Read only · " + (flows ? "Local MCP" : $0) } ?? "No read access",
-      status: !installed ? "Check setup" : sources == nil ? "Blocked" : "Configured",
+      status: !installed ? "Check setup" : sources == nil && !messaging ? "Blocked" : "Configured",
       target: EditorTarget(.localMCP, id), destination: showRoute ? name : nil)
   }
 
@@ -62,9 +64,11 @@ extension HubRow {
   ) -> Self {
     let grant = access.grant
     let showRoute = flows && !access.allowed.isEmpty
+    let paired = access.messagingLabel.map { "Pairing · " + $0 + " · " } ?? ""
     let detail =
       access.allowed.isEmpty
-      ? access.summary : (flows ? "" : sources + " · ") + "Read only · " + access.dateLabel
+      ? (paired.isEmpty ? access.summary : paired + "No sources shared · " + access.dateLabel)
+      : (flows ? "" : sources + " · ") + "Read only · " + paired + access.dateLabel
     return Self(
       id: "cloud/" + grant.grantId, scope: .cloud, icon: "lock.icloud", tint: .teal,
       title: showRoute ? sources : grant.connectionLabel, detail: detail,
@@ -100,7 +104,7 @@ struct HubRowView: View {
       Spacer()
       RelayPill(
         text: row.status,
-        tint: ["Running", "Connected", "Enabled"].contains(row.status) ? .green : .secondary)
+        tint: ["Running", "Connected", "Enabled", "On"].contains(row.status) ? .green : .secondary)
       Image(systemName: "chevron.right").foregroundStyle(.tertiary)
     }
     .padding(12)

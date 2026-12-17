@@ -48,8 +48,8 @@ enum CloudGrantConsent {
       let clientID = record["clientId"]?.stringValue,
       LiveCloudBridgeClient.isLowercaseUUID(clientID),
       let name = record["clientName"]?.stringValue,
-      let scope = record["scope"]?.stringValue,
-      scope == "mcp:read" || scope == "mcp:read media:preview",
+      record["scope"]?.stringValue != nil,
+      let scope = CloudAssistantScope(record["scope"]), !scope.messaging,
       record["status"] == nil || record["status"] == .string("active")
         || record["status"] == .string("revoked"),
       let expiry = record["expires"]?.epochDate,
@@ -92,18 +92,25 @@ enum CloudGrantConsent {
         !pending || !sources.contains(where: \.isExpanded)
       else { throw invalidGrant }
     }
+    // The grant view keeps the original read-only scope for older Macs. Only
+    // authenticated calls carry the composite scope. Do not merge both forms.
+    let send = record["assistantSend"] == .bool(true)
+    let receive = record["assistantReceive"] == .bool(true)
+    guard record["assistantSend"] == nil || send, record["assistantReceive"] == nil || receive,
+      !(send || receive) || catalog == MCPCatalogRevision.expanded.rawValue
+    else { throw invalidGrant }
     try validate(
       grantRevision: revision, catalogRevision: catalog, sources: sources, contentSources: content)
     return CloudAuthorizedGrant(
       grantId: id, clientId: clientID, clientName: name,
       pairCodeMask: record["pairCodeMask"]?.stringValue, deviceId: device, sources: sources,
-      allowsPhotoPreview: scope.split(separator: " ").contains("media:preview"),
+      allowsPhotoPreview: scope.preview,
       createdAt: record["created"]?.epochDate, expiresAt: expiry,
       revokedAt: record["revoked"]?.epochDate,
       isRevoked: record["status"] == .string("revoked") || record["revoked"]?.epochDate != nil,
       grantRevision: revision, catalogRevision: catalog, contentSources: content,
       requestedSources: requested, requestedContentSources: requestedContent,
-      pendingApproval: pending)
+      pendingApproval: pending, allowsAssistantSend: send, allowsAssistantReceive: receive)
   }
 
   static func sourceSet(_ field: MCPJSONValue?) throws -> Set<MCPSource> {
@@ -129,8 +136,11 @@ extension CloudAuthorizedGrant {
     let preview =
       allowsPhotoPreview && policy.photoPreviewAllowed
       && (reduced.contains(.photos) || reduced.contains(.immich))
+    let send = allowsAssistantSend && policy.supportsAssistantMessaging
+    let receive = allowsAssistantReceive && policy.supportsAssistantMessaging
     guard
-      sources != reduced || contentSources != content || catalogRevision != catalog
+      allowsAssistantSend != send || allowsAssistantReceive != receive
+        || sources != reduced || contentSources != content || catalogRevision != catalog
         || allowsPhotoPreview != preview
     else { return self }
     return Self(
@@ -139,7 +149,7 @@ extension CloudAuthorizedGrant {
       createdAt: createdAt, expiresAt: expiresAt, revokedAt: revokedAt, isRevoked: isRevoked,
       grantRevision: grantRevision + 1, catalogRevision: catalog, contentSources: content,
       requestedSources: requestedSources, requestedContentSources: requestedContentSources,
-      pendingApproval: pendingApproval)
+      pendingApproval: pendingApproval, allowsAssistantSend: send, allowsAssistantReceive: receive)
   }
 }
 
@@ -151,25 +161,27 @@ struct CloudDevicePolicy: Equatable {
   let remoteContentSources: Set<MCPSource>
   let photoPreviewAllowed: Bool
   let gmail: Bool
+  let catalogRevision: Int
+  let supportsAssistantMessaging: Bool
 
-  init(_ policy: MCPPolicySnapshot) throws {
+  init(_ policy: MCPPolicySnapshot, supportsAssistantMessaging: Bool = false) throws {
     try CloudGrantConsent.validate(policy: policy)
+    self.supportsAssistantMessaging = supportsAssistantMessaging
     version = policy.policyVersion
     local = policy.local
     remote = policy.remote
     remoteContentSources = policy.remoteContentSources
     photoPreviewAllowed = policy.photoPreviewAllowed
     gmail = policy.gmailFallbackActive
-  }
-
-  var catalogRevision: Int {
-    local.contains(where: \.isExpanded)
+    catalogRevision =
+      supportsAssistantMessaging || local.contains(where: \.isExpanded)
       ? MCPCatalogRevision.expanded.rawValue : MCPCatalogRevision.legacy.rawValue
   }
 
   func changesAccess(from previous: Self?) -> Bool {
     remote != previous?.remote || remoteContentSources != previous?.remoteContentSources
       || photoPreviewAllowed != previous?.photoPreviewAllowed
+      || (previous?.supportsAssistantMessaging == true && !supportsAssistantMessaging)
   }
 
   var requestBody: [String: Any] {
@@ -182,6 +194,7 @@ struct CloudDevicePolicy: Equatable {
       body["catalogRevision"] = catalogRevision
       body["remoteContentSources"] = remoteContentSources.map(\.rawValue).sorted()
     }
+    if supportsAssistantMessaging { body["assistantMessaging"] = true }
     return body
   }
 }

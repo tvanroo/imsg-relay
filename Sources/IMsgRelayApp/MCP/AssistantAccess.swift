@@ -62,6 +62,7 @@ struct AssistantDraft: Equatable {
         && policy.isAllowed(source: $0, for: grant.caller)
     }
     catalog = MCPCatalogRevision(rawValue: grant.catalogRevision) ?? .legacy
+    if grant.allowsAssistantSend || grant.allowsAssistantReceive { catalog = .expanded }
     for source in grant.sources where source.isExpanded {
       selections[source] = policy.effectiveSelection(for: grant.caller, source: source)
     }
@@ -321,6 +322,8 @@ extension RelayMCPViewModel {
         result.grantRevision == grant.grantRevision + 1,
         result.sources == draft.enabled, result.contentSources == draft.contentSources,
         !result.allowsPhotoPreview || grant.allowsPhotoPreview,
+        result.allowsAssistantSend == grant.allowsAssistantSend,
+        result.allowsAssistantReceive == grant.allowsAssistantReceive,
         result.catalogRevision == draft.catalog.rawValue, !result.pendingApproval,
         let index = grants.firstIndex(of: grant)
       else { return .changed }

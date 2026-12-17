@@ -42,6 +42,11 @@ final class RelayMCPViewModel: ObservableObject {
         sourceReadiness[.folders] = nil
         tccStatuses[.folders] = nil
       }
+      if policy.localAssistants != oldValue.localAssistants
+        || policy.usesIndividualLocalAccess != oldValue.usesIndividualLocalAccess
+      {
+        reconcileAssistantMail()
+      }
       if policy != oldValue {
         assistantChecks.removeAll()
         serverProbeResult = nil
@@ -58,7 +63,10 @@ final class RelayMCPViewModel: ObservableObject {
   // MARK: - Local Harnesses
   @Published var harnessDetections: [HarnessDetectionResult] = [] {
     didSet {
-      if oldValue != harnessDetections { assistantChecks.removeAll() }
+      if oldValue != harnessDetections {
+        assistantChecks.removeAll()
+        reconcileAssistantMail()
+      }
     }
   }
   @Published var assistantChecks: [HarnessID: String] = [:]
@@ -84,7 +92,16 @@ final class RelayMCPViewModel: ObservableObject {
   // MARK: - Cloud Bridge & Keep Awake
   @Published var cloudBridgeEnvironment: CloudBridgeEnvironment
   @Published var customEndpointURLInput: String
-  @Published var cloudState: CloudStateSnapshot
+  @Published var cloudState: CloudStateSnapshot {
+    didSet {
+      if oldValue.deviceId != cloudState.deviceId
+        || oldValue.cloudBridgeEnabled != cloudState.cloudBridgeEnabled
+        || oldValue.selectedSlot != cloudState.selectedSlot
+      {
+        reconcileAssistantMail()
+      }
+    }
+  }
   @Published var remoteStatus: CloudRemoteStatus? = nil
   @Published var verifiedEntitlement: VerifiedEntitlement? = nil
   @Published var slots: [CloudSlotSummary] = []
@@ -94,6 +111,7 @@ final class RelayMCPViewModel: ObservableObject {
       if oldValue != grants {
         grantGeneration = UUID()
         scheduleGrantExpiry()
+        reconcileAssistantMail()
       }
     }
   }
@@ -113,7 +131,14 @@ final class RelayMCPViewModel: ObservableObject {
   @Published var isEndingTrial = false
   @Published var trialEndIssue: String?
   var activatingCloud = false
-  @Published var isTunnelConnected: Bool = false
+  @Published var isTunnelConnected: Bool = false {
+    didSet {
+      if oldValue != isTunnelConnected {
+        mailCloudConfirmed = false
+        reconcileAssistantMail()
+      }
+    }
+  }
   @Published var tunnelState: CloudTunnelConnectionState = .disconnected
   @Published var isUsingMockCloudClient: Bool
   @Published var cloudStatusMessage: String? = nil
@@ -127,6 +152,19 @@ final class RelayMCPViewModel: ObservableObject {
   @Published var pendingDeepLinkURL: URL? = nil
   @Published var pendingDeepLinkActivation: PendingDeepLinkActivation? = nil
   @Published var shouldShowOnboarding: Bool
+
+  // MARK: - Assistant messaging
+  let assistantMail: AssistantMailStore?
+  let mailDefaults: UserDefaults?
+  @Published var mailSettings = AssistantMailSettings()
+  @Published var mailBusy = false
+  @Published var mailIssue: String?
+  var mailUpdate: Task<Void, Never>?
+  var mailGeneration = UUID()
+  var mailReady = false
+  var mailCloudConfirmed = false
+  var mailGrantExpiry: Task<Void, Never>?
+  var mailGrantCheck: Task<Void, Never>?
 
   // MARK: - Services
   weak var setupRelayVM: RelayViewModel?
@@ -177,9 +215,17 @@ final class RelayMCPViewModel: ObservableObject {
     tccChecker: any TCCAuthorizationChecking = LiveTCCAuthorizationChecker(),
     entitlementVerifier: EntitlementVerifier? = nil,
     userDefaults: UserDefaults = .standard,
+    mailStore: AssistantMailStore? = nil,
     webSocketFactory: any CloudWebSocketFactory = URLSessionCloudWebSocketFactory()
   ) {
     self.policyStore = policyStore
+    let liveMail = policyStore.fileURL == RelayCorePaths.mcpPolicyFile && cloudClient == nil
+    self.mailDefaults = liveMail || mailStore != nil ? userDefaults : nil
+    self.assistantMail =
+      liveMail
+      ? try? AssistantMailStore(
+        directory: RelayCorePaths.appSupportDirectory.appendingPathComponent("AssistantMail"),
+        startsSuspended: true) : mailStore
     self.harnessService = harnessService
     self.receiptStore = receiptStore
     self.identityStore = identityStore
@@ -232,8 +278,9 @@ final class RelayMCPViewModel: ObservableObject {
       let socketServer = MCPLocalSocketServer(
         socketURL: RelayCorePaths.mcpLocalSocket,
         service: localService,
-        policyStore: policyStore
+        policyStore: policyStore, assistantMail: assistantMail
       )
+      prepareAssistantMail()
       socketServer.start()
       self.localMCPSocketServer = socketServer
       safariIndexTask = Task.detached(priority: .utility) {
@@ -252,6 +299,8 @@ final class RelayMCPViewModel: ObservableObject {
   }
 
   deinit {
+    mailGrantCheck?.cancel()
+    mailGrantExpiry?.cancel()
     grantExpiryTask?.cancel()
     trialExpiryTask?.cancel()
     safariIndexTask?.cancel()

@@ -153,7 +153,7 @@ struct CloudIncomingPairRequestCard: View {
         Text(
           """
           Confirm this Mac, then choose what the assistant can read in your browser. \
-          It can’t send messages or change your data through Mac Relay.
+          It can’t send texts to your contacts or change your Mac data.
           """
         )
         .fixedSize(horizontal: false, vertical: true)
@@ -162,6 +162,16 @@ struct CloudIncomingPairRequestCard: View {
             "Requested: \(request.requestedSources.map(\.displayName).sorted().joined(separator: ", "))"
           )
           .fixedSize(horizontal: false, vertical: true)
+        }
+        if request.requestsAssistantSend || request.requestsAssistantReceive {
+          if request.requestsAssistantSend {
+            Label("Send to assistants", systemImage: "paperplane")
+          }
+          if request.requestsAssistantReceive {
+            Label("Receive from assistants", systemImage: "tray")
+          }
+          Text("Messages can only travel along directions you enable in Flows.")
+            .font(.callout).foregroundStyle(.secondary)
         }
         if request.requestsPhotoPreview {
           Label(

@@ -151,7 +151,9 @@ extension RelayMCPViewModel {
           && !directAccess.sources.isDisjoint(with: [.photos, .immich]))
     else { return nil }
     guard !isCloudBusy, !trialShutdownRequired, cloudState.cloudBridgeEnabled,
-      let deviceID = cloudState.deviceId, !policy.supportedRemoteSources.isEmpty
+      let deviceID = cloudState.deviceId,
+      !policy.supportedRemoteSources.isEmpty || directAccess.assistantSend
+        || directAccess.assistantReceive
     else {
       return nil
     }
@@ -160,11 +162,23 @@ extension RelayMCPViewModel {
     isCloudBusy = true
     defer { isCloudBusy = false }
     clearPairingRequest()
+    if directAccess.assistantSend || directAccess.assistantReceive {
+      guard await syncRemotePolicyIfBound(), !Task.isCancelled, !trialShutdownRequired,
+        cloudState.cloudBridgeEnabled, deviceID == cloudState.deviceId,
+        activeEndpointResolution.apiOrigin == endpoint, policy == before
+      else {
+        cloudErrorMessage =
+          "Couldn’t prepare messaging. Check the Cloud Bridge connection and try again."
+        return nil
+      }
+    }
     do {
       let request = try await cloudClient.issuePairingCode(
         deviceId: deviceID, directAccess: directAccess)
       guard request.requestedSources == directAccess.sources,
-        request.requestsPhotoPreview == directAccess.preview
+        request.requestsPhotoPreview == directAccess.preview,
+        request.requestsAssistantSend == directAccess.assistantSend,
+        request.requestsAssistantReceive == directAccess.assistantReceive
       else { return nil }
       guard !Task.isCancelled, !trialShutdownRequired, cloudState.cloudBridgeEnabled,
         deviceID == cloudState.deviceId, !cloudAccessSync.busy, policy == before,
@@ -360,6 +374,7 @@ extension RelayMCPViewModel {
     grants = status.grants.filter { $0.isActive(on: deviceID, at: now) }
     reconcileBrowserHandoff()
     verifyCachedEntitlementIfPresent(knownGraceEnd: knownGrace)
+    confirmMailGrants()
     if !cloudBridgeEnvironment.isLive {
       isTunnelConnected = false
     }

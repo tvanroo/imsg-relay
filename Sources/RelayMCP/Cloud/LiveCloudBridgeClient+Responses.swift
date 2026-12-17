@@ -36,6 +36,10 @@ public enum LiveCloudClientError: Error, LocalizedError, Equatable, Sendable {
 }
 
 extension LiveCloudBridgeClient {
+  static func isLowercaseUUID(_ value: String) -> Bool {
+    value.count == 36 && UUID(uuidString: value)?.uuidString.lowercased() == value
+  }
+
   func parseDevices(from payload: MCPJSONValue, currentDeviceId: String)
     -> [CloudSlotSummary]
   {
@@ -64,5 +68,15 @@ extension LiveCloudBridgeClient {
       licenseId: v.licenseId, plan: CloudPlan(rawValue: plan), state: st, periodEnd: end,
       graceEnd: m["graceEnd"]?.epochDate, serverEpoch: v.epoch, entitlementJWT: jwt, devices: slots,
       grants: grants)
+  }
+}
+
+extension MCPJSONValue {
+  var epochDate: Date? { intValue.map(Date.epochSeconds) }
+}
+
+extension Date {
+  static func epochSeconds(_ s: Int64) -> Date {
+    .init(timeIntervalSince1970: Double(s))
   }
 }

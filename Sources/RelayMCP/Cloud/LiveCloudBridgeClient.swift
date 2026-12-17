@@ -16,6 +16,7 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
   private let gatewayPublicKey: Curve25519.Signing.PublicKey?
   private let managementSession: CloudManagementSession?
   private let allowInsecureLocalTunnelURL: Bool
+  private let supportsAssistantMessaging: Bool
   private let now: @Sendable () -> Date
   private var cachedLicenseId: String?
   private var lastKnownPolicyVersion = 0
@@ -29,7 +30,7 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
     gatewayPublicKey: Curve25519.Signing.PublicKey? = nil,
     managementSession: CloudManagementSession? = nil,
     initialLicenseId: String? = nil, allowInsecureLocalTunnelURL: Bool = false,
-    now: @escaping @Sendable () -> Date = Date.init
+    now: @escaping @Sendable () -> Date = Date.init, supportsAssistantMessaging: Bool = false
   ) {
     self.baseURL = baseURL
     let p = baseURL.port.map { ":\($0)" } ?? ""
@@ -42,6 +43,7 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
     self.managementSession = managementSession
     self.cachedLicenseId = initialLicenseId
     self.allowInsecureLocalTunnelURL = allowInsecureLocalTunnelURL
+    self.supportsAssistantMessaging = supportsAssistantMessaging
     self.now = now
   }
 
@@ -195,6 +197,10 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
     deviceId: String, directAccess: CloudDirectAccess
   ) async throws -> CloudPairingRequest {
     try directAccess.validate()
+    if !supportsAssistantMessaging && (directAccess.assistantSend || directAccess.assistantReceive)
+    {
+      throw CloudBridgeError.invalidPolicy("Assistant messaging is unavailable on this Mac.")
+    }
     let res = try await req(
       "POST", "/v1/pair", ["directAccess": directAccess.requestBody], try deviceAuth(deviceId),
       .pair, idempotent: true)
@@ -271,7 +277,9 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
     async throws -> (version: Int, sessionEpoch: Int)
   {
     let auth = try deviceAuth(deviceId)
-    let body = try CloudDevicePolicy(policy).requestBody
+    let body = try CloudDevicePolicy(
+      policy, supportsAssistantMessaging: supportsAssistantMessaging
+    ).requestBody
     let ep = EndpointKind.policy(policy.policyVersion, lastKnownPolicyVersion)
     let res = try await req("PUT", "/v1/policy", body, auth, ep, idempotent: true)
     guard let ver = res["policyVersion"]?.intValue, ver == Int64(policy.policyVersion),
@@ -289,12 +297,13 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
       "policyVersion": max(0, policyVersion),
       "catalogRevision": MCPCatalogRevision.expanded.rawValue,
     ]
+    if supportsAssistantMessaging { body["assistantMessaging"] = true }
     let auth = try deviceAuth(deviceId)
     let res: MCPJSONValue
     do {
       res = try await req("POST", "/v1/tunnel", body, auth, .tunnel)
     } catch LiveCloudClientError.httpError(statusCode: 400, code: _, retryAfterSeconds: _) {
-      // Earlier gateways reject unknown fields. This only advertises a smaller catalog.
+      body.removeValue(forKey: "assistantMessaging")
       body.removeValue(forKey: "catalogRevision")
       res = try await req("POST", "/v1/tunnel", body, auth, .tunnel)
     }
@@ -409,6 +418,12 @@ extension LiveCloudBridgeClient {
       req.setValue(s.csrfToken, forHTTPHeaderField: "X-CSRF-Token")
     }
     let res = try await transport.send(req)
+    // Re-sign a smaller capability set for older gateways. Never alter pairing permissions.
+    if res.statusCode == 400, path == "/v1/policy" || path == "/v1/tunnel",
+      var compatible = body, compatible.removeValue(forKey: "assistantMessaging") != nil
+    {
+      return try await self.req(method, path, compatible, auth, ep, idempotent: idempotent)
+    }
     guard (200...299).contains(res.statusCode) else { throw mapHTTPError(res, endpoint: ep) }
     if res.body.isEmpty { return .null }
     guard let parsed = try? MCPJSONValue.parse(res.body, rejectDuplicateKeys: true) else {
@@ -481,19 +496,5 @@ extension LiveCloudBridgeClient {
     case (429, _): return LE.rateLimited(retryAfterSeconds: retry)
     default: return LE.httpError(statusCode: res.statusCode, code: code, retryAfterSeconds: retry)
     }
-  }
-
-  static func isLowercaseUUID(_ value: String) -> Bool {
-    value.count == 36 && UUID(uuidString: value)?.uuidString.lowercased() == value
-  }
-}
-
-extension MCPJSONValue {
-  var epochDate: Date? { intValue.map(Date.epochSeconds) }
-}
-
-extension Date {
-  fileprivate static func epochSeconds(_ s: Int64) -> Date {
-    .init(timeIntervalSince1970: Double(s))
   }
 }
