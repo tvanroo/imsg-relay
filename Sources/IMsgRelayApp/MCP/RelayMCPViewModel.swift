@@ -125,6 +125,7 @@ final class RelayMCPViewModel: ObservableObject {
   var entitlementVerifier: EntitlementVerifier
 
   var cloudTunnel: CloudTunnelClient?
+  private var safariIndexTask: Task<Void, Never>?
   nonisolated(unsafe) var localMCPSocketServer: MCPLocalSocketServer?
   var activeTunnelID: UUID?
   var activeTunnelEndpointURL: URL?
@@ -215,6 +216,9 @@ final class RelayMCPViewModel: ObservableObject {
       )
       socketServer.start()
       self.localMCPSocketServer = socketServer
+      safariIndexTask = Task.detached(priority: .utility) {
+        await LiveScopedReaders.maintainSafariIndex(policyStore: policyStore)
+      }
     }
 
     if snapshot.deviceId != nil && snapshot.cloudBridgeEnabled && initialEnvironment.isLive {
@@ -225,6 +229,7 @@ final class RelayMCPViewModel: ObservableObject {
   }
 
   deinit {
+    safariIndexTask?.cancel()
     localMCPSocketServer?.stop()
     let wsCenter = NSWorkspace.shared.notificationCenter
     for token in observerTokens {

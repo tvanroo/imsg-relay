@@ -238,3 +238,163 @@ struct SafariReaderTests {
     }
   }
 }
+
+extension SafariReaderTests {
+  @Test("A hidden twin suppresses only its own tab and a move invalidates the old reference")
+  func tabIdentity() async throws {
+    let directory = try root()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let db = directory.appendingPathComponent("CloudTabs.db")
+    try ReaderFixture.database(
+      db,
+      """
+      CREATE TABLE cloud_tab_devices(device_uuid TEXT, is_private INTEGER);
+      CREATE INDEX devices ON cloud_tab_devices(device_uuid);
+      CREATE TABLE cloud_tabs(device_uuid TEXT, tab_uuid TEXT, title TEXT, url TEXT,
+        is_private BOOLEAN, is_showing_reader BOOLEAN, is_pinned BOOLEAN);
+      INSERT INTO cloud_tab_devices VALUES('d',0),('e',0),('e',1),('f',0);
+      INSERT INTO cloud_tabs VALUES
+        ('d','a','Visible','https://example.org',0,0,0),
+        ('d','b','Ambiguous','https://example.org',0,0,0),
+        ('d','b','Hidden','https://example.org',1,0,0),
+        ('e','c','Hidden device','https://example.org',0,0,0);
+      """)
+    let reader = SafariReader(roots: [directory])
+    let resources = try await reader.resources()
+    let id = try #require(resources.first?.id)
+    let request = ReaderFixture.request(.safari, ids: [id], fields: ["tabs"], full: true)
+    let records = try await reader.page(request).records
+    #expect(records.map(\.title) == ["Visible"])
+    let old = try #require(records.first { $0.title == "Visible" })
+    try ReaderFixture.database(db, "UPDATE cloud_tabs SET device_uuid='f' WHERE tab_uuid='a'")
+    #expect(try await reader.read(rawRecordKey: old.rawRecordKey, request: request) == nil)
+    #expect(try await reader.page(request).records.map(\.title) == ["Visible"])
+    try ReaderFixture.database(
+      db, "ALTER TABLE cloud_tab_devices ADD COLUMN sensitivity_state INTEGER")
+    #expect(await reader.status(for: request.selection) != .authorized)
+    await #expect(throws: ReaderError.unsupported) { try await reader.page(request) }
+  }
+
+  @Test("Discovery rechecks selected schemas and rejects unknown categories")
+  func scope() async throws {
+    let directory = try root()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try history(directory, newer: true, title: "Visible")
+    let reader = SafariReader(roots: [directory])
+    let resources = try await reader.resources()
+    let id = try #require(resources.first?.id)
+    let mixed = ReaderFixture.request(.safari, ids: [id], fields: ["history", "unexpected"])
+    #expect(await reader.status(for: mixed.selection) != .authorized)
+    await #expect(throws: ReaderError.denied) { try await reader.page(mixed) }
+    let request = ReaderFixture.request(.safari, ids: [id], fields: ["history"])
+    #expect(await reader.status(for: request.selection) == .authorized)
+    try ReaderFixture.database(
+      directory.appendingPathComponent("History.db"),
+      "ALTER TABLE history_visits ADD COLUMN protection_state INTEGER")
+    #expect(await reader.status(for: request.selection) != .authorized)
+    await #expect(throws: ReaderError.unsupported) { try await reader.page(request) }
+  }
+
+  @Test(
+    "Nested privacy markers block saved links and oversized replacements cannot serve old hits",
+    arguments: [false, true])
+  func metadata(binary: Bool) async throws {
+    let directory = try root()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("Bookmarks.plist")
+    func leaf(_ name: String) -> [String: Any] {
+      [
+        "WebBookmarkType": "WebBookmarkTypeLeaf", "URLString": "https://example.org",
+        "URIDictionary": ["title": name],
+      ]
+    }
+    var hidden = leaf("Hidden")
+    hidden["URIDictionary"] = ["title": "Hidden", "Info": [["IsPrivate": true]]] as [String: Any]
+    let folder: [String: Any] = [
+      "WebBookmarkType": "WebBookmarkTypeList",
+      "Children": [leaf("Protected")], "IsProtected": true,
+    ]
+    let tree: [String: Any] = [
+      "WebBookmarkType": "WebBookmarkTypeList", "WebBookmarkFileVersion": 1,
+      "Children": [leaf("Allowed"), hidden, folder],
+    ]
+    let data = try PropertyListSerialization.data(
+      fromPropertyList: tree, format: binary ? .binary : .xml, options: 0)
+    try data.write(to: file)
+    let reader = SafariReader(roots: [directory])
+    let resources = try await reader.resources()
+    let id = try #require(resources.first { $0.requiredField == "bookmarks" }?.id)
+    let request = ReaderFixture.request(.safari, ids: [id], fields: ["bookmarks"])
+    #expect(try await reader.page(request).records.map(\.title) == ["Allowed"])
+    try Data(count: 8 * 1024 * 1024 + 1).write(to: file, options: .atomic)
+    #expect(await reader.status(for: request.selection) != .authorized)
+    await #expect(throws: ReaderError.tooLarge) { try await reader.page(request) }
+    try data.write(to: file, options: .atomic)
+    #expect(try await reader.page(request).records.map(\.title) == ["Allowed"])
+  }
+}
+
+extension SafariReaderTests {
+  @Test("Background indexing never combines two assistants' permissions")
+  func backgroundSelections() async throws {
+    let one = try root()
+    defer { try? FileManager.default.removeItem(at: one) }
+    let two = try root()
+    defer { try? FileManager.default.removeItem(at: two) }
+    let reader = SafariReader(roots: [one, two])
+    func id(_ root: URL, _ kind: SafariKind) throws -> String {
+      try #require(SafariStore(directory: root, kind: kind, title: "")?.id)
+    }
+    let first = try id(one, .bookmarks)
+    let second = try id(two, .readingList)
+    let other = try id(two, .bookmarks)
+    let a = MCPAssistantIdentity.local(token: UUID().uuidString)
+    let b = MCPAssistantIdentity.local(token: UUID().uuidString)
+    var policy = MCPPolicySnapshot(local: [.safari])
+    policy.localAssistants = ["a": a, "b": b]
+    try policy.setLocalSelections(
+      [.safari: .init(resourceIDs: [first, second], fields: ["bookmarks"], canReadContent: false)],
+      for: a)
+    try policy.setLocalSelections(
+      [.safari: .init(resourceIDs: [other], fields: ["reading_list"], canReadContent: false)],
+      for: b)
+    #expect(reader.approvedSavedStores(policy).map(\.id) == [first])
+    try policy.setLocalSelections([:], for: a)
+    #expect(reader.approvedSavedStores(policy).isEmpty)
+    try policy.setLocalSelections(
+      [.safari: .init(resourceIDs: [second], fields: ["reading_list"], canReadContent: false)],
+      for: b)
+    #expect(reader.approvedSavedStores(policy).map(\.id) == [second])
+    policy.local = []
+    #expect(reader.approvedSavedStores(policy).isEmpty)
+  }
+
+  @Test("Bookmark and metadata budgets are separate and bounded")
+  func titledLibrary() async throws {
+    let directory = try root()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("Bookmarks.plist")
+    let leaf: [String: Any] = [
+      "WebBookmarkType": "WebBookmarkTypeLeaf", "URLString": "https://example.org",
+      "URIDictionary": ["title": "Sample"],
+    ]
+    let store = try #require(SafariStore(directory: directory, kind: .readingList, title: "List"))
+    let index = SafariBookmarkIndex()
+    func write(_ count: Int) throws {
+      let root: [String: Any] = [
+        "WebBookmarkType": "WebBookmarkTypeList", "WebBookmarkFileVersion": 1,
+        "Children": Array(repeating: leaf, count: count),
+      ]
+      try PropertyListSerialization.data(fromPropertyList: root, format: .binary, options: 0)
+        .write(to: file, options: .atomic)
+    }
+    // Counting the root gives exactly 20,000 bookmark nodes.
+    try write(19_999)
+    let records = try await index.entries(store, deadline: .now.advanced(by: .seconds(5)))
+    #expect(records.isEmpty)
+    try write(20_000)
+    await #expect(throws: ReaderError.tooLarge) {
+      try await index.entries(store, deadline: .now.advanced(by: .seconds(5)))
+    }
+  }
+}

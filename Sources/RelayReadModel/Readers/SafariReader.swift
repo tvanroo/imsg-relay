@@ -2,7 +2,7 @@ import Foundation
 
 /// History belongs to an individual profile. Safari's shared stores are independently
 /// selectable and are never inferred from permission to read a profile.
-struct SafariReader: MCPScopedSourceReading {
+struct SafariReader: SQLiteAccessProbing {
   let roots: [URL]
   private static let liveIndex = SafariBookmarkIndex()
   private let bookmarks: SafariBookmarkIndex
@@ -17,28 +17,44 @@ struct SafariReader: MCPScopedSourceReading {
       ]
   }
 
-  func status() async -> TCCAuthorizationStatus {
-    let urls =
-      stores().map(\.url)
-      + roots.flatMap { root in
-        [SafariKind.history, .tabs, .bookmarks].map { root.appendingPathComponent($0.filename) }
+  func probeAccess(for selection: MCPResourceSelection?) async throws -> TCCAuthorizationStatus {
+    let deadline = MCPReadBudget.cutoff
+    if let selection {
+      let selected = try permitted(selection)
+      for store in selected {
+        try await validate(store, deadline: deadline)
       }
-    let status = ReaderPrivacy.status(urls)
-    if status == .notDetermined, ReaderPrivacy.status(roots) == .denied { return .denied }
-    return status
+      return .authorized
+    }
+    // The setup check needs just one usable store. A scoped probe above must
+    // pass for every selected store, without parsing unrelated categories.
+    var failure: Error?
+    for store in stores() where ReaderPrivacy.status([store.url]) == .authorized {
+      do {
+        try await validate(store, deadline: deadline)
+        return .authorized
+      } catch {
+        try Task.checkCancellation()
+        failure = error
+      }
+    }
+    if let failure { throw failure }
+    let urls = roots.flatMap { root in
+      [SafariKind.history, .tabs, .bookmarks].map { root.appendingPathComponent($0.filename) }
+    }
+    return ReaderPrivacy.status(roots + urls) == .denied || ReaderPrivacy.status(urls) == .denied
+      ? .denied : .notDetermined
   }
 
-  func status(for selection: MCPResourceSelection) async -> TCCAuthorizationStatus {
-    guard !selection.resourceIDs.isEmpty, !selection.fields.isEmpty else { return .denied }
-    let urls = stores().filter {
-      selection.resourceIDs.contains($0.id) && selection.fields.contains($0.kind.rawValue)
-    }.map(\.url)
-    guard !urls.isEmpty else { return .notDetermined }
-    for url in urls {
-      let status = ReaderPrivacy.status([url])
-      if status != .authorized { return status }
+  private func validate(_ store: SafariStore, deadline: ContinuousClock.Instant) async throws {
+    try Task.checkCancellation()
+    try store.verifyIdentity()
+    if store.kind.saved {
+      _ = try await bookmarks.entries(store, deadline: deadline)
+    } else {
+      _ = try store.database(deadline: deadline)
     }
-    return .authorized
+    try store.verifyIdentity()
   }
 
   func resources() async throws -> [MCPReaderResource] {
@@ -47,11 +63,7 @@ struct SafariReader: MCPScopedSourceReading {
     for store in stores() where ReaderPrivacy.status([store.url]) == .authorized {
       try Task.checkCancellation()
       do {
-        if store.kind.saved {
-          _ = try await bookmarks.entries(store, deadline: .now.advanced(by: .seconds(5)))
-        } else {
-          _ = try store.database(deadline: .now.advanced(by: .milliseconds(200)))
-        }
+        try await validate(store, deadline: .now.advanced(by: .seconds(5)))
         result.append(
           MCPReaderResource(id: store.id, title: store.title, requiredField: store.kind.rawValue))
       } catch {
@@ -61,6 +73,46 @@ struct SafariReader: MCPScopedSourceReading {
     try Task.checkCancellation()
     if result.isEmpty, let problem { throw problem }
     return result
+  }
+
+  // Never combine one assistant's categories with another assistant's resource IDs.
+  func approvedSavedStores(_ policy: MCPPolicySnapshot) -> [SafariStore] {
+    guard policy.local.contains(.safari) else { return [] }
+    let selections = policy.grants.compactMap { assistant, grant -> MCPResourceSelection? in
+      if assistant.isRemote {
+        guard policy.remote.contains(.safari) else { return nil }
+      } else if policy.usesIndividualLocalAccess
+        && !policy.localAssistants.values.contains(assistant)
+      {
+        return nil
+      }
+      guard let selection = grant.selections[.safari],
+        selection.fields.isSubset(of: LiveScopedReaders.fields(for: .safari)),
+        !selection.fields.isDisjoint(with: ["bookmarks", "reading_list"])
+      else { return nil }
+      return selection
+    }
+    guard !selections.isEmpty else { return [] }
+    return roots.flatMap { directory in
+      [SafariKind.bookmarks, .readingList].compactMap { kind -> SafariStore? in
+        guard let store = SafariStore(directory: directory, kind: kind, title: ""),
+          selections.contains(where: {
+            $0.resourceIDs.contains(store.id) && $0.fields.contains(kind.rawValue)
+          })
+        else { return nil }
+        return store
+      }
+    }
+  }
+
+  func refreshSavedStores(_ policy: MCPPolicySnapshot) async {
+    let allowed = approvedSavedStores(policy)
+    await bookmarks.retainOnly(Set(allowed.map(\.id)))
+    for store in allowed {
+      if Task.isCancelled { return }
+      // A changed or unreadable file is never substituted with cached results.
+      _ = try? await bookmarks.entries(store, deadline: .now.advanced(by: .seconds(5)))
+    }
   }
 
   private func stores() -> [SafariStore] {
@@ -95,8 +147,14 @@ struct SafariReader: MCPScopedSourceReading {
 
   private func selected(_ request: MCPScopedReadRequest) throws -> [SafariStore] {
     try request.checkDeadline()
-    let access = request.selection
-    guard request.source == .safari, !access.resourceIDs.isEmpty, !access.fields.isEmpty else {
+    guard request.source == .safari else { throw ReaderError.denied }
+    return try permitted(request.selection)
+  }
+
+  private func permitted(_ access: MCPResourceSelection) throws -> [SafariStore] {
+    guard !access.resourceIDs.isEmpty, !access.exceedsLimit(for: .safari),
+      !access.fields.isEmpty, access.fields.isSubset(of: LiveScopedReaders.fields(for: .safari))
+    else {
       throw ReaderError.denied
     }
     let result = stores().filter {
@@ -157,6 +215,7 @@ struct SafariReader: MCPScopedSourceReading {
     guard try ReaderPrivacy.snapshot(urls) == snapshot else {
       throw MCPErrorPayload.cursorInvalid()
     }
+    for store in selected { try store.requireIdentity() }
     MCPReadBudget.checks?.requireSnapshot(urls, matching: snapshot)
     return MCPScopedPage(
       records: records,
@@ -178,6 +237,7 @@ struct SafariReader: MCPScopedSourceReading {
     try request.checkDeadline()
     guard result?.rawRecordKey == rawRecordKey, try ReaderPrivacy.snapshot([store.url]) == snapshot
     else { return nil }
+    try store.requireIdentity()
     MCPReadBudget.checks?.requireSnapshot([store.url], matching: snapshot)
     return result
   }
@@ -186,6 +246,7 @@ struct SafariReader: MCPScopedSourceReading {
     _ store: SafariStore, after: SafariPosition?, exact: Int64?, limit: Int,
     request: MCPScopedReadRequest
   ) async throws -> [SafariItem] {
+    try store.verifyIdentity()
     if store.kind.saved {
       let entries = try await bookmarks.entries(store, deadline: request.deadline)
       if let exact {
@@ -246,6 +307,18 @@ struct SafariStore: Sendable {
     self.title = title
   }
 
+  func verifyIdentity() throws {
+    _ = try ReaderPrivacy.regularFile(url)
+    guard
+      SafariStore(directory: url.deletingLastPathComponent(), kind: kind, title: title)?.id == id
+    else { throw ReaderError.denied }
+  }
+
+  func requireIdentity() throws {
+    try verifyIdentity()
+    MCPReadBudget.checks?.requireInput { try verifyIdentity() }
+  }
+
   static func directoryIdentity(_ directory: URL) -> String? {
     guard directory.standardizedFileURL.path == directory.resolvingSymlinksInPath().path,
       let attrs = try? FileManager.default.attributesOfItem(atPath: directory.path),
@@ -254,5 +327,21 @@ struct SafariStore: Sendable {
       let inode = attrs[.systemFileNumber] as? NSNumber
     else { return nil }
     return "\(volume)-\(inode)"
+  }
+}
+
+extension LiveScopedReaders {
+  /// App lifetime only. Foreground reads still recheck grants and file stamps.
+  public static func maintainSafariIndex(policyStore: MCPPolicyStore) async {
+    let reader = SafariReader()
+    while !Task.isCancelled {
+      let current = policyStore.snapshot()
+      // Avoid disk and Safari access on Macs with no approved Safari source.
+      let policy = current.local.contains(.safari) ? policyStore.freshSnapshot() : .empty
+      await reader.refreshSavedStores(policy)
+      do {
+        try await Task.sleep(for: .seconds(60), tolerance: .seconds(5))
+      } catch { return }
+    }
   }
 }

@@ -3,7 +3,6 @@ import Foundation
 struct SafariItem: Sendable {
   let position: SafariPosition
   private let fingerprint: String
-  private let title: String
   private let destination: SafariDestination?
 
   init(row: Int64, date: Date?, identity: String, title: String?, url: String?) {
@@ -11,15 +10,7 @@ struct SafariItem: Sendable {
     self.position = SafariPosition(row: row, time: date?.timeIntervalSinceReferenceDate)
     self.fingerprint = ReaderPrivacy.key(
       identity, raw, title ?? "", String(date?.timeIntervalSinceReferenceDate ?? -1))
-    self.destination = SafariDestination(raw)
-    let safe = ReaderPrivacy.clean(title ?? "").components(separatedBy: .controlCharacters).joined(
-      separator: " ")
-    // Safari sometimes stores the URL itself as a missing page title. Reject
-    // URL-shaped strings before building searchable text, even in full mode.
-    self.title =
-      safe.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\?#=&%@")) == nil
-        && safe.range(of: #"[A-Za-z0-9_-]{28,}"#, options: .regularExpression) == nil
-      ? truncateUTF8OrChars(safe, maxCharacters: 160, maxUTF8Bytes: 512).text : ""
+    self.destination = SafariDestination(raw, title: title)
   }
 
   func record(_ store: SafariStore, full: Bool) -> NormalizedSourceRecord? {
@@ -28,7 +19,7 @@ struct SafariItem: Sendable {
     let category = store.kind.rawValue
     return NormalizedSourceRecord(
       source: .safari, rawRecordKey: "\(store.id):\(position.row):\(fingerprint)",
-      timestamp: date, title: title.isEmpty ? destination.domain : title,
+      timestamp: date, title: destination.title,
       snippet: "\(destination.domain) · \(category)", hasPreview: false, searchableFields: [],
       payload: .safari(
         kind: category, domain: destination.domain,
@@ -41,8 +32,22 @@ struct SafariItem: Sendable {
 struct SafariDestination: Sendable {
   let domain: String
   let sanitized: String
+  let title: String
 
-  init?(_ raw: String) {
+  private static let localSuffixes: Set<Substring> = [
+    "arpa", "corp", "home", "internal", "intranet", "lan", "local", "localdomain", "localhost",
+    "onion", "private",
+  ]
+
+  private static let credentialWords: Set<Substring> = [
+    "accesstoken", "apikey", "authtoken", "bearer", "clientsecret", "credential", "credentials",
+    "identitytoken", "idtoken",
+    "magiclink", "otp", "passcode", "passkey", "passphrase", "password", "passwordreset",
+    "pin", "pwd", "refreshtoken", "resetpassword", "secret", "sessionid", "sessiontoken", "token",
+    "totp",
+  ]
+
+  init?(_ raw: String, title: String? = nil) {
     guard raw.utf8.count <= 8192, !raw.contains("\\"),
       raw.rangeOfCharacter(from: .controlCharacters) == nil,
       let components = URLComponents(string: raw),
@@ -52,10 +57,14 @@ struct SafariDestination: Sendable {
       components.percentEncodedHost?.lowercased() == domain, ReaderPrivacy.clean(domain) == domain
     else { return nil }
     let labels = domain.split(separator: ".", omittingEmptySubsequences: false)
-    guard labels.count >= 2,
+    // Numeric hosts (including abbreviated IPv4) and local network names
+    // must not appear even as a domain-only result. Never resolve hosts.
+    guard labels.count >= 2, let suffix = labels.last, suffix.count >= 2,
+      suffix.allSatisfy(\.isLetter), !Self.localSuffixes.contains(suffix),
       labels.allSatisfy({ label in
         !label.isEmpty && label.count <= 26 && !label.hasPrefix("-") && !label.hasSuffix("-")
           && label.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
+          && label.split(separator: "-").allSatisfy { !Self.credentialWords.contains($0) }
           && label.range(of: #"[0-9]{4,}"#, options: .regularExpression) == nil
       })
     else { return nil }
@@ -78,9 +87,51 @@ struct SafariDestination: Sendable {
         part.count <= 24 && !part.hasPrefix("-") && !part.hasSuffix("-")
           && part.utf8.allSatisfy { (97...122).contains($0) || $0 == 45 }
           && part.split(separator: "-").allSatisfy {
-            !unsafeWords.contains(String($0)) && $0.count <= 16
+            !Self.credentialWords.contains($0) && !unsafeWords.contains(String($0))
+              && $0.count <= 16
           }
       }
-    self.sanitized = safe ? origin + path : origin
+    // A title or slug can echo a stripped credential, query or fragment. Do
+    // this check before matching, and never retain discarded URL components.
+    var discarded = Set<Substring>()
+    for field in [
+      components.percentEncodedUser, components.percentEncodedPassword,
+      components.percentEncodedQuery, components.percentEncodedFragment,
+    ].compactMap({ $0 }) {
+      discarded.formUnion(Self.words(field))
+    }
+    let keepPath = safe && Self.words(path).isDisjoint(with: discarded)
+    self.sanitized = keepPath ? origin + path : origin
+    if !keepPath { discarded.formUnion(Self.words(path)) }
+
+    let candidate = title ?? ""
+    let clean =
+      candidate.utf8.count <= 8192
+      ? ReaderPrivacy.clean(candidate).components(separatedBy: .controlCharacters).joined(
+        separator: " ")
+      : ""
+    let titleWords = Self.words(clean)
+    // A missing page title is sometimes replaced with the complete URL.
+    if clean.isEmpty || clean.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\?#=&%@")) != nil
+      || clean.range(of: #"[A-Za-z0-9_-]{28,}"#, options: .regularExpression) != nil
+      || !titleWords.isDisjoint(with: Self.credentialWords)
+      || !titleWords.isDisjoint(with: discarded)
+    {
+      self.title = domain
+    } else {
+      self.title = truncateUTF8OrChars(clean, maxCharacters: 160, maxUTF8Bytes: 512).text
+    }
+  }
+
+  private static func words(_ component: String) -> Set<Substring> {
+    var value = component
+    for _ in 0..<3 where value.contains("%") {
+      guard let decoded = value.removingPercentEncoding else { break }
+      value = decoded
+    }
+    return Set(
+      value.precomposedStringWithCompatibilityMapping.lowercased().split {
+        !$0.isLetter && !$0.isNumber
+      })
   }
 }
