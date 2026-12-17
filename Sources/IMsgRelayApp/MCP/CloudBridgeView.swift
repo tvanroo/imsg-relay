@@ -145,8 +145,8 @@ private struct CloudGetStartedCard: View {
 
         Text(
           """
-          No signup required for the 90-minute test drive. When it expires, all temporary OAuth grants and remote \
-          source opt-ins are automatically deactivated.
+          No signup required. Starting a test drive lets us count first and repeat starts using a monthly ID. \
+          Temporary access ends after 90 minutes.
           """
         )
         .font(.caption)

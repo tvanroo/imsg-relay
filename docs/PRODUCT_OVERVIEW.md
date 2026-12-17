@@ -36,8 +36,8 @@ Personal and professional context on macOS is fragmented across proprietary loca
   Handles the operational friction of home labs and mobile Macs automatically: one-click **Discover Services** across LAN, Bonjour, and Tailscale peers; smart HTTP/HTTPS and custom-port probing (`:2283`, `:3001`, `:8443`, reverse proxies) without silent HTTPS downgrades; sticky LAN-to-Tailscale failover; and silent `NetFS` auto-mounting for NFS/SMB shares without `sudo` or manual Finder mounts.
 - **Non-Destructive, Crash-Safe, Fail-Closed Engineering:**  
   Source deletions never purge archived copies (`source_deleted_retained`). Destination conflicts never overwrite existing revisions (`conflict`). Cloud-only missing originals remain explicitly `pending` rather than being falsely reported as backed up. Every filesystem publish uses atomic two-phase staging, `fsync`, read-back SHA-256 verification, and a SQLite WAL `PublicationJournal` that recovers cleanly across sleep, reboots, and mid-transfer disconnects.
-- **Local-First Privacy & Zero SaaS Telemetry:**  
-  Direct Mac-to-destination architecture. OAuth tokens, Immich API keys, S3 keys, and Restic passphrases live strictly in the macOS Keychain—never in config JSON, CLI flags, or logs. Unauthenticated network probes never transmit API keys.
+- **Local-first privacy**
+  Direct Mac-to-destination architecture. OAuth tokens, Immich API keys, S3 keys, and Restic passphrases live strictly in the macOS Keychain—never in config JSON, CLI flags, or logs. Unauthenticated network probes never transmit API keys. There is no background usage counter. Starting a Cloud Bridge test drive counts toward monthly first and repeat starts.
 
 ---
 

@@ -20,6 +20,10 @@ For the portable AI Agent Skill, see [skills/imsg-relay/SKILL.md](skills/imsg-re
 | LaunchAgent Plist | `~/Library/LaunchAgents/com.mac-relay.agent.plist` |
 | Keychain Services | `com.imsg-relay.google-oauth`, `com.mac-relay.destinations` |
 
+## Cloud Bridge test drives
+
+Starting the 90-minute test drive uses the same signed request as before. The service counts the first successful start per signing key in a UTC calendar month and counts later starts that month as repeats. The monthly identifier stays out of reporting logs. Opening the app, running it in the menu bar and using local relays send no usage count.
+
 ## Common Maintenance Commands
 
 ```bash
