@@ -39,6 +39,7 @@ struct CloudOriginalSourceProbe {
   let deviceId: String
   let http: NoRedirectHTTPSession
   let mcpURL: URL
+  let accessToken: String
   private typealias IDs = [MCPSource: String]
   private let sources = Set(MCPCatalogRevision.legacy.sources)
   private let images: Set<MCPSource> = [.photos, .immich]
@@ -50,14 +51,21 @@ struct CloudOriginalSourceProbe {
   ) async throws -> MCPJSONValue {
     var args: [String: Any] = [:]
     if let source { args["source"] = source.rawValue }
-    if let id { args["id"] = id }
+    if tool == "photos_contact_sheet" {
+      args["limit"] = 1
+      if let id { args["ids"] = [id] }
+    } else if let id {
+      args["id"] = id
+    }
     if let query { args["query"] = query }
     let response = try await callRemoteMCP(
       http: http, mcpURL: mcpURL, bearer: bearer, method: "tools/call", toolName: tool,
-      arguments: args)
+      arguments: args, measure: bearer == accessToken ? .oauth : .direct)
     let context = "\(source?.rawValue ?? "catalog") \(tool)"
     try #require(response.status == 200, "Unexpected HTTP status for \(context)")
-    if tool != "photo_preview" { #expect(response.data.count <= 128 * 1024) }
+    if tool != "photo_preview" && tool != "photos_contact_sheet" {
+      #expect(response.data.count <= 128 * 1024)
+    }
     let text = String(decoding: response.data, as: UTF8.self)
     #expect(!text.contains("492817") && !text.contains("fixture-immich-asset"))
     let envelope = try MCPJSONValue.parse(text)
@@ -67,6 +75,10 @@ struct CloudOriginalSourceProbe {
     let blocks = try #require(result["content"]?.arrayValue)
     if denied {
       try SourceProbeChecks.denial(result, tool: tool)
+      return result
+    }
+    if tool == "photos_contact_sheet" {
+      try SourceProbeChecks.contactSheet(result, source: try #require(source), id: id)
       return result
     }
     if tool == "photo_preview" {
@@ -92,6 +104,7 @@ struct CloudOriginalSourceProbe {
       }
       if images.contains(source) {
         _ = try await call(bearer, "photo_preview", source, id: id, denied: denied)
+        _ = try await call(bearer, "photos_contact_sheet", source, id: id, denied: denied)
       }
     }
   }
@@ -143,10 +156,12 @@ struct CloudOriginalSourceProbe {
     let freshID = try #require(list["items"]?.arrayValue?.first?["id"]?.stringValue)
     _ = try await call(bearer, "item_read", keep, id: freshID)
     _ = try await call(bearer, "photo_preview", keep, id: freshID)
+    _ = try await call(bearer, "photos_contact_sheet", keep)
     let excluded: MCPSource = keep == .photos ? .immich : .photos
     let priorID = try #require(ids[excluded])
     _ = try await call(bearer, "items_list", excluded, denied: true)
     _ = try await call(bearer, "photo_preview", excluded, id: priorID, denied: true)
+    _ = try await call(bearer, "photos_contact_sheet", excluded, denied: true)
     let otherID: String = try #require(otherIDs[excluded])
     _ = try await call(other, "photo_preview", excluded, id: otherID)
     _ = try await client.updateGrant(
@@ -156,7 +171,7 @@ struct CloudOriginalSourceProbe {
     return try await verifyGranted(bearer)
   }
 
-  func verify(clientId: String, accessToken: String) async throws {
+  func verify(clientId: String) async throws {
     try #require(sources.count == 6 && Set(markers.keys) == sources)
     let pair = try await client.issuePairingCode(deviceId: deviceId)
     let direct = pair.pairCode

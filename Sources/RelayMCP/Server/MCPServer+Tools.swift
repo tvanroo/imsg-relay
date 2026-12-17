@@ -143,7 +143,7 @@ extension MCPServer {
         throw MCPErrorPayload.previewBlocked()
       }
       let preview = try await service.previewPhoto(source: source, id: itemID, caller: caller)
-      guard preview.mimeType == "image/jpeg",
+      guard preview.id == itemID, preview.mimeType == "image/jpeg",
         (1...1024).contains(preview.width),
         (1...1024).contains(preview.height),
         (1...Self.maxPreviewImageBytes).contains(preview.bytes)
@@ -170,7 +170,7 @@ extension MCPServer {
         (1...1024).contains(sheet.width),
         (1...1024).contains(sheet.height),
         (1...Self.maxPreviewImageBytes).contains(sheet.bytes),
-        (1...9).contains(sheet.tiles.count)
+        MCPToolValidator.matchesSheet(sheet.tiles, ids: ids, limit: limit)
       else {
         throw MCPErrorPayload.previewBlocked()
       }

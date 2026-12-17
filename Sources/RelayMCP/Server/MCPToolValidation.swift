@@ -17,6 +17,24 @@ extension MCPToolCatalog {
 }
 
 enum MCPToolValidator {
+  /// The reader may skip unavailable thumbnails. It must never fill a gap
+  /// with an image outside the requested prefix or reuse a single selection.
+  static func matchesSheet(_ tiles: [MCPContactSheetTile], ids: [String]?, limit: Int) -> Bool {
+    guard (1...9).contains(limit), !tiles.isEmpty, tiles.count <= limit else { return false }
+    var remaining = (ids ?? []).prefix(limit)
+    var recent = Set<String>()
+    for (offset, tile) in tiles.enumerated() {
+      guard tile.index == offset + 1 else { return false }
+      if ids != nil {
+        guard let position = remaining.firstIndex(of: tile.id) else { return false }
+        remaining = remaining.suffix(from: position + 1)
+      } else if !recent.insert(tile.id).inserted {
+        return false
+      }
+    }
+    return true
+  }
+
   static func validateArguments(
     _ arguments: MCPJSONValue?,
     for rawName: String, revision: MCPCatalogRevision

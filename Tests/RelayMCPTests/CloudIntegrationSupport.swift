@@ -1,17 +1,21 @@
 import Darwin
 import Foundation
 import RelayCore
+import RelayReadModel
 import Testing
 
 @testable import RelayMCP
 
 func callRemoteMCP(
   http: NoRedirectHTTPSession, mcpURL: URL, bearer: String,
-  method: String, toolName: String, arguments: [String: Any]
+  method: String, toolName: String, arguments: [String: Any],
+  measure: CloudScopeFixtures.Side? = nil
 ) async throws -> HTTPResult {
   // The two assistants share a license bucket. A rejected request never reached the Mac.
+  let started = DispatchTime.now().uptimeNanoseconds
   func send() async throws -> HTTPResult {
-    try await http.postJSON(
+    let attempt = DispatchTime.now().uptimeNanoseconds
+    let reply = try await http.postJSON(
       url: mcpURL,
       headers: [
         "Authorization": "Bearer \(bearer)",
@@ -33,6 +37,24 @@ func callRemoteMCP(
         ],
       ]
     )
+    let end = DispatchTime.now().uptimeNanoseconds
+    // Opt-in synthetic loopback evidence. Only closed enums, counts and intervals
+    // leave the process. Never log credentials, IDs, query terms or response data.
+    if let measure, let tool = MCPToolName(rawValue: toolName),
+      ProcessInfo.processInfo.environment["MAC_RELAY_TEST_TIMINGS"] == "1"
+    {
+      let source = (arguments["source"] as? String).flatMap(MCPSource.init(rawValue:))
+      let result = (try? MCPJSONValue.parse(reply.data))?["result"]
+      let outcome =
+        reply.status != 200
+        ? "http"
+        : result?["isError"] == .bool(true)
+          ? "denied" : result?["structuredContent"] != nil ? "success" : "invalid"
+      print(
+        "MCP_SAMPLE,\(measure.rawValue),\(source?.rawValue ?? "catalog"),\(tool.rawValue),"
+          + "\(reply.status),\(outcome),\(reply.data.count),\(end - attempt),\(end - started)")
+    }
+    return reply
   }
   let response = try await send()
   guard response.status == 429 else { return response }

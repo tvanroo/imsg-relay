@@ -106,7 +106,7 @@ struct CloudGrantProbe {
     if let query { arguments["query"] = query }
     let response = try await callRemoteMCP(
       http: http, mcpURL: mcpURL, bearer: bearer, method: "tools/call",
-      toolName: tool, arguments: arguments)
+      toolName: tool, arguments: arguments, measure: side)
     let context = "\(side.rawValue) \(source?.rawValue ?? "catalog") \(tool)"
     try #require(response.status == expectedStatus, "Unexpected HTTP result for \(context)")
     #expect(response.data.count <= 128 * 1024)

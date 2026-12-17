@@ -130,7 +130,7 @@ struct LiveNodeIntegrationTests {
         policyStore: env.policyStore, tccChecker: env.tcc, tokenCodec: codec,
         messages: backend, photos: backend, notes: backend, voiceMemos: backend, contacts: backend,
         immich: CloudFixtureImmich(
-          jpeg: try MCPTestFixtures.makeSyntheticJPEGData(width: 24, height: 32)))
+          jpeg: try MCPTestFixtures.makeSyntheticJPEGData(width: 24, height: 32, warm: true)))
     } else {
       service = LiveReadModelService(
         policyStore: env.policyStore, tccChecker: env.tcc, tokenCodec: codec,
@@ -198,8 +198,9 @@ struct LiveNodeIntegrationTests {
     if originalsOnly {
       let endpoint = try #require(URL(string: mcpResource))
       let probe = CloudOriginalSourceProbe(
-        client: bridgeClient, deviceId: deviceId, http: http, mcpURL: endpoint)
-      try await probe.verify(clientId: clientId, accessToken: accessToken)
+        client: bridgeClient, deviceId: deviceId, http: http, mcpURL: endpoint,
+        accessToken: accessToken)
+      try await probe.verify(clientId: clientId)
       await tunnel.stop()
       return
     }

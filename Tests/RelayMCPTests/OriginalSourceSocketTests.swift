@@ -36,9 +36,14 @@ struct LocalSourceSession {
     _ tool: String, _ source: MCPSource? = nil, id: String? = nil, query: String? = nil,
     denied: Bool = false
   ) async throws -> MCPJSONValue {
-    var args: [String: String] = [:]
+    var args: [String: Any] = [:]
     if let source { args["source"] = source.rawValue }
-    if let id { args["id"] = id }
+    if tool == "photos_contact_sheet" {
+      args["limit"] = 1
+      if let id { args["ids"] = [id] }
+    } else if let id {
+      args["id"] = id
+    }
     if let query {
       args["query"] = query
     } else if tool == "items_search", let source {
@@ -67,7 +72,7 @@ struct LocalSourceSession {
 
   /// Exactly one small request outstanding. Never wait for EOF or block a Swift
   /// executor waiting for pipe capacity. A missing reply fails within five seconds.
-  private func exchange(_ tool: String, _ args: [String: String]) async throws -> MCPJSONValue {
+  private func exchange(_ tool: String, _ args: [String: Any]) async throws -> MCPJSONValue {
     let frame = try JSONSerialization.data(
       withJSONObject: [
         "jsonrpc": "2.0", "method": "tools/call", "id": 1,
@@ -121,6 +126,17 @@ struct LocalSourceSession {
       if preview {
         try SourceProbeChecks.preview(image, source: source)
       }
+      try await verifySheets(source, id: id, denied: !preview)
+    }
+  }
+
+  // An omitted ID asks for recent photos and must obey the same preview grant.
+  func verifySheets(_ source: MCPSource, id: String, denied: Bool) async throws {
+    for requested in [id, nil] {
+      let sheet = try await call("photos_contact_sheet", source, id: requested, denied: denied)
+      if !denied {
+        try SourceProbeChecks.contactSheet(sheet, source: source, id: requested)
+      }
     }
   }
 
@@ -143,7 +159,7 @@ struct OriginalSourceSocketTests {
       tokenCodec: MCPTokenCodec(key: SymmetricKey(size: .bits256)),
       messages: backend, photos: backend, notes: backend, voiceMemos: backend, contacts: backend,
       immich: CloudFixtureImmich(
-        jpeg: try MCPTestFixtures.makeSyntheticJPEGData(width: 24, height: 32)))
+        jpeg: try MCPTestFixtures.makeSyntheticJPEGData(width: 24, height: 32, warm: true)))
     let dir = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -188,6 +204,7 @@ struct OriginalSourceSocketTests {
           _ = try await outsider.call("item_read", source, id: id, denied: true)
           if images.contains(source) {
             _ = try await outsider.call("photo_preview", source, id: id, denied: true)
+            try await outsider.verifySheets(source, id: id, denied: true)
           }
         }
       }
@@ -195,6 +212,9 @@ struct OriginalSourceSocketTests {
       try await owner.verifyCatalog([])
       for (source, id) in ids {
         _ = try await owner.call("item_read", source, id: id, denied: true)
+        if images.contains(source) {
+          try await owner.verifySheets(source, id: id, denied: true)
+        }
       }
       // Re-enabling reads alone must not restore previews or resurrect earlier IDs.
       try env.policyStore.update { try $0.setLocalReadSources(allowed, for: ownerID) }
@@ -215,6 +235,20 @@ struct OriginalSourceSocketTests {
     try await second.verifyRead(.notes, id: secondNote, preview: false)
     _ = try await first.call("item_read", .notes, id: secondNote, denied: true)
     _ = try await second.call("item_read", .notes, id: firstNote, denied: true)
+    // Both grants can render the same libraries. Each must still reject the other's IDs.
+    let shared: Set<MCPSource> = [.photos, .immich]
+    try env.policyStore.update {
+      try $0.setLocalReadSources(shared, for: firstID, previews: shared)
+      try $0.setLocalReadSources(shared, for: secondID, previews: shared)
+    }
+    for source in shared {
+      let own = try await first.list(source)
+      let peer = try await second.list(source)
+      try await first.verifySheets(source, id: own, denied: false)
+      try await second.verifySheets(source, id: peer, denied: false)
+      _ = try await first.call("photos_contact_sheet", source, id: peer, denied: true)
+      _ = try await second.call("photos_contact_sheet", source, id: own, denied: true)
+    }
     first.close()
     second.close()
     unknown.close()

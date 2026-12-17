@@ -17,7 +17,9 @@ enum MCPTestFixtures {
     return dir
   }
 
-  static func makeSyntheticJPEGData(width: Int = 32, height: Int = 24) throws -> Data {
+  static func makeSyntheticJPEGData(width: Int = 32, height: Int = 24, warm: Bool = false) throws
+    -> Data
+  {
     let colorSpace = CGColorSpaceCreateDeviceRGB()
     let bitmapInfo = CGImageAlphaInfo.noneSkipLast.rawValue
     guard
@@ -33,7 +35,7 @@ enum MCPTestFixtures {
     else {
       throw NSError(domain: "MCPServerTests", code: 1)
     }
-    ctx.setFillColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1.0)
+    ctx.setFillColor(red: warm ? 0.8 : 0.2, green: 0.5, blue: warm ? 0.2 : 0.8, alpha: 1.0)
     ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
     guard let image = ctx.makeImage() else {
       throw NSError(domain: "MCPServerTests", code: 2)
