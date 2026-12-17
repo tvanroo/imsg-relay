@@ -342,3 +342,69 @@ extension CallHistoryReaderTests {
     }
   }
 }
+
+#if os(macOS)
+  extension CallHistoryReaderTests {
+    @Test func queuedVoicemailChecksFollowOnlySuccessfulLookups() async throws {
+      let fixture = try VoicemailFixture()
+      defer { fixture.cleanup() }
+      let voicemail = CallHistoryVoicemail.backed(by: fixture.source, transcripts: fixture.texts)
+      let links = MCPAuthorizationChecks()
+      let text = MCPAuthorizationChecks()
+      let absent = MCPAuthorizationChecks()
+      let ids = try MCPReadBudget.$checks.withValue(links) {
+        try voicemail.identities([fixture.call])
+      }
+      #expect(ids[fixture.call] == fixture.id)
+      let result = try MCPReadBudget.$checks.withValue(text) {
+        try voicemail.text(fixture.call, fixture.id)
+      }
+      #expect(result?.contains("Synthetic Apple text") == true)
+      try MCPReadBudget.$checks.withValue(absent) {
+        let missing = try voicemail.identities([Self.incoming])
+        let unrelated = try voicemail.text(fixture.call, "unrelated")
+        #expect(missing.isEmpty)
+        #expect(unrelated == nil)
+      }
+      try await links.verify()
+      try await text.verify()
+      try ReaderFixture.database(
+        fixture.source.database, "UPDATE ZSTOREDMESSAGE SET ZISSENSITIVE=1")
+      await #expect(throws: MCPErrorPayload.serviceUnavailable()) { try await links.verify() }
+      await #expect(throws: MCPErrorPayload.serviceUnavailable()) { try await text.verify() }
+      try await absent.verify()
+      #expect(try voicemail.text(fixture.call, fixture.id) == nil)
+    }
+
+    @Test func queuedCallDetailExpiresWhenOnlyVoicemailIsDeleted() async throws {
+      let fixture = try VoicemailFixture()
+      defer { fixture.cleanup() }
+      defer { try? FileManager.default.removeItem(at: directory) }
+      try seed()
+      try ReaderFixture.database(
+        url, "UPDATE ZCALLRECORD SET ZUNIQUE_ID='\(fixture.call)' WHERE Z_PK=1")
+      let reader = CallHistoryReader(
+        url: url, voicemail: .backed(by: fixture.source, transcripts: fixture.texts))
+      let request = ReaderFixture.request(
+        .callHistory, ids: ["phone"], fields: ["incoming", "voicemail"], full: true,
+        query: "voicemail")
+      let page = try await reader.page(request)
+      let key = try #require(page.records.first?.rawRecordKey)
+      let checks = MCPAuthorizationChecks()
+      let record = try await MCPReadBudget.$checks.withValue(checks) {
+        try await reader.read(rawRecordKey: key, request: request)
+      }
+      guard case .callHistory(_, _, _, _, _, let text)? = record?.payload else {
+        Issue.record("Expected a linked synthetic voicemail")
+        return
+      }
+      #expect(text?.contains("Synthetic Apple text") == true)
+      try await checks.verify()
+      let before = try ReaderPrivacy.snapshot([url])
+      try ReaderFixture.database(fixture.source.database, "DELETE FROM ZSTOREDMESSAGE")
+      #expect(try ReaderPrivacy.snapshot([url]) == before)
+      await #expect(throws: MCPErrorPayload.serviceUnavailable()) { try await checks.verify() }
+      #expect(try await reader.read(rawRecordKey: key, request: request) == nil)
+    }
+  }
+#endif

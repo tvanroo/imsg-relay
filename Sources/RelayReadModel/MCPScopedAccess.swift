@@ -69,6 +69,9 @@ public final class MCPAuthorizationChecks: @unchecked Sendable {
 
   private let lock = NSLock()
   private var checks: [MCPSource: Check] = [:]
+  // Keep the input versions for this reply only. A source can move an item out of
+  // scope while a finished reply waits for authorization, encryption or stdout.
+  private var inputs: [@Sendable () async throws -> Void] = []
 
   public init() {}
 
@@ -77,6 +80,30 @@ public final class MCPAuthorizationChecks: @unchecked Sendable {
     selection: MCPResourceSelection? = nil
   ) {
     lock.withLock { checks[source] = Check(checker: checker, source: source, selection: selection) }
+  }
+
+  func requireSnapshot(_ urls: [URL], matching version: String) {
+    requireInput {
+      guard try ReaderPrivacy.snapshot(urls) == version else { throw ReaderError.busy }
+    }
+  }
+
+  func requireInput(_ validate: @escaping @Sendable () async throws -> Void) {
+    lock.withLock { inputs.append(validate) }
+  }
+
+  func verifyInputs() async throws {
+    let pending = lock.withLock { inputs }
+    for validate in pending {
+      try Task.checkCancellation()
+      do {
+        try await validate()
+      } catch {
+        try Task.checkCancellation()
+        // Ordinary library changes invalidate a read without requiring a new grant.
+        throw MCPErrorPayload.serviceUnavailable()
+      }
+    }
   }
 
   func verify() async throws {
@@ -89,6 +116,7 @@ public final class MCPAuthorizationChecks: @unchecked Sendable {
         throw MCPErrorPayload.tccRequired()
       }
     }
+    try await verifyInputs()
   }
 }
 

@@ -86,7 +86,7 @@ extension MCPServer {
       try MCPToolCatalog.validateOutput(
         structured, for: .sourcesList, revision: caller.catalogRevision)
       return try makeNonMediaSuccessEnvelope(
-        id: id,
+        id: id, remote: caller.isRemote,
         structuredContent: structured,
         protocolVersion: protocolVersion
       )
@@ -102,7 +102,7 @@ extension MCPServer {
       try MCPToolCatalog.validateOutput(
         structured, for: .itemsList, revision: caller.catalogRevision)
       return try makeNonMediaSuccessEnvelope(
-        id: id,
+        id: id, remote: caller.isRemote,
         structuredContent: structured,
         protocolVersion: protocolVersion
       )
@@ -118,7 +118,7 @@ extension MCPServer {
       try MCPToolCatalog.validateOutput(
         structured, for: .itemsSearch, revision: caller.catalogRevision)
       return try makeNonMediaSuccessEnvelope(
-        id: id,
+        id: id, remote: caller.isRemote,
         structuredContent: structured,
         protocolVersion: protocolVersion
       )
@@ -133,7 +133,7 @@ extension MCPServer {
       try MCPToolCatalog.validateOutput(
         structured, for: .itemRead, revision: caller.catalogRevision)
       return try makeNonMediaSuccessEnvelope(
-        id: id,
+        id: id, remote: caller.isRemote,
         structuredContent: structured,
         protocolVersion: protocolVersion
       )
@@ -188,19 +188,29 @@ extension MCPServer {
 
   private func makeNonMediaSuccessEnvelope(
     id: MCPJSONValue,
+    remote: Bool,
     structuredContent: MCPJSONValue,
     protocolVersion: MCPProtocolVersion
   ) throws -> MCPJSONValue {
+    // The gateway replaces the tunnel UUID with the original client ID. Its 128 UTF-16
+    // units may each need a six-byte JSON escape, plus quotes. Allow the larger profile
+    // even if the Mac saw a legacy request. Leave local responses at their exact limit.
+    var limit = Self.maxNonMediaResponseBytes
+    if remote {
+      limit -= max(0, 128 * 6 + 2 - (try id.serializedByteCount()))
+      if protocolVersion != .v20260728 { limit -= #","resultType":"complete""#.utf8.count }
+    }
     // Re-encode both representations after each reduction. A byte slice would corrupt JSON,
     // split Unicode scalars, or leave the original text in one of the two representations.
     var candidate = structuredContent
     while true {
       let envelope = try nonMediaEnvelope(
         id: id, value: candidate, protocolVersion: protocolVersion)
-      guard try envelope.serializedByteCount() > Self.maxNonMediaResponseBytes else {
-        return envelope
-      }
+      let size = try envelope.serializedByteCount()
+      guard size > limit else { return envelope }
       guard let reduced = Self.reducingText(in: candidate) else {
+        // For fixed fields the gateway still checks the actual final encoding.
+        if size <= Self.maxNonMediaResponseBytes { return envelope }
         throw MCPErrorPayload.resultTooLarge()
       }
       candidate = reduced

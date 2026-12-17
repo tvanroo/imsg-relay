@@ -117,6 +117,7 @@ struct WhatsAppReader: SQLiteAccessProbing {
         break
       }
     }
+    MCPReadBudget.checks?.requireSnapshot([url, appInfo], matching: snapshot)
     try checkSnapshot(snapshot)
     try request.checkDeadline()
     return MCPScopedPage(records: records, nextCursor: next, snapshot: snapshot)
@@ -137,6 +138,7 @@ struct WhatsAppReader: SQLiteAccessProbing {
     guard rows.count == 1, let row = rows.first, let record = Self.record(row, chats: chats),
       record.rawRecordKey == rawRecordKey
     else { return nil }
+    MCPReadBudget.checks?.requireSnapshot([url, appInfo], matching: before)
     try checkSnapshot(before)
     try request.checkDeadline()
     return record

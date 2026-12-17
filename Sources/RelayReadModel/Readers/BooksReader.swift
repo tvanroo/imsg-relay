@@ -213,6 +213,7 @@ struct BooksReader: MCPScopedSourceReading {
       }
     }
     try request.checkDeadline()
+    MCPReadBudget.checks?.requireSnapshot(urls, matching: snapshot)
     guard try ReaderPrivacy.snapshot(urls) == snapshot else { throw ReaderError.busy }
     return MCPScopedPage(records: output, nextCursor: next, snapshot: snapshot)
   }

@@ -61,6 +61,7 @@ struct MCPScopedReads: Sendable {
     let generation: UUID
     let deadline: ContinuousClock.Instant
     let contacts: Bool
+    let checks: MCPAuthorizationChecks
   }
 
   private func access(_ source: MCPSource, caller: MCPCallerKind) async throws -> Access {
@@ -81,7 +82,8 @@ struct MCPScopedReads: Sendable {
     if contacts { MCPReadBudget.checks?.require(checker, source: .contacts) }
     return Access(
       reader: reader, selection: selection, version: current.policyVersion,
-      generation: generation, deadline: deadline, contacts: contacts)
+      generation: generation, deadline: deadline, contacts: contacts,
+      checks: MCPReadBudget.checks ?? MCPAuthorizationChecks())
   }
 
   private func recheck(_ access: Access, request: MCPScopedReadRequest, caller: MCPCallerKind)
@@ -98,6 +100,7 @@ struct MCPScopedReads: Sendable {
       !access.contacts || current.isAllowed(source: .contacts, for: caller),
       current.effectiveSelection(for: caller, source: request.source) == request.selection
     else { throw MCPErrorPayload.consentChanged() }
+    try await access.checks.verifyInputs()
     try request.checkDeadline()
   }
 
@@ -128,7 +131,9 @@ struct MCPScopedReads: Sendable {
     try request.checkDeadline()
     let page: MCPScopedPage
     do {
-      page = try await access.reader.page(request)
+      page = try await MCPReadBudget.$checks.withValue(access.checks) {
+        try await access.reader.page(request)
+      }
     } catch let error as MCPErrorPayload {
       throw error
     } catch ReaderError.invalid where seek != nil {
@@ -193,7 +198,9 @@ struct MCPScopedReads: Sendable {
     try request.checkDeadline()
     let record: NormalizedSourceRecord?
     do {
-      record = try await access.reader.read(rawRecordKey: key, request: request)
+      record = try await MCPReadBudget.$checks.withValue(access.checks) {
+        try await access.reader.read(rawRecordKey: key, request: request)
+      }
     } catch ReaderError.busy {
       throw MCPErrorPayload.serviceUnavailable()
     } catch {

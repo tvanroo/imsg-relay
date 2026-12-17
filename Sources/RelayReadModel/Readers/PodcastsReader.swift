@@ -123,6 +123,7 @@ struct PodcastsReader: MCPScopedSourceReading {
     }
     try request.checkDeadline()
     guard try ReaderPrivacy.snapshot([library]) == snapshot else { throw ReaderError.busy }
+    MCPReadBudget.checks?.requireSnapshot([library], matching: snapshot)
     return MCPScopedPage(records: results, nextCursor: next, snapshot: snapshot)
   }
 
@@ -186,6 +187,7 @@ struct PodcastsReader: MCPScopedSourceReading {
     let data = try ReaderPrivacy.data(file, maxBytes: PodcastsTTML.maxBytes)
     let text = PodcastsTTML.text(data, deadline: request.deadline)
     guard try ReaderPrivacy.snapshot([file]) == before else { return nil }
+    if text != nil { MCPReadBudget.checks?.requireSnapshot([file], matching: before) }
     return text
   }
 }

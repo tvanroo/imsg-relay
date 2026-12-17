@@ -352,3 +352,51 @@ extension MailReaderTests {
     #expect(try await f.reader.page(f.full).records.count == 2)
   }
 }
+
+extension MailReaderTests {
+  @Test func queuedMailChecksOnlyTheBodyItUses() async throws {
+    let f = try await Fixture()
+    defer { try? FileManager.default.removeItem(at: f.root) }
+    try f.write("Content-Type: text/plain\r\n\r\nApproved")
+    let list = MCPAuthorizationChecks()
+    let page = try await MCPReadBudget.$checks.withValue(list) { try await f.reader.page(f.full) }
+    let key = try #require(page.records.first?.rawRecordKey)
+    let detail = MCPAuthorizationChecks()
+    let text = try await MCPReadBudget.$checks.withValue(detail) { try await f.lookup(key) }
+    #expect(text?.contains("Approved") == true)
+    try await detail.verify()
+    try FileManager.default.removeItem(at: f.file)
+    try await list.verify()
+    await #expect(throws: MCPErrorPayload.serviceUnavailable()) { try await detail.verify() }
+  }
+
+  @Test func moveWhileQueuedWithholdsListAndBody() async throws {
+    let f = try await Fixture()
+    defer { try? FileManager.default.removeItem(at: f.root) }
+    try f.write("Content-Type: text/plain\r\n\r\nApproved")
+    let listChecks = MCPAuthorizationChecks()
+    let page = try await MCPReadBudget.$checks.withValue(listChecks) {
+      try await f.reader.page(ReaderFixture.request(.mail, ids: [f.inbox]))
+    }
+    let key = try #require(page.records.first?.rawRecordKey)
+    let bodyChecks = MCPAuthorizationChecks()
+    let body = try await MCPReadBudget.$checks.withValue(bodyChecks) {
+      try await f.lookup(key)
+    }
+    #expect(body?.contains("Approved") == true)
+    try await listChecks.verify()
+    try await bodyChecks.verify()
+
+    try ReaderFixture.database(f.index, "UPDATE messages SET mailbox=2 WHERE ROWID=12345")
+    #expect(try await f.reader.resources().count == 2)
+    for checks in [listChecks, bodyChecks] {
+      await #expect(throws: MCPErrorPayload.serviceUnavailable()) { try await checks.verify() }
+    }
+    let freshChecks = MCPAuthorizationChecks()
+    let fresh = try await MCPReadBudget.$checks.withValue(freshChecks) {
+      try await f.reader.page(f.full)
+    }
+    #expect(fresh.records.count == 1)
+    try await freshChecks.verify()
+  }
+}

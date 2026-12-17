@@ -115,7 +115,9 @@ struct LiveNodeIntegrationTests {
     let server = MCPServer(service: service, policyStore: env.policyStore)
     let policySnap = try env.policyStore.update {
       $0.remote = expanded.union([.notes, .messages, .photos])
-      $0.folderBookmarks = [fixtures.included: Data("local".utf8)]
+      $0.folderBookmarks = [
+        fixtures.oauthResource: Data("oauth".utf8), fixtures.directResource: Data("direct".utf8),
+      ]
       $0.localContentSources = expanded
       $0.remoteContentSources = expanded
     }
@@ -231,14 +233,25 @@ struct LiveNodeIntegrationTests {
     let allGrants = try await bridgeClient.listGrants(deviceId: deviceId)
     let direct = try #require(allGrants.first { $0.clientId != clientId && $0.pendingApproval })
     try #require(direct.pendingApproval)
-    let oauthIDs = try await verifyGrant(
-      bridgeClient: bridgeClient, policyStore: env.policyStore, deviceId: deviceId,
-      pending: oauth, http: http, mcpURL: url, bearer: accessToken, fixtures: fixtures)
-    let directIDs = try await verifyGrant(
-      bridgeClient: bridgeClient, policyStore: env.policyStore, deviceId: deviceId,
-      pending: direct, http: http, mcpURL: url, bearer: directBearer, fixtures: fixtures,
-      otherIDs: oauthIDs)
-    #expect(directIDs.count == 7)
+    let oauthProbe = CloudGrantProbe(
+      client: bridgeClient, policyStore: env.policyStore, deviceId: deviceId, http: http,
+      mcpURL: url, bearer: accessToken, fixtures: fixtures, side: .oauth)
+    let directProbe = CloudGrantProbe(
+      client: bridgeClient, policyStore: env.policyStore, deviceId: deviceId, http: http,
+      mcpURL: url, bearer: directBearer, fixtures: fixtures, side: .direct)
+    let approvedOAuth = try await oauthProbe.approve(oauth)
+    let approvedDirect = try await directProbe.approve(direct)
+
+    // Keep both grants live throughout the swap. Stale handles could otherwise
+    // produce false positives even if grant isolation were broken.
+    let oauthIDs = try await oauthProbe.verifyFull()
+    let directIDs = try await directProbe.verifyFull()
+    try await oauthProbe.reject(directIDs)
+    try await directProbe.reject(oauthIDs)
+    try await oauthProbe.verifyReads(oauthIDs)
+    try await directProbe.verifyReads(directIDs)
+    try await oauthProbe.narrowAndRestore(approvedOAuth, ids: oauthIDs)
+    try await directProbe.narrowAndRestore(approvedDirect, ids: directIDs)
 
     // Revoking the direct connection must leave the OAuth grant usable.
     try await bridgeClient.revokeGrant(deviceId: deviceId, grantId: direct.grantId)
@@ -399,85 +412,5 @@ extension LiveNodeIntegrationTests {
     let accessToken = try #require(tokJSON["access_token"] as? String)
 
     return (clientId, accessToken)
-  }
-
-  private func verifyGrant(
-    bridgeClient: LiveCloudBridgeClient, policyStore: MCPPolicyStore, deviceId: String,
-    pending: CloudAuthorizedGrant, http: NoRedirectHTTPSession, mcpURL: URL, bearer: String,
-    fixtures: CloudScopeFixtures, otherIDs: [MCPSource: String] = [:]
-  ) async throws -> [MCPSource: String] {
-    let expanded = CloudScopeFixtures.sources
-    try #require(pending.sources.isDisjoint(with: expanded))
-    func request(
-      _ tool: String, _ source: MCPSource, id: String? = nil,
-      query: String? = nil, expectedStatus: Int = 200
-    ) async throws -> MCPJSONValue {
-      var arguments: [String: Any] = ["source": source.rawValue]
-      if let id { arguments["id"] = id }
-      if let query { arguments["query"] = query }
-      let response = try await callRemoteMCP(
-        http: http, mcpURL: mcpURL, bearer: bearer, method: "tools/call",
-        toolName: tool, arguments: arguments)
-      try #require(
-        response.status == expectedStatus, "Unexpected HTTP result for \(source.rawValue) \(tool)")
-      #expect(response.data.count <= 128 * 1024)
-      let text = String(decoding: response.data, as: UTF8.self)
-      for forbidden in [
-        "excluded-", "synthetic-key-", fixtures.included, fixtures.excluded, "RestrictedNote",
-        "HiddenCaller",
-      ] {
-        #expect(!text.contains(forbidden))
-      }
-      return try MCPJSONValue.parse(text)
-    }
-
-    for source in expanded {
-      let denied = try await request("items_list", source, expectedStatus: 400)
-      #expect(denied["error"]?["code"] == .int(-32602))
-      #expect(denied["result"] == nil)
-    }
-    let full = try await approveTestGrant(pending, deviceId: deviceId, client: bridgeClient)
-    for source in expanded {
-      let unbound = try await request("items_list", source)
-      #expect(unbound["result"]?["isError"] == .bool(true))
-      #expect(unbound["result"]?["structuredContent"] == nil)
-    }
-    let assistant = MCPAssistantIdentity.remote(deviceID: deviceId, grantID: full.grantId)
-    try policyStore.setSelections(
-      fixtures.selections(full: true), for: assistant, grantRevision: full.grantRevision)
-    var ids: [MCPSource: String] = [:]
-    for source in expanded {
-      let listing = try await request("items_list", source)
-      let items = try #require(listing["result"]?["structuredContent"]?["items"]?.arrayValue)
-      try #require(items.count == 1)
-      let title = "visible-" + source.rawValue
-      #expect(items.first?["title"] == .string(title))
-      let id = try #require(items.first?["id"]?.stringValue)
-      ids[source] = id
-      let detail = try await request("item_read", source, id: id)
-      #expect(try detail.serializedString().contains("payload-" + title))
-      if let other = otherIDs[source] {
-        let denied = try await request("item_read", source, id: other)
-        #expect(denied["result"]?["isError"] == .bool(true))
-        #expect(try !denied.serializedString().contains("payload-"))
-      }
-    }
-    let reduced = try await bridgeClient.updateGrant(
-      deviceId: deviceId, grantId: full.grantId, grantRevision: full.grantRevision,
-      catalogRevision: 2, sources: full.sources, contentSources: [])
-    try policyStore.setSelections(
-      fixtures.selections(full: false), for: assistant, grantRevision: reduced.grantRevision)
-    for (source, id) in ids {
-      let denied = try await request("item_read", source, id: id)
-      #expect(denied["result"]?["isError"] == .bool(true))
-      #expect(try !denied.serializedString().contains("payload-"))
-      let title = "visible-" + source.rawValue
-      let metadata = try await request("items_search", source, query: title)
-      #expect(try metadata.serializedString().contains(title))
-      #expect(try !metadata.serializedString().contains("payload-"))
-      let body = try await request("items_search", source, query: "payload")
-      #expect(body["result"]?["structuredContent"]?["items"]?.arrayValue == [])
-    }
-    return ids
   }
 }

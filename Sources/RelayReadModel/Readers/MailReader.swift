@@ -75,6 +75,7 @@ struct MailReader: SQLiteAccessProbing {
     guard try ReaderPrivacy.snapshot([index]) == snapshot else {
       throw MCPErrorPayload.cursorInvalid()
     }
+    MCPReadBudget.checks?.requireSnapshot([index], matching: snapshot)
     return MCPScopedPage(records: records, nextCursor: nextCursor, snapshot: snapshot)
   }
 
@@ -98,10 +99,19 @@ struct MailReader: SQLiteAccessProbing {
 
     try request.checkDeadline()
     var body: String?
-    if let bytes = box.messageBytes(id, under: root) {
+    if let file = box.messageFile(id, under: root),
+      let version = try? ReaderPrivacy.fileVersion(file),
+      let bytes = try? ReaderPrivacy.data(file, maxBytes: 2 * 1024 * 1024)
+    {
       do {
         body = try MailMIME.extract(
           bytes, messageID: envelope.messageID, sender: envelope.sender, deadline: request.deadline)
+        if body != nil {
+          guard (try? ReaderPrivacy.fileVersion(file)) == version else { return nil }
+          MCPReadBudget.checks?.requireInput {
+            guard try ReaderPrivacy.fileVersion(file) == version else { throw ReaderError.busy }
+          }
+        }
       } catch MailMIME.Failure.protectedMessage {
         return nil
       } catch MailMIME.Failure.malformed {
@@ -111,6 +121,7 @@ struct MailReader: SQLiteAccessProbing {
     try request.checkDeadline()
     // Covers moves, deletions and index replacements while decoding outside SQLite.
     guard try ReaderPrivacy.snapshot([index]) == snapshot else { return nil }
+    MCPReadBudget.checks?.requireSnapshot([index], matching: snapshot)
     return envelope.record(body: body)
   }
 }
@@ -344,7 +355,7 @@ private struct MailBox {
     displayTitle = "\(folders.joined(separator: " › ")) · \(account.prefix(8))"
   }
 
-  func messageBytes(_ rowID: Int64, under root: URL) -> Data? {
+  func messageFile(_ rowID: Int64, under root: URL) -> URL? {
     var box = root.appendingPathComponent(account)
     for name in folders { box.appendPathComponent(name + ".mbox") }
     #if os(macOS)
@@ -386,8 +397,7 @@ private struct MailBox {
           return nil
         }
       }
-      guard let match else { return nil }
-      return try? ReaderPrivacy.data(match, maxBytes: 2 * 1024 * 1024)
+      return match
     #else
       return nil
     #endif

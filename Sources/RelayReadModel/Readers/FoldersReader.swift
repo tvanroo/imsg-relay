@@ -76,6 +76,7 @@
       }
 
       var records = [NormalizedSourceRecord]()
+      var returned = [Key]()
       var examined = 0
       while ids.indices.contains(position.root) && examined < 250 && records.count < request.limit {
         try request.checkDeadline()
@@ -94,6 +95,7 @@
               request.query.map({ result.matchesLiteralQuery($0) }) ?? true
             {
               records.append(result)
+              returned.append(Key(root: id, path: path, stamp: entry.stamp))
             }
             return examined < 250 && records.count < request.limit
           }
@@ -124,6 +126,7 @@
       let next =
         position.root == ids.count ? nil : try JSONEncoder().encode(position).base64EncodedString()
       guard (next?.utf8.count ?? 0) <= 16384 else { throw ReaderError.tooLarge }
+      requireCurrent(returned, request: request)
       return MCPScopedPage(records: records, nextCursor: next, snapshot: snapshot)
     }
 
@@ -135,11 +138,35 @@
         let key = try? JSONDecoder().decode(Key.self, from: data),
         request.selection.resourceIDs.contains(key.root), !key.path.isEmpty
       else { return nil }
-      return try await FoldersWorker.run(request) {
+      let result: NormalizedSourceRecord? = try await FoldersWorker.run(request) {
         try access.withRoot(key.root, in: request.selection) { root in
           guard let entry = root.descendant(key.path), !entry.isDirectory, entry.stamp == key.stamp
           else { return nil }
           return try record(key.root, key.path, entry, request: request, detail: true)
+        }
+      }
+      if result != nil { requireCurrent([key], request: request) }
+      return result
+    }
+
+    // Reopen only the returned paths under their original bookmarks. Keep neither a
+    // directory descriptor nor a live security scope while the reply is queued.
+    private func requireCurrent(_ keys: [Key], request: MCPScopedReadRequest) {
+      guard let checks = MCPReadBudget.checks, !keys.isEmpty else { return }
+      let groups = Dictionary(grouping: keys, by: \.root)
+      checks.requireInput { [access] in
+        try await FoldersWorker.run(request) {
+          for (id, entries) in groups {
+            try request.checkDeadline()
+            try access.withRoot(id, in: request.selection) { root in
+              for key in entries {
+                try request.checkDeadline()
+                guard let entry = root.descendant(key.path), !entry.isDirectory,
+                  entry.stamp == key.stamp, entry.isCurrent
+                else { throw ReaderError.busy }
+              }
+            }
+          }
         }
       }
     }

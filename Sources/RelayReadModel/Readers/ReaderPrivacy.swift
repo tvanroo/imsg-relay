@@ -120,16 +120,23 @@ enum ReaderPrivacy {
           parts.append("-")
           continue
         }
-        #if os(macOS)
-          let time = info.st_mtimespec
-        #else
-          let time = info.st_mtim
-        #endif
-        parts.append(
-          "\(info.st_dev),\(info.st_ino),\(info.st_size),\(time.tv_sec),\(time.tv_nsec)")
+        parts.append(version(info))
       }
     }
     return key(parts.joined(separator: ":"))
+  }
+
+  static func fileVersion(_ url: URL) throws -> String {
+    version(try regularFile(url))
+  }
+
+  private static func version(_ info: stat) -> String {
+    #if os(macOS)
+      let time = info.st_mtimespec
+    #else
+      let time = info.st_mtim
+    #endif
+    return "\(info.st_dev),\(info.st_ino),\(info.st_size),\(time.tv_sec),\(time.tv_nsec)"
   }
 
   static func regularFile(_ url: URL) throws -> stat {

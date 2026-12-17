@@ -86,6 +86,36 @@
       #expect(detail?.payload == .folders(format: "text", text: "demo", pageRange: nil))
     }
 
+    @Test func queuedFolderReplyRechecksReturnedFilesAndReleasesScopes() async throws {
+      let roots = try Roots()
+      let reader = roots.reader()
+      let file = roots.vault.appendingPathComponent("Journal.md")
+      let other = roots.vault.appendingPathComponent("Another.md")
+      try Data("visible".utf8).write(to: file)
+      try Data("unmatched".utf8).write(to: other)
+      let list = MCPAuthorizationChecks()
+      let page = try await MCPReadBudget.$checks.withValue(list) {
+        try await reader.page(request(query: "Journal"))
+      }
+      let item = try #require(page.records.first)
+      let detail = MCPAuthorizationChecks()
+      let result = try await MCPReadBudget.$checks.withValue(detail) {
+        try await reader.read(rawRecordKey: item.rawRecordKey, request: request(full: true))
+      }
+      #expect(result != nil)
+      #expect(roots.openings.active == 0)
+      try Data("different".utf8).write(to: other, options: .atomic)
+      try await list.verify()
+      try await detail.verify()
+      #expect(roots.openings.active == 0)
+      try FileManager.default.moveItem(
+        at: file, to: roots.other.appendingPathComponent("Journal.md"))
+      for checks in [list, detail] {
+        await #expect(throws: MCPErrorPayload.serviceUnavailable()) { try await checks.verify() }
+        #expect(roots.openings.active == 0)
+      }
+    }
+
     @Test func scopeAndIdentity() async throws {
       let roots = try Roots()
       let reader = roots.reader()

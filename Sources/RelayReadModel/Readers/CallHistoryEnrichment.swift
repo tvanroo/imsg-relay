@@ -54,16 +54,34 @@ struct CallHistoryVoicemail: Sendable {
 
   static var live: Self {
     #if os(macOS)
-      Self(
-        identities: { try VoicemailSource.live.identities(callIDs: $0) },
-        text: { callID, expectedID in
-          guard let message = try VoicemailSource.live.entry(callID: callID),
-            message.id == expectedID
-          else { return nil }
-          return VoicemailTranscripts.shared.text(for: message)
-        })
+      backed(by: .live, transcripts: .shared)
     #else
       .disabled
     #endif
   }
+
+  #if os(macOS)
+    // The voicemail store can change independently of the call register while
+    // a reply is queued. Optional misses must not invalidate ordinary calls.
+    static func backed(by source: VoicemailSource, transcripts: VoicemailTranscripts) -> Self {
+      let urls = [source.database]
+      return Self(
+        identities: { ids in
+          let version = try MCPReadBudget.checks.map { _ in try ReaderPrivacy.snapshot(urls) }
+          let links = try source.identities(callIDs: ids)
+          if !links.isEmpty, let version {
+            MCPReadBudget.checks?.requireSnapshot(urls, matching: version)
+          }
+          return links
+        },
+        text: { callID, expectedID in
+          let version = try MCPReadBudget.checks.map { _ in try ReaderPrivacy.snapshot(urls) }
+          guard let message = try source.entry(callID: callID), message.id == expectedID,
+            let text = transcripts.text(for: message)
+          else { return nil }
+          if let version { MCPReadBudget.checks?.requireSnapshot(urls, matching: version) }
+          return text
+        })
+    }
+  #endif
 }

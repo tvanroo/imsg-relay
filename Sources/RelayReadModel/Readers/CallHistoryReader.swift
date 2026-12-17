@@ -139,6 +139,7 @@ struct CallHistoryReader: SQLiteAccessProbing {
     else {
       throw MCPErrorPayload.consentChanged()
     }
+    MCPReadBudget.checks?.requireSnapshot([url], matching: snapshot)
     try request.checkDeadline()
   }
 

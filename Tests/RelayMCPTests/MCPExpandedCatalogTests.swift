@@ -215,6 +215,50 @@ struct MCPExpandedCatalogTests {
     }
   }
 
+  @Test(
+    "Cloud projection leaves room for the gateway to restore an escaped client ID",
+    arguments: MCPProtocolVersion.allCases)
+  func gatewayBoundary(version: MCPProtocolVersion) async throws {
+    let caller = MCPCallerKind.remote(
+      grantID: grant, approvedSources: [.mail], previewAllowed: false, deviceID: device,
+      contentSources: [.mail], catalogRevision: .expanded, grantRevision: 1)
+    let bridgeID = MCPJSONValue.string(UUID().uuidString)
+    func reply(_ length: Int) async throws -> MCPJSONValue {
+      let items = (0..<25).map { index in
+        MCPSummaryItem(
+          source: .mail, id: "\(itemID)_\(index)", when: nil,
+          title: String(repeating: "\u{0001}", count: 110),
+          snippet: String(repeating: "\u{0001}", count: length), hasPreview: false)
+      }
+      let server = MCPServer(service: SyntheticCatalogReader(rows: items), caller: caller)
+      return try await MCPTestFixtures.callServer(
+        server,
+        request: [
+          "jsonrpc": .string("2.0"), "id": bridgeID, "method": .string("tools/call"),
+          "params": .object([
+            "name": .string("items_list"),
+            "arguments": .object(["source": .string("mail"), "limit": .int(25)]),
+          ]),
+        ])
+    }
+    let initial = try await reply(0)
+    // Each control character costs six bytes as structured content and seven in the text copy.
+    let length = (131072 - (try initial.serializedByteCount())) / (25 * 13)
+    try #require((1...320).contains(length))
+    let response = try await reply(length)
+    #expect(response["id"] == bridgeID)
+    var result = try #require(response["result"]?.objectValue)
+    let items = try #require(result["structuredContent"]?["items"]?.arrayValue)
+    #expect(items.count == 25)
+    #expect(items.allSatisfy { $0["snippet"]?.stringValue?.count == length / 2 })
+    result["resultType"] = version == .v20260728 ? .string("complete") : nil
+    let wire = MCPJSONValue.object([
+      "jsonrpc": .string("2.0"), "id": .string(String(repeating: "\u{0001}", count: 128)),
+      "result": .object(result),
+    ])
+    #expect(try wire.serializedByteCount() <= 131072)
+  }
+
   @Test("A non-cooperative reader cannot hold the reply channel open")
   func hardDeadline() async {
     let start = ContinuousClock.now
@@ -253,6 +297,7 @@ actor FinalWireCheck {
 struct SyntheticCatalogReader: ReadModelServiceProtocol {
   var revoke = false
   var body = "private-marker"
+  var rows: [MCPSummaryItem] = []
   var finalCheck: FinalWireCheck?
 
   func makeReturnCheck(caller: MCPCallerKind) -> @Sendable () async throws -> Void {
@@ -271,7 +316,7 @@ struct SyntheticCatalogReader: ReadModelServiceProtocol {
   func listItems(source: MCPSource, limit: Int, cursor: String?, caller: MCPCallerKind) async throws
     -> MCPItemsPage
   {
-    MCPItemsPage(items: [], nextCursor: nil)
+    MCPItemsPage(items: rows, nextCursor: nil)
   }
 
   func searchItems(

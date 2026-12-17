@@ -157,6 +157,7 @@ struct SafariReader: MCPScopedSourceReading {
     guard try ReaderPrivacy.snapshot(urls) == snapshot else {
       throw MCPErrorPayload.cursorInvalid()
     }
+    MCPReadBudget.checks?.requireSnapshot(urls, matching: snapshot)
     return MCPScopedPage(
       records: records,
       nextCursor: try cursor.map { try JSONEncoder().encode($0).base64EncodedString() },
@@ -177,6 +178,7 @@ struct SafariReader: MCPScopedSourceReading {
     try request.checkDeadline()
     guard result?.rawRecordKey == rawRecordKey, try ReaderPrivacy.snapshot([store.url]) == snapshot
     else { return nil }
+    MCPReadBudget.checks?.requireSnapshot([store.url], matching: snapshot)
     return result
   }
 
