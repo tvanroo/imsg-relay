@@ -57,12 +57,15 @@ struct MCPStdioOutputTests {
     case .expired: try? await Task.sleep(for: .milliseconds(1010))
     case .cancelled: second.cancel()
     }
+    // Drain concurrently like an MCP client. A small pipe can reject the next
+    // atomic write while even the first two bytes are still buffered.
+    async let received = drain(pipe.fileHandleForReading)
     release.finish()
     await first.value
     await second.value
     await writer.write(MCPStdioReply(Data("3".utf8)))
     try pipe.fileHandleForWriting.close()
-    let data = try pipe.fileHandleForReading.readToEnd() ?? Data()
+    let data = try await received
     let lines = String(decoding: data, as: UTF8.self).split(separator: "\n")
     #expect(lines.first == "1")
     #expect(lines.last == "3")
@@ -83,6 +86,15 @@ struct MCPStdioOutputTests {
       #expect(!lines[1].contains("private-marker"))
     }
   }
+
+  private func drain(_ reader: FileHandle) async throws -> Data {
+    try await withCheckedThrowingContinuation { done in
+      DispatchQueue.global(qos: .utility).async {
+        done.resume(with: Result { try reader.readToEnd() ?? Data() })
+      }
+    }
+  }
+
   private func request(version: MCPProtocolVersion) -> MCPJSONValue {
     .object([
       "jsonrpc": .string("2.0"), "id": .int(2), "method": .string("tools/call"),
