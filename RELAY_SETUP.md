@@ -20,6 +20,10 @@ For the portable AI Agent Skill, see [skills/imsg-relay/SKILL.md](skills/imsg-re
 | LaunchAgent Plist | `~/Library/LaunchAgents/com.mac-relay.agent.plist` |
 | Keychain Services | `com.imsg-relay.google-oauth`, `com.mac-relay.destinations` |
 
+## Do I need Cloud Bridge?
+
+Use free Local MCP if the assistant runs its connector on your Mac. For a hosted connector such as Claude Web, use Cloud Bridge, Mac Relay’s cloud MCP server. This applies even when Claude Web and Claude Desktop are open side by side. Keep your Mac awake and online, then [choose what each assistant can read](docs/CONNECTIONS.md).
+
 ## Cloud Bridge test drives
 
 Local relays and Local MCP are free. [Cloud Bridge](https://mac-relay.com/pricing) costs **$10 USD/year** for up to 3 Macs on a new subscription. Already subscribed? [Manage your account](https://mac-relay.com/manage) to check your renewal details.
