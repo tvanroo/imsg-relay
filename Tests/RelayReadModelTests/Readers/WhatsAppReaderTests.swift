@@ -362,3 +362,70 @@ extension WhatsAppReaderTests {
     #expect(page.nextCursor == nil)
   }
 }
+
+extension WhatsAppReaderTests {
+  @Test(arguments: [
+    "ZTEXT=NULL", "ZTEXT=''", "ZTEXT=char(9,10,11,12,13,32)", "ZTEXT=X'416263'",
+    "ZTEXT='Blue' || char(0) || 'apples'", "ZSTANZAID=char(9,32)",
+    "ZSTANZAID='first' || char(0) || 'more'",
+    "ZFLAGS=16777224", "ZFLAGS=16777232",
+  ])
+  func withholdsInvalidatedMessage(_ change: String) async throws {
+    let (file, reader) = try fixture()
+    defer {
+      try? FileManager.default.removeItem(at: file)
+      try? FileManager.default.removeItem(at: file.appendingPathExtension("plist"))
+    }
+    let choices = try await reader.resources()
+    let id = try #require(choices.first?.id)
+    let full = ReaderFixture.request(.whatsapp, ids: [id], full: true)
+    let page = try await reader.page(full)
+    let key = try #require(page.records.first?.rawRecordKey)
+    try ReaderFixture.database(file, "UPDATE ZWAMESSAGE SET \(change) WHERE Z_PK=1;")
+
+    let remaining = try await reader.resources()
+    #expect(remaining.map(\.id) == choices.dropFirst().map(\.id))
+    for request in [
+      full, ReaderFixture.request(.whatsapp, ids: [id], query: "school"),
+      ReaderFixture.request(.whatsapp, ids: [id], full: true, query: "apples"),
+    ] {
+      let hidden = try await reader.page(request)
+      #expect(hidden.records.isEmpty && hidden.nextCursor == nil)
+    }
+    #expect(try await reader.read(rawRecordKey: key, request: full) == nil)
+  }
+
+  @Test func encodedHandlesAreExcludedBeforeDiscoveryAndMatching() async throws {
+    let (file, reader) = try fixture()
+    defer {
+      try? FileManager.default.removeItem(at: file)
+      try? FileManager.default.removeItem(at: file.appendingPathExtension("plist"))
+    }
+    try ReaderFixture.database(
+      file,
+      """
+      UPDATE ZWACHATSESSION SET ZPARTNERNAME='User%40s.whatsapp.net' WHERE Z_PK=1;
+      UPDATE ZWACHATSESSION SET ZPARTNERNAME='100% ready' WHERE Z_PK=2;
+      UPDATE ZWAGROUPMEMBER SET ZCONTACTNAME='Robin%2540LiD' WHERE Z_PK=1;
+      UPDATE ZWAMESSAGE SET ZTEXT='100% ready for Team%2540g%252Eus' WHERE Z_PK=3;
+      """)
+    let choices = try await reader.resources()
+    #expect(choices.map(\.title) == ["100% ready", "The group"])
+    let group = try #require(choices.last?.id)
+    for query in ["Robin", "Team", "100% ready"] {
+      let request = ReaderFixture.request(
+        .whatsapp, ids: [group], full: true, query: query, contacts: true)
+      let hidden = try await reader.page(request)
+      #expect(hidden.records.isEmpty)
+    }
+    let full = ReaderFixture.request(.whatsapp, ids: [group], full: true, contacts: true)
+    let page = try await reader.page(full)
+    let record = try #require(page.records.first)
+    #expect(record.snippet == "Group member")
+    let detail = try await reader.read(rawRecordKey: record.rawRecordKey, request: full)
+    #expect(
+      detail?.payload
+        == .whatsapp(
+          chatKind: "group", sender: "Group member", direction: "incoming", text: nil))
+  }
+}

@@ -187,13 +187,26 @@ struct WhatsAppReader: SQLiteAccessProbing {
 
   static func cleanedText(_ text: String) -> String {
     let clean = ReaderPrivacy.clean(text)
-    let lower = clean.lowercased()
-    if ["@s.whatsapp.net", "@g.us", "@lid", "@broadcast", "@newsletter"].contains(
-      where: lower.contains)
-    {
-      return ""
+    // Check encoded handles in every visible field. Preserve literal percent signs
+    // while checking escapes, and return the original cleaned text for display.
+    var candidate = clean
+    for depth in 0...2 {
+      let lower = candidate.lowercased()
+      if ["@s.whatsapp.net", "@g.us", "@lid", "@broadcast", "@newsletter"].contains(
+        where: lower.contains)
+      {
+        return ""
+      }
+      guard candidate.contains("%") else { return clean }
+      let escaped = candidate.replacingOccurrences(
+        of: #"%(?![A-Fa-f0-9]{2})"#, with: "%25", options: .regularExpression)
+      guard let decoded = escaped.removingPercentEncoding else { return "" }
+      guard decoded != candidate else { return clean }
+      guard depth < 2 else { return "" }
+      candidate = ReaderPrivacy.clean(decoded)
+      guard !candidate.isEmpty else { return "" }
     }
-    return clean
+    return ""
   }
 }
 
@@ -293,6 +306,10 @@ private struct WhatsAppStore {
       AND m.ZMESSAGESTATUS IN (1,2,3,4,5,6,8)
       AND ((m.ZISFROMME = 0 AND m.ZFLAGS = 16777216) OR (m.ZISFROMME = 1 AND m.ZFLAGS = 16777280))
       AND typeof(m.ZSTANZAID) = 'text' AND length(CAST(m.ZSTANZAID AS BLOB)) BETWEEN 1 AND 256
+      AND instr(m.ZSTANZAID, char(0)) = 0 AND trim(m.ZSTANZAID, char(9,10,11,12,13,32)) <> ''
+      AND typeof(m.ZTEXT) = 'text'
+      AND CASE WHEN length(CAST(m.ZTEXT AS BLOB)) > 65536 THEN 1
+          ELSE instr(m.ZTEXT, char(0)) = 0 AND trim(m.ZTEXT, char(9,10,11,12,13,32)) <> '' END
       AND typeof(m.ZMESSAGEDATE) IN ('real','integer') AND m.ZMESSAGEDATE BETWEEN 250000000 AND 1500000000
       """
   }
