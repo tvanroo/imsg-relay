@@ -57,7 +57,11 @@ struct AssistantEditorTests {
       sources: [.messages], allowsPhotoPreview: false, expiresAt: Date().addingTimeInterval(300),
       catalogRevision: 2, requestedSources: [.mail, .messages], requestedContentSources: [.mail],
       pendingApproval: true)
-    let pending = AssistantDraft(grant: grant, policy: .empty)
+    let disabled = AssistantDraft(grant: grant, policy: .empty)
+    #expect(disabled.enabled.isEmpty)
+    #expect(disabled.permitted(for: grant, policy: .empty))
+    let enabled = MCPPolicySnapshot(local: [.messages], remote: [.messages])
+    let pending = AssistantDraft(grant: grant, policy: enabled)
     #expect(pending.selections.isEmpty)
     #expect(pending.enabled == [.messages])
     #expect(pending.contentSources.isEmpty)

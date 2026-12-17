@@ -36,8 +36,11 @@ struct HubRow: Identifiable {
   var guidance: String?
 
   func matches(_ search: String) -> Bool {
-    [title, destination ?? "", scope.rawValue, detail, status].joined(separator: " ")
-      .localizedCaseInsensitiveContains(search)
+    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return true }
+    return [title, destination ?? "", scope.rawValue, detail, status, guidance ?? ""]
+      .joined(separator: " ")
+      .localizedCaseInsensitiveContains(query)
   }
 }
 

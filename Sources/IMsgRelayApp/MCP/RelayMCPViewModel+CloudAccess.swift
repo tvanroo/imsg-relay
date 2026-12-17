@@ -62,12 +62,15 @@ extension RelayMCPViewModel {
         })
       guard current(), confirmation.version == requested.policyVersion else { return false }
       await pushPolicyVersionToTunnel(confirmation.version, sessionEpoch: confirmation.sessionEpoch)
+      let generation = grantGeneration
       let status = try await CloudAccessSync.withRetry(
         current: current, retrying: { self.cloudAccessSync = .retrying },
         operation: {
           try await self.cloudClient.fetchStatus(deviceId: deviceID)
         })
-      guard current(), acceptsLicenseEpoch(status) else { return false }
+      guard current(), generation == grantGeneration, acceptsLicenseEpoch(status) else {
+        return false
+      }
       try applyRemoteStatus(status, deviceID: deviceID)
       guard CloudAccessSync.matches(requested, deviceID: deviceID, slots: status.devices)
       else { return false }

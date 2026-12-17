@@ -4,68 +4,74 @@ import RelayMCP
 import RelayReadModel
 
 extension RelayMCPViewModel {
-  func refreshCloudStatus() async {
+  @discardableResult
+  func refreshCloudStatus() async -> Bool {
+    await refreshCloudStatus { try await self.cloudClient.fetchStatus(deviceId: $0) }
+  }
+
+  func refreshCloudStatus(
+    fetch: (String) async throws -> CloudRemoteStatus
+  ) async -> Bool {
+    guard !isTornDown else { return false }
+    let request = UUID()
+    cloudStatusRequest = request
+    defer { if cloudStatusRequest == request { cloudStatusRequest = nil } }
     if let expiresAt = activeTrialExpiresAt {
       if expiresAt <= Date() {
         await endCloudTrial(expired: true)
-        return
+        return false
       }
       scheduleTrialExpiryWatchdog()
     }
-
-    guard
-      let deviceID = cloudState.deviceId,
+    guard let deviceID = cloudState.deviceId,
       cloudState.selectedSlot != nil || cloudState.cachedEntitlementJWT != nil
     else {
-      remoteStatus = nil
-      verifiedEntitlement = nil
-      slots = []
-      grants = []
-      cloudErrorMessage = nil
-      await stopCloudTunnelNow()
-      tunnelState = .disconnected
-      refreshKeepAwakeConditions()
-      return
+      await clearUnavailableCloudStatus()
+      return false
     }
 
+    let endpoint = activeEndpointResolution.apiOrigin
+    func current() -> Bool {
+      !isTornDown && cloudStatusRequest == request && cloudState.deviceId == deviceID
+        && activeEndpointResolution.apiOrigin == endpoint
+    }
     do {
-      let endpoint = activeEndpointResolution.apiOrigin
-      let status = try await cloudClient.fetchStatus(deviceId: deviceID)
-      guard cloudState.deviceId == deviceID, activeEndpointResolution.apiOrigin == endpoint,
-        acceptsLicenseEpoch(status)
-      else { return }
+      let status = try await fetch(deviceID)
+      guard current(), acceptsLicenseEpoch(status) else { return false }
       try applyRemoteStatus(status, deviceID: deviceID)
       if cloudAccessSync == .idle,
         !CloudAccessSync.matches(policy, deviceID: deviceID, slots: status.devices)
       {
         cloudAccessSync = .unconfirmed
       }
+      cloudErrorMessage = nil
       await reconcileCloudTunnel()
-      cloudErrorMessage = nil
-    } catch LiveCloudClientError.missingLicenseContext {
-      remoteStatus = nil
-      verifiedEntitlement = nil
-      slots = []
-      grants = []
-      cloudErrorMessage = nil
-      await stopCloudTunnelNow()
-      tunnelState = .disconnected
-      refreshKeepAwakeConditions()
-    } catch CloudBridgeError.deviceNotBound {
-      remoteStatus = nil
-      verifiedEntitlement = nil
-      slots = []
-      grants = []
-      cloudErrorMessage = nil
-      await stopCloudTunnelNow()
-      tunnelState = .disconnected
-      refreshKeepAwakeConditions()
+      return true
     } catch {
-      verifyCachedEntitlementIfPresent()
-      cloudErrorMessage = error.localizedDescription
-      await reconcileCloudTunnel()
-      refreshKeepAwakeConditions()
+      guard current() else { return false }
+      switch error {
+      case LiveCloudClientError.missingLicenseContext, CloudBridgeError.deviceNotBound:
+        await clearUnavailableCloudStatus()
+      default:
+        verifyCachedEntitlementIfPresent()
+        cloudErrorMessage = error.localizedDescription
+        await reconcileCloudTunnel()
+        refreshKeepAwakeConditions()
+      }
+      return false
     }
+  }
+
+  private func clearUnavailableCloudStatus() async {
+    remoteStatus = nil
+    verifiedEntitlement = nil
+    slots = []
+    grants = []
+    cloudErrorMessage = nil
+    await stopCloudTunnelNow()
+    guard remoteStatus == nil else { return }
+    tunnelState = .disconnected
+    refreshKeepAwakeConditions()
   }
 
   func unbindSlot(_ slotSummary: CloudSlotSummary) async {

@@ -82,20 +82,18 @@ struct AssistantEditor: View {
       }
       .disabled(saving || !stillApproved)
       if !saving && !stillApproved {
+        let recovery = target.grant.flatMap { mcpVM.recoveryForMissingGrant($0) }
         HStack {
-          Text(
-            error
-              ?? "Access changed while you were editing. Review the latest choices before saving."
-          )
-          .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-          if target.grant != nil {
+          Text(recovery ?? error ?? "Access changed. Review the latest choices before saving.")
+            .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+          if target.grant != nil && recovery == nil {
             Button("Reload choices") { reloadGrant() }
           }
         }
       } else if let error {
         Text(error).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
       }
-      if !draft.isValid {
+      if !draft.isValid && stillApproved {
         Text(
           draft.selectionLimitMessage
             ?? "Choose the missing items and categories, or set the source to Off."
@@ -198,13 +196,12 @@ struct AssistantEditor: View {
     saving = true
     Task {
       defer { saving = false }
-      await mcpVM.refreshCloudStatus()
-      guard mcpVM.cloudErrorMessage == nil,
+      guard await mcpVM.refreshCloudStatus(), mcpVM.cloudErrorMessage == nil,
         let latest = mcpVM.grants.first(where: {
           $0.identity == previous.identity && $0.clientId == previous.clientId
         })
       else {
-        error = "This connection couldn’t be verified. Check your connection and try again."
+        error = "Couldn’t load the latest access. Try Reload choices again."
         return
       }
       mcpVM.policy = mcpVM.policyStore.reload()

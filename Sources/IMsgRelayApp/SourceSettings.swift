@@ -124,8 +124,7 @@ struct SourceSettings: View {
       $0.canReview(source, on: mcpVM.cloudState.deviceId, at: now)
     }
     ForEach(grants, id: \.grantId) { grant in
-      let allowed = mcpVM.effectiveCloudSources(for: grant).contains(source)
-      let status = allowed ? "Allowed remotely" : grant.pendingApproval ? "Pending" : "Off remotely"
+      let status = mcpVM.assistantAccess(for: grant, at: now).status(for: source)
       Button(grant.connectionLabel + " · " + status) {
         editing = .remote(grant)
       }

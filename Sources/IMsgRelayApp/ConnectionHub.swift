@@ -15,6 +15,19 @@ struct ConnectionHub: View {
   @Binding var scope: HubScope
   let open: (EditorTarget) -> Void
 
+  private var scopePicker: some View {
+    Picker("Show", selection: $scope) {
+      ForEach(HubScope.allCases.filter { !flows || $0 != .mac }, id: \.self) {
+        Text($0.rawValue).tag($0)
+      }
+    }
+    .pickerStyle(.segmented).labelsHidden()
+  }
+
+  private var searchField: some View {
+    TextField("Search", text: $query).textFieldStyle(.roundedBorder)
+  }
+
   var body: some View {
     let all = entries()
     let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -44,15 +57,15 @@ struct ConnectionHub: View {
         .fixedSize()
       }
 
-      HStack {
-        Picker("Show", selection: $scope) {
-          ForEach(HubScope.allCases.filter { !flows || $0 != .mac }, id: \.self) {
-            Text($0.rawValue).tag($0)
-          }
+      ViewThatFits(in: .horizontal) {
+        HStack {
+          scopePicker.fixedSize()
+          searchField.frame(minWidth: 130, maxWidth: 210)
         }
-        .pickerStyle(.segmented).labelsHidden()
-        TextField("Search", text: $query).textFieldStyle(.roundedBorder)
-          .frame(minWidth: 110, maxWidth: 210)
+        VStack(alignment: .leading) {
+          scopePicker
+          searchField
+        }
       }
 
       if rows.isEmpty {
@@ -432,20 +445,20 @@ extension ConnectionHub {
           title: "Cloud Bridge", detail: "Remote limits · " + names(policy.supportedRemoteSources),
           status: cloudStatus, target: EditorTarget(.cloudBridge)))
     }
-    for grant in mcpVM.grants where !grant.isRevoked && grant.revokedAt == nil {
-      guard grant.deviceId == mcpVM.cloudState.deviceId else { continue }
-      let allowed = mcpVM.effectiveCloudSources(for: grant)
-      let expired = grant.expiresAt <= Date()
-      let detail =
-        "Read only · Expires " + grant.expiresAt.formatted(date: .abbreviated, time: .omitted)
+    let now = Date()
+    for grant in mcpVM.grants {
+      let access = mcpVM.assistantAccess(for: grant, at: now)
+      guard access.state != .unavailable else { continue }
+      let sources = names(access.allowed)
+      let detail = "Read only · " + access.dateLabel
       rows.append(
         HubRow(
           id: "cloud/" + grant.grantId, scope: .cloud, icon: "lock.icloud",
-          tint: .teal, title: flows ? names(allowed) : grant.connectionLabel,
-          detail: flows ? detail : names(allowed) + " · " + detail,
-          status: expired ? "Expired" : allowed.isEmpty ? "Blocked" : cloudStatus,
+          tint: .teal, title: flows ? sources : grant.connectionLabel,
+          detail: flows ? detail : sources + " · " + detail,
+          status: access.badge(bridge: cloudStatus),
           target: EditorTarget(.cloudBridge, grant.grantId),
-          destination: flows ? grant.connectionLabel : nil))
+          destination: flows ? grant.connectionLabel : nil, guidance: access.guidance))
     }
     return rows
   }

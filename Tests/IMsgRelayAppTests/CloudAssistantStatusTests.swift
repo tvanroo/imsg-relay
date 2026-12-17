@@ -1,0 +1,166 @@
+import Foundation
+import RelayCore
+import RelayMCP
+import RelayReadModel
+import Testing
+
+@testable import IMsgRelayApp
+
+@MainActor
+struct CloudAssistantStatusTests {
+  private let now = Date()
+  private func fixture(
+    sources: Set<MCPSource> = [.messages], pending: Bool = false, expired: Bool = false,
+    revoked: Bool = false, device: String = "mac", revision: Int = 1
+  ) -> CloudAuthorizedGrant {
+    CloudAuthorizedGrant(
+      grantId: "grant", clientId: "assistant", clientName: "Assistant", deviceId: device,
+      sources: sources, allowsPhotoPreview: false,
+      expiresAt: now.addingTimeInterval(expired ? -30 : 300),
+      isRevoked: revoked, grantRevision: revision, catalogRevision: 2,
+      requestedSources: pending ? sources.union([.mail]) : sources,
+      pendingApproval: pending)
+  }
+
+  private func withModel(_ run: (RelayMCPViewModel) async throws -> Void) async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = MCPPolicyStore(fileURL: root.appendingPathComponent("policy.json"))
+    let model = RelayMCPViewModel(
+      policyStore: store,
+      receiptStore: HarnessReceiptStore(fileURL: root.appendingPathComponent("receipts.json")),
+      identityStore: DeviceIdentityStore(
+        stateFileURL: root.appendingPathComponent("identity.json")),
+      cloudClient: MockCloudBridgeClient(), tccChecker: StaticTCCAuthorizationChecker())
+    model.cloudState.deviceId = "mac"
+    model.cloudState.selectedSlot = 1
+    try await run(model)
+  }
+
+  @Test func inactiveRequestsNeverAskForReview() async throws {
+    try await withModel { model in
+      for grant in [
+        fixture(pending: true, expired: true), fixture(pending: true, revoked: true),
+        fixture(pending: true, device: "another"),
+      ] {
+        model.grants = [grant]
+        let pending = model.needsReview(grant)
+        #expect(!pending)
+        let recovery = model.recoveryForMissingGrant(grant)
+        #expect(recovery != nil)
+        #expect(model.effectiveCloudSources(for: grant).isEmpty)
+      }
+    }
+  }
+
+  private func access(_ grant: CloudAuthorizedGrant, policy: MCPPolicySnapshot)
+    -> CloudAssistantAccess
+  {
+    CloudAssistantAccess(grant: grant, policy: policy, deviceID: "mac", now: now)
+  }
+
+  @Test func partialRequestsKeepApprovedReadsAndIdentifyPendingSources() {
+    let policy = MCPPolicySnapshot(local: [.messages], remote: [.messages])
+    let mixed = access(fixture(pending: true), policy: policy)
+    let pending = access(fixture(sources: [], pending: true), policy: policy)
+    for row in [mixed, pending] {
+      #expect(row.state == .pending)
+      #expect(row.badge(bridge: "Connected") == "Needs review")
+      #expect(row.badge(bridge: "Offline") == "Needs review")
+      #expect(row.status(for: .mail) == "Pending")
+      #expect(row.matches("  ReVIew  "))
+      #expect(row.canEdit)
+    }
+    #expect(mixed.allowed == [.messages])
+    #expect(mixed.status(for: .messages) == "Allowed")
+    #expect(pending.allowed.isEmpty)
+    #expect(!mixed.matches("new permission"))
+  }
+
+  @Test func loweringACeilingDoesNotBlockReviewOfAnotherSource() {
+    let grant = fixture(pending: true)
+    for policy in [MCPPolicySnapshot.empty, MCPPolicySnapshot(local: [.messages])] {
+      let row = access(grant, policy: policy)
+      #expect(row.allowed.isEmpty)
+      #expect(
+        row.status(for: .messages)
+          == (policy.local.isEmpty ? "Off on this Mac" : "Off in Cloud Bridge"))
+      #expect(row.status(for: .mail) == "Pending")
+      let draft = AssistantDraft(grant: grant, policy: policy)
+      #expect(draft.enabled.isEmpty)
+      #expect(draft.permitted(for: grant, policy: policy))
+    }
+  }
+
+  @Test func expirationOverridesPendingAndTransportAtTheDeadline() {
+    let grant = fixture(pending: true)
+    let policy = MCPPolicySnapshot(local: [.messages], remote: [.messages])
+    let row = CloudAssistantAccess(
+      grant: grant, policy: policy, deviceID: "mac", now: grant.expiresAt)
+    #expect(row.state == .expired)
+    #expect(!row.canEdit)
+    #expect(!row.needsReview)
+    #expect(row.allowed.isEmpty)
+    #expect(row.status(for: .mail) == "Expired")
+    #expect(row.summary.hasPrefix("Expired"))
+    #expect(row.badge(bridge: "Connected") == "Expired")
+    #expect(!row.matches("review"))
+  }
+
+  @Test func missingSelectionAndIntentionalOffAreDifferent() {
+    let policy = MCPPolicySnapshot(local: [.messages, .mail], remote: [.messages, .mail])
+    let missing = access(fixture(sources: [.messages, .mail]), policy: policy)
+    #expect(missing.state == .missingSelection)
+    #expect(missing.allowed == [.messages])
+    #expect(missing.status(for: .mail) == "Review selection")
+    let off = access(fixture(sources: []), policy: policy)
+    #expect(off.badge(bridge: "Connected") == "No access")
+    #expect(off.canEdit)
+    #expect(!off.needsReview)
+    let ready = access(fixture(), policy: policy)
+    #expect(ready.badge(bridge: "Offline") == "Offline")
+    #expect(ready.guidance == nil)
+  }
+
+  @Test func oldStatusCannotResurrectRemovedGrantsOrClearNewerChoices() async throws {
+    try await withModel { model in
+      let first = fixture(pending: true)
+      let next = fixture(revision: 2)
+      let client = try #require(model.cloudClient as? MockCloudBridgeClient)
+      try await client.seedOccupiedSlot(slot: 1, deviceId: "mac", publicKey: client.issuerPublicKey)
+      let seed = try await client.fetchStatus(deviceId: "mac")
+      let old = CloudRemoteStatus(
+        licenseId: seed.licenseId, plan: seed.plan, state: seed.state,
+        periodEnd: seed.periodEnd, graceEnd: seed.graceEnd, serverEpoch: seed.serverEpoch,
+        entitlementJWT: nil, devices: seed.devices, grants: [first])
+      model.remoteStatus = old
+      model.grants = [first]
+      // Grant changes and the late status reply share the same license epoch.
+      let applied = await model.refreshCloudStatus { _ in
+        model.grants = []
+        return old
+      }
+      #expect(!applied)
+      #expect(model.grants.isEmpty)
+      #expect(model.recoveryForMissingGrant(first) != nil)
+      #expect(!model.needsReview(first))
+      let overwritten = await model.refreshCloudStatus { _ in
+        model.grants = [next]
+        return old
+      }
+      #expect(!overwritten)
+      #expect(model.grants == [next])
+      #expect(model.recoveryForMissingGrant(first) == nil)
+      #expect(!model.needsReview(first))
+      let staleError = await model.refreshCloudStatus { _ in
+        model.grants = [first]
+        throw CloudBridgeError.deviceNotBound
+      }
+      #expect(!staleError)
+      #expect(model.grants == [first])
+      #expect(model.remoteStatus != nil)
+      #expect(model.cloudErrorMessage == nil)
+    }
+  }
+}

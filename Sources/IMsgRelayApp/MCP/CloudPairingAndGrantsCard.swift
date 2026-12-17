@@ -5,6 +5,7 @@ import SwiftUI
 
 struct CloudPairingAndGrantsCard: View {
   @ObservedObject var mcpVM: RelayMCPViewModel
+  var showsHistory = true
   @State private var copied = false
   @State private var preparing = false
   @State private var copyIssue: String?
@@ -37,7 +38,7 @@ struct CloudPairingAndGrantsCard: View {
     if !mcpVM.isCloudDeviceBound { return "Activate Cloud Bridge on this Mac first." }
     if !mcpVM.cloudState.cloudBridgeEnabled { return "Turn on Cloud Bridge first." }
     if mcpVM.policy.supportedRemoteSources.isEmpty {
-      return "Choose at least one available source above."
+      return "Choose a source in Cloud permissions first."
     }
     return nil
   }
@@ -108,14 +109,18 @@ struct CloudPairingAndGrantsCard: View {
           }.disabled(mcpVM.isCloudBusy)
         }
 
-        if !mcpVM.cloudState.pairingAuditLog.isEmpty {
+        if showsHistory && !mcpVM.cloudState.pairingAuditLog.isEmpty {
           Divider()
 
           DisclosureGroup("Connection history") {
 
             ForEach(mcpVM.cloudState.pairingAuditLog) { entry in
-              let liveGrant = mcpVM.grants.first(where: { $0.grantId == entry.id })
-              let isStillActive = liveGrant != nil && entry.revokedAtEpoch == nil
+              let liveGrant = mcpVM.grants.first {
+                $0.grantId == entry.id && $0.deviceId == mcpVM.cloudState.deviceId
+                  && entry.revokedAtEpoch == nil
+              }
+              let access = liveGrant.map { mcpVM.assistantAccess(for: $0) }
+              let isStillActive = access?.canEdit == true
               HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                   HStack(spacing: 6) {
@@ -123,8 +128,8 @@ struct CloudPairingAndGrantsCard: View {
                       .font(.caption.monospaced().weight(.semibold))
                       .textSelection(.enabled)
                     RelayPill(
-                      text: isStillActive ? "Active" : "Revoked / Ended",
-                      tint: isStillActive ? .green : .secondary
+                      text: access?.badge(bridge: "Active") ?? "Ended",
+                      tint: access?.state == .ready ? .green : .secondary
                     )
                     Text(entry.origin)
                       .font(.caption)
@@ -132,10 +137,7 @@ struct CloudPairingAndGrantsCard: View {
                       .lineLimit(1)
                   }
                   let pairedDate = Date(timeIntervalSince1970: TimeInterval(entry.pairedAtEpoch))
-                  let sourcesText =
-                    entry.sources.isEmpty
-                    ? "No sources"
-                    : entry.sources.map(\.displayName).joined(separator: ", ")
+                  let sourcesText = isStillActive ? access?.summary ?? "" : "Access ended"
                   Text(
                     "Paired \(pairedDate.formatted(date: .abbreviated, time: .shortened)) • \(sourcesText)"
                   )
@@ -143,7 +145,7 @@ struct CloudPairingAndGrantsCard: View {
                   .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if let liveGrant {
+                if isStillActive, let liveGrant {
                   NavigationLink("Review…", value: EditorTarget(.cloudBridge, liveGrant.grantId))
                 }
               }

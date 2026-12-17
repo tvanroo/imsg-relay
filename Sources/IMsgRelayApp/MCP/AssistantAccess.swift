@@ -57,7 +57,10 @@ struct AssistantDraft: Equatable {
   init() {}
 
   init(grant: CloudAuthorizedGrant, policy: MCPPolicySnapshot) {
-    legacy = grant.sources.filter { !$0.isExpanded }
+    legacy = grant.sources.filter {
+      !$0.isExpanded && grant.requestedSources.contains($0)
+        && policy.isAllowed(source: $0, for: grant.caller)
+    }
     catalog = MCPCatalogRevision(rawValue: grant.catalogRevision) ?? .legacy
     for source in grant.sources where source.isExpanded {
       selections[source] = policy.effectiveSelection(for: grant.caller, source: source)
@@ -243,19 +246,12 @@ enum CloudAssistantSave {
 
 extension RelayMCPViewModel {
   func needsReview(_ grant: CloudAuthorizedGrant) -> Bool {
-    guard grant.sources.contains(where: \.isExpanded) else { return grant.pendingApproval }
-    return grant.pendingApproval || policy.grantRevision(for: grant.identity) != grant.grantRevision
-      || !grant.sources.filter(\.isExpanded).isSubset(
-        of: policy.selections(for: grant.identity).keys)
+    grants.contains(grant) && assistantAccess(for: grant).needsReview
   }
 
   func effectiveCloudSources(for grant: CloudAuthorizedGrant) -> Set<MCPSource> {
-    guard let deviceID = cloudState.deviceId, grant.isActive(on: deviceID, at: Date()) else {
-      return []
-    }
-    return grant.sources.filter {
-      LiveScopedReaders.isSupportedInBuild($0) && policy.isAllowed(source: $0, for: grant.caller)
-    }
+    guard grants.contains(grant) else { return [] }
+    return assistantAccess(for: grant).allowed
   }
 
   func localIdentity(for harness: HarnessID) -> MCPAssistantIdentity? {
@@ -339,6 +335,12 @@ extension RelayMCPViewModel {
     } catch {
       guard current() else { return .changed }
       let unavailable = error as? CloudBridgeError == .grantNotFound
+      if unavailable {
+        // An older server may lack this operation. Confirm the connection
+        // still exists before suggesting another save.
+        await refreshCloudStatus()
+        guard current() else { return .changed }
+      }
       let status = CloudAccessSync.failure(error, expanded: draft.catalog == .expanded)
       let message =
         unavailable

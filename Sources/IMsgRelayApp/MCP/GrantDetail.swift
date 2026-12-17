@@ -12,14 +12,18 @@ struct GrantDetail: View {
   var body: some View {
     RelayPageContainer {
       if let grant = mcpVM.grants.first(where: {
-        $0.grantId == id && !$0.isRevoked && $0.revokedAt == nil
+        $0.grantId == id && $0.deviceId == mcpVM.cloudState.deviceId && !$0.isRevoked
+          && $0.revokedAt == nil
       }) {
+        let access = mcpVM.assistantAccess(for: grant)
         RelayPageHeader(
           title: grant.connectionLabel,
-          subtitle: "Cloud Bridge · Expires " + grant.expiresAt.formatted()
+          subtitle: "Cloud Bridge · " + access.dateLabel
         ) {
-          Button("Revoke access…", role: .destructive) { confirming = true }
-            .disabled(mcpVM.isCloudBusy)
+          if access.canEdit {
+            Button("Revoke access…", role: .destructive) { confirming = true }
+              .disabled(mcpVM.isCloudBusy)
+          }
         }
         .confirmationDialog(
           "Revoke access for " + grant.connectionLabel + "?", isPresented: $confirming
@@ -34,40 +38,44 @@ struct GrantDetail: View {
           title: "Assistant permissions", subtitle: "These choices apply only to this connection."
         ) {
           AssistantReadBoundary()
-          let allowed = mcpVM.effectiveCloudSources(for: grant)
-          if mcpVM.needsReview(grant) {
-            Label(
-              grant.pendingApproval
-                ? "This request needs review on your Mac."
-                : "Permissions changed. Review the selected items again to restore any missing access.",
-              systemImage: "hand.raised")
-          }
-          if !mcpVM.isTunnelConnected {
-            Label(
-              "The tunnel is offline. Review Cloud Bridge to reconnect.",
-              systemImage: "icloud.slash")
-          }
-          ForEach(MCPSource.allCases, id: \.self) {
-            source in
-            HStack {
-              Label(source.displayName, systemImage: source.systemImage)
-              Spacer()
-              Text(status(source, grant: grant, allowed: allowed)).foregroundStyle(.secondary)
-            }
-          }
-          if !grant.requestedSources.isDisjoint(with: [.photos, .immich]) {
-            let previews = CloudPreviewStatus(
-              approved: grant.allowsPhotoPreview, allowedOnMac: mcpVM.policy.photoPreviewAllowed)
-            Text(previews.summary(for: allowed))
-              .font(.callout).foregroundStyle(.secondary)
+          if let guidance = access.guidance {
+            Label(guidance, systemImage: access.needsReview ? "hand.raised" : "info.circle")
               .fixedSize(horizontal: false, vertical: true)
           }
-          Button("Review access…") { editing = .remote(grant) }
-            .buttonStyle(.borderedProminent).disabled(
-              mcpVM.isCloudBusy || grant.expiresAt <= Date())
+          if access.canEdit {
+            Button(access.needsReview ? "Review access…" : "Edit access…") {
+              editing = .remote(grant)
+            }
+            .buttonStyle(.borderedProminent).disabled(mcpVM.isCloudBusy)
+            if !mcpVM.isTunnelConnected {
+              Label(
+                "Cloud Bridge is offline. Your choices apply when it reconnects.",
+                systemImage: "icloud.slash")
+            }
+            ForEach(MCPSource.allCases, id: \.self) { source in
+              HStack {
+                Label(source.displayName, systemImage: source.systemImage)
+                Spacer()
+                Text(access.status(for: source)).foregroundStyle(.secondary)
+              }
+              .accessibilityElement(children: .combine)
+            }
+            if !grant.requestedSources.isDisjoint(with: [.photos, .immich]) {
+              let previews = CloudPreviewStatus(
+                approved: grant.allowsPhotoPreview, allowedOnMac: mcpVM.policy.photoPreviewAllowed)
+              Text(previews.summary(for: access.allowed))
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+          }
+        }
+        if access.state == .expired {
+          CloudPairingAndGrantsCard(mcpVM: mcpVM, showsHistory: false)
         }
       } else {
-        Text("This authorization is no longer available.")
+        Text(
+          "This connection is no longer available. Open Cloud Bridge to connect the assistant again."
+        )
       }
       if let error = mcpVM.cloudErrorMessage { Text(error).foregroundStyle(.orange) }
       HStack {
@@ -76,22 +84,6 @@ struct GrantDetail: View {
       }
     }
     .sheet(item: $editing) { AssistantEditor(mcpVM: mcpVM, target: $0) }
-  }
-
-  private func status(_ source: MCPSource, grant: CloudAuthorizedGrant, allowed: Set<MCPSource>)
-    -> String
-  {
-    guard LiveScopedReaders.isSupportedInBuild(source) else { return "Unavailable in this version" }
-    guard mcpVM.policy.local.contains(source) else { return "Off on this Mac" }
-    guard mcpVM.policy.remote.contains(source) else { return "Off in Cloud Bridge" }
-    guard allowed.contains(source) else {
-      return grant.pendingApproval && grant.requestedSources.contains(source) ? "Pending" : "Off"
-    }
-    guard let selection = mcpVM.policy.effectiveSelection(for: grant.caller, source: source) else {
-      return "Allowed"
-    }
-    let level = selection.canReadContent ? "Full content" : "Search only"
-    return "\(level) · \(selection.resourceIDs.count) selected"
   }
 }
 
@@ -105,35 +97,24 @@ struct ConnectedAssistants: View {
       title: "Connected assistants", subtitle: "Review each OAuth or direct connection separately.",
       systemImage: "person.2", tint: .teal
     ) {
-      if mcpVM.grants.isEmpty {
+      let now = Date()
+      let connections = mcpVM.grants.compactMap { grant -> CloudAssistantAccess? in
+        let access = mcpVM.assistantAccess(for: grant, at: now)
+        return access.state == .unavailable ? nil : access
+      }
+      if connections.isEmpty {
         Text("No assistants paired with this Mac. After pairing, refresh to review a new request.")
           .foregroundStyle(.secondary)
       } else {
-        if mcpVM.grants.count > 6 || !query.isEmpty {
-          TextField("Find a connection", text: $query).textFieldStyle(.roundedBorder)
+        if connections.count > 6 || !query.isEmpty {
+          TextField("Find a connection or status", text: $query).textFieldStyle(.roundedBorder)
         }
-        let matches = mcpVM.grants.filter {
-          query.isEmpty || $0.connectionLabel.localizedCaseInsensitiveContains(query)
-        }
+        let matches = connections.filter { $0.matches(query) }
         if matches.isEmpty { Text("No matching connections.").foregroundStyle(.secondary) }
         LazyVStack(alignment: .leading, spacing: 12) {
-          ForEach(matches, id: \.grantId) { grant in
-            HStack {
-              VStack(alignment: .leading, spacing: 3) {
-                Text(grant.connectionLabel).font(.headline).lineLimit(2).help(grant.connectionLabel)
-                let count = mcpVM.effectiveCloudSources(for: grant).count
-                Text(
-                  "\(count) allowed · Expires \(grant.expiresAt.formatted(date: .abbreviated, time: .omitted))"
-                )
-                .font(.caption).foregroundStyle(.secondary)
-                if mcpVM.needsReview(grant) { RelayPill(text: "Awaiting review", tint: .orange) }
-              }
-              Spacer()
-              Button("Edit access…") { editing = .remote(grant) }
-                .disabled(mcpVM.isCloudBusy || grant.expiresAt <= Date())
-                .accessibilityLabel("Edit access for \(grant.connectionLabel)")
-              NavigationLink("Details", value: EditorTarget(.cloudBridge, grant.grantId))
-                .accessibilityLabel("Connection details for \(grant.connectionLabel)")
+          ForEach(matches, id: \.grant.grantId) { access in
+            ConnectedAssistantRow(access: access, busy: mcpVM.isCloudBusy) {
+              editing = .remote(access.grant)
             }
           }
         }
@@ -142,5 +123,50 @@ struct ConnectedAssistants: View {
         .disabled(mcpVM.isCloudBusy)
     }
     .sheet(item: $editing) { AssistantEditor(mcpVM: mcpVM, target: $0) }
+  }
+}
+
+private struct ConnectedAssistantRow: View {
+  let access: CloudAssistantAccess
+  let busy: Bool
+  let edit: () -> Void
+
+  var body: some View {
+    ViewThatFits(in: .horizontal) {
+      HStack {
+        summary.frame(minWidth: 300, alignment: .leading)
+        Spacer()
+        actions.fixedSize()
+      }
+      VStack(alignment: .leading, spacing: 6) {
+        summary
+        actions
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private var summary: some View {
+    VStack(alignment: .leading, spacing: 3) {
+      Text(access.grant.connectionLabel).font(.headline).lineLimit(2)
+        .truncationMode(.middle).help(access.grant.connectionLabel)
+      Text(access.summary).font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      if access.needsReview { RelayPill(text: "Needs review", tint: .orange) }
+    }
+    .accessibilityElement(children: .combine)
+  }
+
+  private var actions: some View {
+    HStack {
+      if access.canEdit {
+        let action = access.needsReview ? "Review access" : "Edit access"
+        Button(action + "…", action: edit).disabled(busy)
+          .accessibilityLabel(action + " for " + access.grant.connectionLabel)
+      }
+      let title = access.canEdit ? "Details" : "Connect again…"
+      NavigationLink(title, value: EditorTarget(.cloudBridge, access.grant.grantId))
+        .accessibilityLabel(title + " for " + access.grant.connectionLabel)
+    }
   }
 }

@@ -196,6 +196,7 @@ extension RelayMCPViewModel {
 
   func teardownKeepAwake() {
     isTornDown = true
+    grantExpiryTask?.cancel()
     resetCloudAccessSync()
     localMCPSocketServer?.stop()
     localMCPSocketServer = nil

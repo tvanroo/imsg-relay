@@ -21,11 +21,15 @@ For a new remote assistant, open **Connections → Cloud Bridge** and choose **C
 | To change access for | Open |
 | --- | --- |
 | A local assistant | **Connections → Local access → Local AI clients → Review access…** |
-| A paired remote assistant | **Connections → Cloud Bridge → Connected assistants → Edit access…** or open the assistant directly in **Connections** and choose **Review access…** |
+| A paired remote assistant | Open the assistant in **Connections** or **Cloud Bridge → Connected assistants**. Choose **Review access…** for a request or **Edit access…** to change current permissions. |
 
 **Local assistants.** New setups use separate permissions for each assistant. Older setups may still share Messages, Photos, Notes, Voice Memos, Contacts and Immich across local clients. To give one assistant different access, open **Review access**, choose **Separate access by assistant**, review the selections and save. This change is one way. Older clients that Mac Relay cannot identify need their own setup.
 
 **Remote assistants.** Review each assistant under **Cloud Bridge**. A source must be allowed on this Mac, in Cloud permissions and for that assistant. Photo previews require separate permission.
+
+Search for **Needs review** in Connections or Flows to find requests. An assistant can already read Messages while waiting for your decision about Mail. Open its row to check each source. **Pending** means the assistant asked for access. **Review selection** means you need to choose the items again. You can leave either source off.
+
+**No access** means no sources are shared with that assistant. **Offline** means the connection cannot currently reach your Mac. If a connection expires while you are viewing it, choose **Connect again…** in Connected assistants or open its row in Connections and choose **Copy AI Prompt**. If the entry has disappeared, use **Connect an assistant** in Cloud Bridge. Check which sources are listed before sharing the prompt.
 
 **If a result changes.** Mac Relay checks the items in a reply again before sending it. If you lock a note, delete a recording, edit a contact or exclude a conversation while a reply is waiting, the assistant may need to search again. This does not recall results already delivered.
 

@@ -85,7 +85,19 @@ final class RelayMCPViewModel: ObservableObject {
   @Published var remoteStatus: CloudRemoteStatus? = nil
   @Published var verifiedEntitlement: VerifiedEntitlement? = nil
   @Published var slots: [CloudSlotSummary] = []
-  @Published var grants: [CloudAuthorizedGrant] = []
+  @Published var grants: [CloudAuthorizedGrant] = [] {
+    didSet {
+      cloudStatusRequest = nil
+      if oldValue != grants {
+        grantGeneration = UUID()
+        scheduleGrantExpiry()
+      }
+    }
+  }
+  // Saving access and revoking a client do not increment the license epoch.
+  var cloudStatusRequest: UUID?
+  var grantGeneration = UUID()
+  var grantExpiryTask: Task<Void, Never>?
   @Published var activePairingRequest: CloudPairingRequest? = nil
   @Published var pairingSecondsRemaining: Int = 0
   @Published var incomingPairRequest: CloudPairingRequest? = nil
@@ -229,6 +241,7 @@ final class RelayMCPViewModel: ObservableObject {
   }
 
   deinit {
+    grantExpiryTask?.cancel()
     safariIndexTask?.cancel()
     localMCPSocketServer?.stop()
     let wsCenter = NSWorkspace.shared.notificationCenter
