@@ -427,16 +427,10 @@ extension ConnectionHub {
       let installed = detection.status == .configured
       guard installed || mcpVM.receiptsByHarness[harness] != nil else { continue }
       let effective = mcpVM.effectiveLocalSources(for: harness)
-      let sources = names(effective)
       rows.append(
-        HubRow(
-          id: "local/" + harness.rawValue, scope: .local, icon: "desktopcomputer",
-          tint: .indigo, title: flows ? sources : harness.displayName,
-          detail: flows
-            ? "Read only · Local MCP" : "Read only · " + sources,
-          status: !installed ? "Check setup" : effective.isEmpty ? "Blocked" : "Configured",
-          target: EditorTarget(.localMCP, harness.rawValue),
-          destination: flows ? harness.displayName : nil))
+        .localAssistant(
+          id: harness.rawValue, name: harness.displayName, installed: installed,
+          sources: effective.isEmpty ? nil : names(effective), flows: flows))
     }
     if !flows {
       rows.append(
@@ -449,16 +443,9 @@ extension ConnectionHub {
     for grant in mcpVM.grants {
       let access = mcpVM.assistantAccess(for: grant, at: now)
       guard access.state != .unavailable else { continue }
-      let sources = names(access.allowed)
-      let detail = "Read only · " + access.dateLabel
       rows.append(
-        HubRow(
-          id: "cloud/" + grant.grantId, scope: .cloud, icon: "lock.icloud",
-          tint: .teal, title: flows ? sources : grant.connectionLabel,
-          detail: flows ? detail : sources + " · " + detail,
-          status: access.badge(bridge: cloudStatus),
-          target: EditorTarget(.cloudBridge, grant.grantId),
-          destination: flows ? grant.connectionLabel : nil, guidance: access.guidance))
+        .cloudAssistant(
+          access, sources: names(access.allowed), bridge: cloudStatus, flows: flows))
     }
     return rows
   }

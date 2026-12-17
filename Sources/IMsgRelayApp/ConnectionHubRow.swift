@@ -44,6 +44,35 @@ struct HubRow: Identifiable {
   }
 }
 
+extension HubRow {
+  static func localAssistant(
+    id: String, name: String, installed: Bool, sources: String?, flows: Bool
+  ) -> Self {
+    let showRoute = flows && sources != nil
+    return Self(
+      id: "local/" + id, scope: .local, icon: "desktopcomputer", tint: .indigo,
+      title: showRoute ? (sources ?? name) : name,
+      detail: sources.map { "Read only · " + (flows ? "Local MCP" : $0) } ?? "No read access",
+      status: !installed ? "Check setup" : sources == nil ? "Blocked" : "Configured",
+      target: EditorTarget(.localMCP, id), destination: showRoute ? name : nil)
+  }
+
+  static func cloudAssistant(
+    _ access: CloudAssistantAccess, sources: String, bridge: String, flows: Bool
+  ) -> Self {
+    let grant = access.grant
+    let showRoute = flows && !access.allowed.isEmpty
+    let detail =
+      access.allowed.isEmpty
+      ? access.summary : (flows ? "" : sources + " · ") + "Read only · " + access.dateLabel
+    return Self(
+      id: "cloud/" + grant.grantId, scope: .cloud, icon: "lock.icloud", tint: .teal,
+      title: showRoute ? sources : grant.connectionLabel, detail: detail,
+      status: access.badge(bridge: bridge), target: EditorTarget(.cloudBridge, grant.grantId),
+      destination: showRoute ? grant.connectionLabel : nil, guidance: access.guidance)
+  }
+}
+
 struct HubRowView: View {
   let row: HubRow
 

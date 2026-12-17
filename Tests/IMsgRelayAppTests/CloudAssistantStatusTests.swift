@@ -82,6 +82,42 @@ struct CloudAssistantStatusTests {
     #expect(!mixed.matches("new permission"))
   }
 
+  @Test(arguments: [true, false])
+  func hubShowsOnlyApprovedReadsInBothViews(flows: Bool) {
+    let policy = MCPPolicySnapshot(local: [.messages], remote: [.messages])
+    for grant in [
+      fixture(expired: true), fixture(sources: [], pending: true), fixture(sources: [.mail]),
+    ] {
+      let connection = access(grant, policy: policy)
+      let row = HubRow.cloudAssistant(
+        connection, sources: "No sources", bridge: "Connected", flows: flows)
+      #expect(row.title == grant.connectionLabel)
+      #expect(row.destination == nil)
+      #expect(row.detail == connection.summary)
+      #expect(row.guidance == connection.guidance)
+      #expect(!row.matches("Read only"))
+      #expect(!row.matches("Connected"))
+    }
+    let partial = HubRow.cloudAssistant(
+      access(fixture(pending: true), policy: policy),
+      sources: "Messages", bridge: "Connected", flows: flows)
+    #expect(partial.matches("Messages"))
+    #expect(partial.matches("Read only"))
+    #expect(partial.matches("Needs review"))
+    #expect((partial.destination != nil) == flows)
+    let blocked = HubRow.localAssistant(
+      id: "local", name: "Assistant", installed: true, sources: nil, flows: flows)
+    #expect(blocked.title == "Assistant")
+    #expect(blocked.destination == nil)
+    #expect(blocked.matches("No read access"))
+    #expect(!blocked.matches("Read only"))
+    let local = HubRow.localAssistant(
+      id: "local", name: "Assistant", installed: true, sources: "Notes", flows: flows)
+    #expect(local.matches("Notes"))
+    #expect(local.matches("Read only"))
+    #expect((local.destination != nil) == flows)
+  }
+
   @Test func readSummaryCountsOnlyCurrentlyAllowedSources() {
     let grant = fixture(sources: [.messages, .contacts])
     let both = MCPPolicySnapshot(local: grant.sources, remote: grant.sources)
