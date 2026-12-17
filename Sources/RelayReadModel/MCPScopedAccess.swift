@@ -22,6 +22,26 @@ public struct MCPAssistantIdentity: Hashable, Codable, Sendable {
 }
 
 public struct MCPResourceSelection: Codable, Equatable, Sendable {
+  /// Per source and assistant. The local catalog can have more entries than a single read can use.
+  public static let maximumSelectedResources = 250
+
+  public static func limit(for source: MCPSource) -> Int? {
+    switch source {
+    case .books, .mail, .podcasts: maximumSelectedResources
+    default: nil
+    }
+  }
+
+  public func exceedsLimit(for source: MCPSource) -> Bool {
+    guard let limit = Self.limit(for: source) else { return false }
+    return resourceIDs.count > limit
+  }
+
+  public func canToggleResource(_ id: String, for source: MCPSource) -> Bool {
+    guard let limit = Self.limit(for: source) else { return true }
+    return resourceIDs.count < limit || resourceIDs.contains(id)
+  }
+
   public var resourceIDs: Set<String>
   public var fields: Set<String>
   public var bookmarks: [String: Data]

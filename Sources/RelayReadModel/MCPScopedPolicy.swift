@@ -161,6 +161,11 @@ extension MCPPolicyStore {
         policy.grants[assistant] = nil
         return
       }
+      // Check new grants here, outside decode and general policy validation. Older
+      // oversized selections must remain loadable so they can be narrowed or revoked.
+      guard selections.allSatisfy({ !$0.value.exceedsLimit(for: $0.key) }) else {
+        throw MCPErrorPayload.sourceDenied()
+      }
       var normalized = selections
       if let folders = selections[.folders] {
         for (id, data) in folders.bookmarks {

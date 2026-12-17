@@ -160,7 +160,9 @@ struct BooksReader: MCPScopedSourceReading {
     guard request.source == .books, !selection.fields.isEmpty, !selection.resourceIDs.isEmpty,
       selection.fields.isSubset(of: LiveScopedReaders.fields(for: .books))
     else { throw ReaderError.denied }
-    guard selection.resourceIDs.count <= 250 else { throw ReaderError.tooLarge }
+    guard selection.resourceIDs.count <= MCPResourceSelection.maximumSelectedResources else {
+      throw ReaderError.tooLarge
+    }
     let kinds = Kind.allCases.filter {
       selection.fields.contains($0.field) && (key == nil || key?.kind == $0)
     }

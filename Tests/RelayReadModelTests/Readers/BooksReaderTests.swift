@@ -268,3 +268,47 @@ struct BooksReaderTests {
     #expect(result.nextCursor == nil)
   }
 }
+
+extension BooksReaderTests {
+  @Test(
+    "Unverified protection fields invalidate existing reads only for the affected stores",
+    arguments: [
+      "ZISPRIVATE INTEGER DEFAULT 1", "ZISSENSITIVE INTEGER DEFAULT 1",
+      "ZDELETIONDATE REAL DEFAULT 600000001", "ZRESTRICTIONLEVEL INTEGER DEFAULT 0",
+      "ZVISIBILITY INTEGER", "ZEXPIRATIONDATE REAL",
+    ], [false, true])
+  func unknownProtection(column: String, annotations: Bool) async throws {
+    let fixture = try Fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.documents) }
+    let resources = try await fixture.resources()
+    let ids: Set<String> = [resources[0].id]
+    let title = ReaderFixture.request(.books, ids: ids, fields: ["library"], full: true)
+    let notes = ReaderFixture.request(.books, ids: ids, fields: ["notes"], full: true)
+    let book = try #require(try await fixture.reader.page(title).records.first)
+    let note = try #require(try await fixture.reader.page(notes).records.first)
+
+    let table = annotations ? "ZAEANNOTATION" : "ZBKLIBRARYASSET"
+    try ReaderFixture.database(
+      annotations ? fixture.annotations : fixture.library,
+      "ALTER TABLE \(table) ADD COLUMN \(column);")
+
+    await #expect(throws: ReaderError.unsupported) { try await fixture.reader.page(notes) }
+    await #expect(throws: ReaderError.unsupported) {
+      try await fixture.reader.read(rawRecordKey: note.rawRecordKey, request: notes)
+    }
+    if annotations {
+      // A library grant does not need the annotation store. Fresh selections remain title-only.
+      let safe = try await fixture.resources()
+      #expect(safe.map(\.title) == resources.map(\.title))
+      #expect(safe.allSatisfy { $0.id.hasSuffix("-none") })
+      #expect(
+        try await fixture.reader.read(rawRecordKey: book.rawRecordKey, request: title) == book)
+    } else {
+      await #expect(throws: ReaderError.unsupported) { try await fixture.reader.resources() }
+      await #expect(throws: ReaderError.unsupported) { try await fixture.reader.page(title) }
+      await #expect(throws: ReaderError.unsupported) {
+        try await fixture.reader.read(rawRecordKey: book.rawRecordKey, request: title)
+      }
+    }
+  }
+}

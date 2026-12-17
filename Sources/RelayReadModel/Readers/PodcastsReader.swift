@@ -21,12 +21,19 @@ struct PodcastsReader: MCPScopedSourceReading {
   }
 
   func resources() async throws -> [MCPReaderResource] {
-    let db = try ReadOnlyStore(library)
+    let deadline = ContinuousClock.now.advanced(by: .milliseconds(900))
+    let snapshot = try ReaderPrivacy.snapshot([library])
+    let db = try ReadOnlyStore(library, deadline: deadline)
     let schema = try Schema(db)
-    let shows = try schema.shows(db, selected: nil)
-    return shows.values.map { MCPReaderResource(id: $0.id, title: $0.title) }.sorted {
+    let shows = try schema.shows(db, selected: nil, deadline: deadline)
+    let resources = shows.values.map { MCPReaderResource(id: $0.id, title: $0.title) }.sorted {
       ($0.title, $0.id) < ($1.title, $1.id)
     }
+    try Task.checkCancellation()
+    guard ContinuousClock.now < deadline, try ReaderPrivacy.snapshot([library]) == snapshot else {
+      throw ReaderError.busy
+    }
+    return resources
   }
 
   func page(_ request: MCPScopedReadRequest) async throws -> MCPScopedPage {
@@ -85,7 +92,7 @@ struct PodcastsReader: MCPScopedSourceReading {
     }
     let db = try ReadOnlyStore(library, deadline: request.deadline)
     let schema = try Schema(db)
-    let shows = try schema.shows(db, selected: selection.resourceIDs)
+    let shows = try schema.shows(db, selected: selection.resourceIDs, deadline: request.deadline)
     let rows = try schema.episodes(
       db, shows: shows.keys.sorted(), fields: selection.fields, seek: Seek(request.cursor),
       detailID: key.flatMap(Self.localID))
@@ -206,7 +213,12 @@ extension PodcastsReader {
       try db.require("ZMTPODCAST", columns: ["Z_PK", "ZUUID", "ZTITLE", "ZSTORECOLLECTIONID"])
       try db.require(
         "ZMTEPISODE", columns: ["Z_PK", "ZTITLE", "ZPODCASTUUID", "ZGUID", "ZSTORETRACKID"])
-      guard try db.hasIndex("ZMTPODCAST", prefix: ["ZUUID"]) else { throw ReaderError.unsupported }
+      let primary = try db.rows(
+        "SELECT name,type FROM pragma_table_info('ZMTPODCAST') WHERE pk>0 LIMIT 2")
+      guard primary.count == 1, primary.first?.string("name") == "Z_PK",
+        primary.first?.string("type")?.uppercased() == "INTEGER",
+        try db.hasIndex("ZMTPODCAST", prefix: ["ZUUID"])
+      else { throw ReaderError.unsupported }
       episodeColumns = try db.columns("ZMTEPISODE")
       episodeVisibility = try Self.visibility(db, table: "ZMTEPISODE", alias: "e")
       showVisibility = try Self.visibility(db, table: "ZMTPODCAST", alias: "p")
@@ -231,22 +243,56 @@ extension PodcastsReader {
       return checks.isEmpty ? "1" : checks.joined(separator: " AND ")
     }
 
-    func shows(_ db: ReadOnlyStore, selected: Set<String>?) throws -> [String: Show] {
-      guard (selected?.count ?? 0) <= 250 else { throw ReaderError.tooLarge }
-      let ids = selected?.compactMap(PodcastsReader.localID) ?? []
-      if selected != nil && ids.isEmpty { return [:] }
-      let scope = ids.isEmpty ? "1" : "p.Z_PK IN (\(placeholders(ids.count)))"
-      let rows = try db.rows(
+    private func showRows(_ db: ReadOnlyStore, selected: Set<String>?) throws -> [ReaderRow] {
+      if let selected {
+        guard selected.count <= MCPResourceSelection.maximumSelectedResources else {
+          throw ReaderError.tooLarge
+        }
+        let ids = selected.compactMap(PodcastsReader.localID)
+        guard !ids.isEmpty else { return [] }
+        return try queryShows(
+          db, scope: "p.Z_PK IN (\(placeholders(ids.count)))", bindings: ids.map(ReaderValue.int))
+      }
+
+      // Only the local picker enumerates shows. Seek by the last SQL row even when its
+      // title is later discarded. One final probe distinguishes exactly 4,000 from overflow.
+      var rows: [ReaderRow] = []
+      var after: Int64 = 0
+      for _ in 0..<16 {
+        let batch = try queryShows(db, scope: "p.Z_PK > ?", bindings: [.int(after)])
+        rows += batch
+        if batch.count < PodcastsReader.windowSize { return rows }
+        guard let key = batch.last?.int("pk"), key > after else { throw ReaderError.invalid }
+        after = key
+      }
+      guard try queryShows(db, scope: "p.Z_PK > ?", bindings: [.int(after)], limit: 1).isEmpty
+      else { throw ReaderError.tooLarge }
+      return rows
+    }
+
+    private func queryShows(
+      _ db: ReadOnlyStore, scope: String, bindings: [ReaderValue],
+      limit: Int = PodcastsReader.windowSize
+    ) throws -> [ReaderRow] {
+      try db.rows(
         """
         SELECT p.Z_PK AS pk, p.ZUUID AS uuid, p.ZSTORECOLLECTIONID AS catalog, p.ZTITLE AS title
         FROM ZMTPODCAST p WHERE \(scope) AND \(showVisibility)
+        AND typeof(p.ZSTORECOLLECTIONID) = 'integer' AND p.ZSTORECOLLECTIONID > 0
         AND length(CAST(p.ZTITLE AS BLOB)) BETWEEN 1 AND 4096
         AND length(CAST(p.ZUUID AS BLOB)) BETWEEN 1 AND 128
         AND NOT EXISTS (SELECT 1 FROM ZMTPODCAST q WHERE q.ZUUID = p.ZUUID AND q.Z_PK <> p.Z_PK)
-        ORDER BY p.Z_PK LIMIT 250
-        """, ids.map(ReaderValue.int))
+        ORDER BY p.Z_PK LIMIT \(limit)
+        """, bindings)
+    }
+
+    func shows(
+      _ db: ReadOnlyStore, selected: Set<String>?, deadline: ContinuousClock.Instant
+    ) throws -> [String: Show] {
       var result: [String: Show] = [:]
-      for row in rows {
+      for row in try showRows(db, selected: selected) {
+        try Task.checkCancellation()
+        guard ContinuousClock.now < deadline else { throw ReaderError.busy }
         guard let pk = row.int("pk"), pk > 0, let uuid = row.string("uuid"), !uuid.contains("\0"),
           let catalog = row.int("catalog"), catalog > 0, let title = row.string("title")
         else { continue }

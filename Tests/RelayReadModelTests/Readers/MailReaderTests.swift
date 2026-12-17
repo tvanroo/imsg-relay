@@ -280,3 +280,75 @@ struct MailReaderTests {
     #expect(next.nextCursor == nil)
   }
 }
+
+extension MailReaderTests {
+  @Test func namedTextPartsNeverBecomeBodyText() async throws {
+    let f = try await Fixture()
+    defer { try? FileManager.default.removeItem(at: f.root) }
+    let page = try await f.reader.page(f.full)
+    let key = try #require(page.records.first?.rawRecordKey)
+    for parameter in [
+      "(file) name=report.txt", "name (file) = report.txt", "NAME = report.txt",
+      "name*=utf-8''report.txt", "name*0*=utf-8''report; name*1=.txt",
+      "filename* = utf-8''report.txt", "\n\tname\t= \"report.txt\"",
+    ] {
+      try f.write("Content-Type: text/plain; \(parameter)\n\nAttachment only")
+      #expect(try await f.lookup(key) == nil)
+      try f.write(
+        """
+        Content-Type: multipart/mixed; boundary=parts
+
+        --parts
+        Content-Type: text/html; charset=utf-8
+
+        <p>Message body</p>
+        --parts
+        Content-Type: text/plain; \(parameter)
+        Content-Disposition: inline
+
+        Attachment only
+        --parts--
+        """)
+      #expect(try await f.lookup(key) == "Message body")
+    }
+  }
+
+  @Test func lateMailboxIsDiscoverableAndRemainsScoped() async throws {
+    let f = try await Fixture()
+    defer { try? FileManager.default.removeItem(at: f.root) }
+    try ReaderFixture.database(
+      f.index,
+      """
+      WITH RECURSIVE boxes(n) AS (VALUES(6) UNION ALL SELECT n+1 FROM boxes WHERE n<254)
+      INSERT INTO mailboxes SELECT n,'imap://AAAAAAAA-0000-4000-8000-000000000001/Box'||n FROM boxes;
+      UPDATE messages SET mailbox=254 WHERE ROWID=12345;
+      """)
+    let boxes = try await f.reader.resources()
+    #expect(boxes.count == 251)
+    let last = try #require(boxes.first { $0.title.hasPrefix("Box254 ") })
+    let request = ReaderFixture.request(.mail, ids: [last.id], full: true)
+    #expect(await f.reader.status(for: request.selection) == .authorized)
+    let result = try await f.reader.page(request)
+    #expect(result.records.count == 1)
+    let key = try #require(result.records.first?.rawRecordKey)
+    #expect(try await f.reader.read(rawRecordKey: key, request: request)?.resourceID == last.id)
+    #expect(try await f.reader.read(rawRecordKey: key, request: f.full) == nil)
+    let allowed = ReaderFixture.request(.mail, ids: Set(boxes.suffix(250).map(\.id)))
+    #expect(try await f.reader.page(allowed).records.contains { $0.resourceID == last.id })
+    let oversized = ReaderFixture.request(.mail, ids: Set(boxes.map(\.id)))
+    await #expect(throws: ReaderError.tooLarge) { try await f.reader.page(oversized) }
+  }
+
+  @Test func excessiveMailboxListNeverLooksCompleteOrInvalidatesAnEarlyGrant() async throws {
+    let f = try await Fixture()
+    defer { try? FileManager.default.removeItem(at: f.root) }
+    try ReaderFixture.database(
+      f.index,
+      """
+      WITH RECURSIVE boxes(n) AS (VALUES(6) UNION ALL SELECT n+1 FROM boxes WHERE n<4001)
+      INSERT INTO mailboxes SELECT n,'bogus://ignored/'||n FROM boxes;
+      """)
+    await #expect(throws: ReaderError.tooLarge) { _ = try await f.reader.resources() }
+    #expect(try await f.reader.page(f.full).records.count == 2)
+  }
+}

@@ -120,12 +120,16 @@ struct BooksStore {
       "ZANNOTATIONENCRYPTED", "ZANNOTATIONTRASHED", "ZISPROTECTED", "ZISRESTRICTED",
     ]
     // Deny NULL and unfamiliar protected-state columns instead of assuming they mean false.
-    let unknown = columns.subtracting(blocked).filter { column in
-      ["LOCKED", "HIDDEN", "DELETED", "ENCRYPT", "TRASH", "PROTECTED", "RESTRICTED"].contains {
-        column.contains($0)
+    // Dates and enums (for example, ZDELETIONDATE) need their own verified interpretation.
+    let protectionMarkers = [
+      "LOCK", "HIDDEN", "HIDE", "VISIB", "DELET", "CRYPT", "TRASH", "PROTECT", "RESTRICT",
+      "PRIVATE", "SENSITIVE", "EXPIR", "REDACT", "SECUR",
+    ]
+    for column in columns.subtracting(blocked) {
+      if protectionMarkers.contains(where: { column.contains($0) }) {
+        throw ReaderError.unsupported
       }
     }
-    guard unknown.isEmpty else { throw ReaderError.unsupported }
     let flags = blocked.filter(columns.contains).map { "\($0) = 0" }
     visibility = flags.joined(separator: " AND ")
   }

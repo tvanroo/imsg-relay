@@ -2,6 +2,28 @@ import Foundation
 import RelayMCP
 import RelayReadModel
 
+enum AssistantTarget: Identifiable {
+  case local(HarnessID, MCPAssistantIdentity)
+  case remote(CloudAuthorizedGrant)
+
+  var id: String {
+    switch self {
+    case .local(let harness, _): "local/" + harness.rawValue
+    case .remote(let grant): "cloud/" + grant.grantId
+    }
+  }
+  var title: String {
+    switch self {
+    case .local(let harness, _): harness.displayName
+    case .remote(let grant): grant.connectionLabel
+    }
+  }
+  var grant: CloudAuthorizedGrant? {
+    if case .remote(let grant) = self { return grant }
+    return nil
+  }
+}
+
 extension CloudAuthorizedGrant {
   var identity: MCPAssistantIdentity { .remote(deviceID: deviceId, grantID: grantId) }
 
@@ -67,6 +89,62 @@ struct AssistantDraft: Equatable {
     selections[source] = selection
   }
 
+  func selectionHint(for source: MCPSource) -> String? {
+    guard let count = selections[source]?.resourceIDs.count,
+      let limit = MCPResourceSelection.limit(for: source),
+      count <= limit
+    else { return nil }
+    return count == limit
+      ? "Deselect an item before choosing another."
+      : "Choose up to \(limit) items for this assistant."
+  }
+
+  var selectionLimitMessage: String? {
+    guard
+      let source = MCPSource.allCases.first(where: {
+        selections[$0]?.exceedsLimit(for: $0) == true
+      }), let limit = MCPResourceSelection.limit(for: source)
+    else { return nil }
+    return "Choose up to \(limit) items in \(source.displayName), or turn it off."
+  }
+
+  mutating func removeUnavailableResources(for source: MCPSource, catalog: [MCPReaderResource]?) {
+    // A failed refresh says nothing about which saved choices still exist.
+    guard let catalog, var selection = selections[source] else { return }
+    selection.resourceIDs.formIntersection(catalog.map(\.id))
+    if source == .safari {
+      selection.fields.formIntersection(
+        catalog.filter { selection.resourceIDs.contains($0.id) }.compactMap(\.requiredField))
+    }
+    selections[source] = selection
+  }
+
+  mutating func setSafariChoice(_ id: String, enabled: Bool, catalog: [MCPReaderResource]) {
+    guard var selection = selections[.safari],
+      let field = catalog.first(where: { $0.id == id })?.requiredField
+    else { return }
+    if enabled {
+      if !selection.fields.contains(field) {
+        // A saved ID with no matching field is inactive. Enabling one choice
+        // must not reactivate another previously inactive ID of the same kind.
+        // An unavailable ID is opaque. Leave it in place until it returns
+        // or the user explicitly removes it before enabling a new category.
+        guard selection.resourceIDs.isSubset(of: catalog.map(\.id)) else { return }
+        selection.resourceIDs.subtract(catalog.filter { $0.requiredField == field }.map(\.id))
+      }
+      selection.resourceIDs.insert(id)
+      selection.fields.insert(field)
+    } else {
+      selection.resourceIDs.remove(id)
+      if !catalog.contains(where: {
+        $0.requiredField == field && selection.resourceIDs.contains($0.id)
+      }) {
+        selection.fields.remove(field)
+      }
+    }
+    selections[.safari] = selection
+  }
+
   var isValid: Bool {
     guard catalog == .expanded || selections.isEmpty, legacy.allSatisfy({ !$0.isExpanded })
     else { return false }
@@ -76,7 +154,7 @@ struct AssistantDraft: Equatable {
   func isComplete(_ source: MCPSource) -> Bool {
     guard let selection = selections[source] else { return true }
     let fields = Set(LiveScopedReaders.fields(for: source))
-    guard source.isExpanded, !selection.resourceIDs.isEmpty,
+    guard source.isExpanded, !selection.resourceIDs.isEmpty, !selection.exceedsLimit(for: source),
       fields.isEmpty || !selection.fields.isEmpty, selection.fields.isSubset(of: fields),
       selection.canReadContent || selection.fields.isDisjoint(with: ["voicemail", "transcripts"])
     else { return false }

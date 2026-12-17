@@ -66,6 +66,58 @@ struct PodcastsReaderTests {
   }
 
   @Test
+  func catalogContinuesBeyondOneWindowWithoutExpandingGrants() async throws {
+    let library = try Library()
+    defer { withExtendedLifetime(library) {} }
+    let reader = library.reader
+    let original = try await library.show()
+    // A discarded row at the end of the first SQL window must still advance its cursor.
+    try ReaderFixture.database(
+      library.db,
+      """
+      WITH RECURSIVE n(i) AS (VALUES(4) UNION ALL SELECT i+1 FROM n WHERE i < 250)
+      INSERT INTO ZMTPODCAST SELECT i,'extra-'||i,'Extra '||i,i,0 FROM n;
+      INSERT INTO ZMTPODCAST VALUES
+        (251,'invalid',' ',251,0),(252,'later','Later',252,0),(9000,'last','Last',9000,0);
+      INSERT INTO ZMTEPISODE VALUES
+        (10,'last','sea','Tides',40,603000012,5,0,NULL,NULL,0);
+      """)
+    let catalog = try await reader.resources()
+    #expect(catalog.count == 251)
+    let ids = Set(catalog.map(\.id))
+    #expect(ids.count == 251)
+    #expect(original.isSubset(of: ids))
+    #expect(catalog.contains { $0.title == "Later" })
+    let show = try #require(catalog.first { $0.title == "Last" })
+    let allowed = ReaderFixture.request(.podcasts, ids: [show.id], fields: ["playback"], full: true)
+    let page = try await reader.page(allowed)
+    #expect(page.records.map(\.title) == ["Tides"])
+    let key = try #require(page.records.first?.rawRecordKey)
+    #expect(try await reader.read(rawRecordKey: key, request: allowed)?.title == "Tides")
+    let other = ReaderFixture.request(.podcasts, ids: original, fields: ["playback"], full: true)
+    #expect(try await reader.read(rawRecordKey: key, request: other) == nil)
+    await #expect(throws: ReaderError.tooLarge) {
+      try await reader.page(ReaderFixture.request(.podcasts, ids: ids, fields: ["playback"]))
+    }
+  }
+
+  @Test
+  func oversizedCatalogDoesNotReturnAPartialList() async throws {
+    let library = try Library()
+    defer { withExtendedLifetime(library) {} }
+    try ReaderFixture.database(
+      library.db,
+      """
+      WITH RECURSIVE n(i) AS (VALUES(4) UNION ALL SELECT i+1 FROM n WHERE i < 4002)
+      INSERT INTO ZMTPODCAST SELECT i,'extra-'||i,'Extra '||i,i,0 FROM n;
+      """)
+    await #expect(throws: ReaderError.tooLarge) { _ = try await library.reader.resources() }
+  }
+
+}
+
+extension PodcastsReaderTests {
+  @Test
   func separateCategoriesAndShows() async throws {
     let library = try Library()
     defer { withExtendedLifetime(library) {} }

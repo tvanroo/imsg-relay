@@ -25,6 +25,8 @@ For a new remote assistant, open **Connections → Cloud Bridge** and choose **C
 
 **Individual choices.** Safari, Call History, Mail, Podcasts, Books and Folders and vaults start **Off** for each assistant. Choose **Search only** for basic details or **Full content** for eligible text. Choose the items and categories to share, then **Save access**. Saving can raise the corresponding Mac and Cloud Bridge limits. Other assistants still need their own approval. **Enable all sources** includes eligible sources and starts new selections at **Search only** where available.
 
+For each assistant, you can share up to 250 Mail mailboxes, 250 Books titles and 250 Podcasts shows. Filter a long list by name or choose **Selected only** to review what’s shared. At the limit, deselect an item before adding another. If the list fails to load, your saved choices stay in place. Choose **Off** to stop sharing a source.
+
 Restart a local assistant if prompted. For remote changes, wait for Cloud Bridge to confirm the save. To test a selection, reopen the editor and expand **Customize** for that source. Under **Check saved access**, test one approved item on this Mac. The check sends nothing to the assistant.
 
 ## Source availability

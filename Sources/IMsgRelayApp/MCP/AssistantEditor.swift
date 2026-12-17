@@ -2,28 +2,6 @@ import RelayMCP
 import RelayReadModel
 import SwiftUI
 
-enum AssistantTarget: Identifiable {
-  case local(HarnessID, MCPAssistantIdentity)
-  case remote(CloudAuthorizedGrant)
-
-  var id: String {
-    switch self {
-    case .local(let harness, _): "local/" + harness.rawValue
-    case .remote(let grant): "cloud/" + grant.grantId
-    }
-  }
-  var title: String {
-    switch self {
-    case .local(let harness, _): harness.displayName
-    case .remote(let grant): grant.connectionLabel
-    }
-  }
-  var grant: CloudAuthorizedGrant? {
-    if case .remote(let grant) = self { return grant }
-    return nil
-  }
-}
-
 struct AssistantEditor: View {
   @Environment(\.dismiss) private var dismiss
   @ObservedObject private var mcpVM: RelayMCPViewModel
@@ -114,8 +92,11 @@ struct AssistantEditor: View {
         Text(error).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
       }
       if !draft.isValid {
-        Text("Choose the missing items and categories, or set the source to Off.")
-          .foregroundStyle(.orange)
+        Text(
+          draft.selectionLimitMessage
+            ?? "Choose the missing items and categories, or set the source to Off."
+        )
+        .foregroundStyle(.orange)
       }
       HStack {
         let available = LiveScopedReaders.supportedSources
@@ -291,7 +272,9 @@ private struct AssistantSourcePicker: View {
   let saved: MCPResourceSelection?
   let contactsAllowed: Bool
   @State private var expanded = false
-  @State private var choices: [MCPReaderResource] = []
+  @State private var catalog: [MCPReaderResource]?
+  private var choices: [MCPReaderResource] { catalog ?? [] }
+  @State private var selectedOnly = false
   @State private var error: String?
   @State private var loading = false
   @State private var query = ""
@@ -329,8 +312,16 @@ private struct AssistantSourcePicker: View {
         .disabled(maximum == .off)
       }
       Text(summary).font(.caption).foregroundStyle(.secondary)
-      if selection != nil {
-        if !draft.isComplete(source) {
+      if let selection {
+        if selection.exceedsLimit(for: source), let limit = MCPResourceSelection.limit(for: source)
+        {
+          let extra = selection.resourceIDs.count - limit
+          Label(
+            extra == 1 ? "Deselect 1 item to save." : "Deselect \(extra) items to save.",
+            systemImage: "hand.raised"
+          )
+          .font(.caption).foregroundStyle(.orange)
+        } else if !draft.isComplete(source) {
           Label("Choose items and any required categories below.", systemImage: "hand.raised")
             .font(.caption).foregroundStyle(.orange)
         }
@@ -366,6 +357,10 @@ private struct AssistantSourcePicker: View {
         Button("Refresh") { attempt += 1 }.disabled(loading)
         SourceSetupHelpButton(sourceID: source.rawValue)
       }
+      if let hint = draft.selectionHint(for: source) {
+        Text(hint).font(.caption).foregroundStyle(.secondary)
+      }
+      let missing = selection.map { !$0.resourceIDs.isSubset(of: choices.map(\.id)) } ?? false
       if loading {
         ProgressView("Checking available choices…")
       } else if let error {
@@ -378,24 +373,39 @@ private struct AssistantSourcePicker: View {
         ).foregroundStyle(.secondary)
       } else {
         if choices.count > 8 || !query.isEmpty {
-          TextField("Filter choices", text: $query).textFieldStyle(.roundedBorder)
+          HStack {
+            TextField("Filter choices", text: $query).textFieldStyle(.roundedBorder)
+            Toggle("Selected only", isOn: $selectedOnly)
+          }
         }
         LazyVStack(alignment: .leading, spacing: 6) {
           ForEach(
-            choices.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
+            choices.filter { item in
+              (!selectedOnly || selection?.resourceIDs.contains(item.id) == true)
+                && (query.isEmpty || item.title.localizedCaseInsensitiveContains(query))
+            }
           ) { item in
             Toggle(isOn: membership(\.resourceIDs, item.id)) { Text(verbatim: item.title) }
+              .disabled(
+                selection?.canToggleResource(item.id, for: source) != true
+                  || (source == .safari && missing
+                    && selection?.fields.contains(item.requiredField ?? "") != true)
+              )
           }
         }
       }
-      if let selection, !selection.resourceIDs.isSubset(of: choices.map(\.id)), !loading {
-        Text("Some selections aren’t available. They stay selected until you remove them.")
-          .foregroundStyle(.orange)
+      if let catalog, !loading, error == nil, missing {
+        Text(
+          source == .safari
+            ? "Some Safari choices are unavailable. Refresh or remove them before adding a new category."
+            : "Some selections aren’t available. They stay selected until you remove them."
+        )
+        .foregroundStyle(.orange)
         Button("Remove unavailable selections") {
-          draft.selections[source]?.resourceIDs.formIntersection(choices.map(\.id))
+          draft.removeUnavailableResources(for: source, catalog: catalog)
         }
       }
-      if let saved {
+      if let saved, catalog != nil, error == nil, !saved.exceedsLimit(for: source) {
         SourceReadinessSelectionCheck(
           source: source, selection: saved, choices: choices, contactsAllowed: contactsAllowed)
       }
@@ -417,15 +427,19 @@ private struct AssistantSourcePicker: View {
     _ property: WritableKeyPath<MCPResourceSelection, Set<String>>, _ id: String
   ) -> Binding<Bool> {
     Binding(
-      get: { selection?[keyPath: property].contains(id) ?? false },
+      get: {
+        guard let selection, selection[keyPath: property].contains(id) else { return false }
+        if source != .safari { return true }
+        guard let field = choices.first(where: { $0.id == id })?.requiredField else { return false }
+        return selection.fields.contains(field)
+      },
       set: { on in
         guard var value = selection else { return }
         if on { value[keyPath: property].insert(id) } else { value[keyPath: property].remove(id) }
         if source == .folders { value.bookmarks = [:] }
         if source == .safari {
-          let categories = choices.filter { value.resourceIDs.contains($0.id) }.compactMap(
-            \.requiredField)
-          value.fields = Set(categories)
+          draft.setSafariChoice(id, enabled: on, catalog: choices)
+          return
         }
         draft.selections[source] = value
       })
@@ -452,7 +466,8 @@ private struct AssistantSourcePicker: View {
     loading = true
     query = ""
     error = nil
-    choices = []
+    selectedOnly = false
+    catalog = nil
     defer { if !Task.isCancelled { loading = false } }
     do {
       let items: [MCPReaderResource]
@@ -465,12 +480,15 @@ private struct AssistantSourcePicker: View {
         items = try await reader.resources()
       }
       guard !Task.isCancelled else { return }
-      choices = items
+      catalog = items
     } catch {
       guard !Task.isCancelled else { return }
       switch error as? ReaderError {
       case .unsupported, .invalid:
         self.error = "This layout isn’t supported. Check setup for details."
+      case .tooLarge:
+        self.error =
+          "The full list is too large to show. Saved choices are unchanged. Choose Off to stop sharing this source."
       case .busy: self.error = "The source is busy. Retry after it finishes updating."
       case .denied: self.error = "This Mac needs permission. Check setup, then refresh."
       default: self.error = "Choices are unavailable. Check setup and refresh."

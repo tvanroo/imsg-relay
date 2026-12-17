@@ -20,16 +20,22 @@ struct MailReader: SQLiteAccessProbing {
   func probeAccess(for selection: MCPResourceSelection?) async throws -> TCCAuthorizationStatus {
     let status = ReaderPrivacy.status([index])
     guard status == .authorized else { return status }
-    let available = try EnvelopeIndex(index).mailboxes
+    if let selection, selection.resourceIDs.count > MCPResourceSelection.maximumSelectedResources {
+      return .restricted
+    }
+    let available = try EnvelopeIndex(index, selected: selection?.resourceIDs).mailboxes
     guard let selection else { return .authorized }
     return available.contains(where: { selection.resourceIDs.contains($0.id) })
       ? .authorized : .restricted
   }
 
   func resources() async throws -> [MCPReaderResource] {
-    try EnvelopeIndex(index).mailboxes.map {
+    let snapshot = try ReaderPrivacy.snapshot([index])
+    let choices = try EnvelopeIndex(index).mailboxes.map {
       MCPReaderResource(id: $0.id, title: $0.displayTitle)
     }
+    guard try ReaderPrivacy.snapshot([index]) == snapshot else { throw ReaderError.busy }
+    return choices
   }
 
   func page(_ request: MCPScopedReadRequest) async throws -> MCPScopedPage {
@@ -37,11 +43,14 @@ struct MailReader: SQLiteAccessProbing {
     guard request.source == .mail, !request.selection.resourceIDs.isEmpty else {
       throw MCPErrorPayload.sourceDenied()
     }
+    guard request.selection.resourceIDs.count <= MCPResourceSelection.maximumSelectedResources
+    else { throw ReaderError.tooLarge }
     let snapshot = try ReaderPrivacy.snapshot([index])
     if request.cursor != nil || request.snapshot != nil {
       guard request.snapshot == snapshot else { throw MCPErrorPayload.cursorInvalid() }
     }
-    let store = try EnvelopeIndex(index, deadline: request.deadline)
+    let store = try EnvelopeIndex(
+      index, selected: request.selection.resourceIDs, deadline: request.deadline)
     let boxes = store.mailboxes.filter { request.selection.resourceIDs.contains($0.id) }
     guard !boxes.isEmpty else { throw MCPErrorPayload.sourceDenied() }
     let rows = try store.messages(in: boxes, cursor: request.cursor)
@@ -75,11 +84,12 @@ struct MailReader: SQLiteAccessProbing {
     try request.checkDeadline()
     let key = rawRecordKey.split(separator: ":")
     guard request.source == .mail, request.selection.canReadContent, key.count == 3,
+      request.selection.resourceIDs.count <= MCPResourceSelection.maximumSelectedResources,
       request.selection.resourceIDs.contains(String(key[0])), let id = Int64(key[1]), id > 0
     else { return nil }
 
     let snapshot = try ReaderPrivacy.snapshot([index])
-    let store = try EnvelopeIndex(index, deadline: request.deadline)
+    let store = try EnvelopeIndex(index, selected: [String(key[0])], deadline: request.deadline)
     guard let box = store.mailboxes.first(where: { $0.id == key[0] }),
       let row = try store.messages(in: [box], rowID: id).first,
       let position = MailPosition(row),
@@ -110,7 +120,10 @@ private struct EnvelopeIndex {
   let mailboxes: [MailBox]
   let filters: [String]
 
-  init(_ index: URL, deadline: ContinuousClock.Instant = .now.advanced(by: .milliseconds(200)))
+  init(
+    _ index: URL, selected: Set<String>? = nil,
+    deadline: ContinuousClock.Instant = .now.advanced(by: .milliseconds(200))
+  )
     throws
   {
     db = try ReadOnlyStore(index, deadline: deadline)
@@ -148,10 +161,36 @@ private struct EnvelopeIndex {
     guard indexed else { throw ReaderError.unsupported }
     let allowed = try Self.safetyPredicates(db, table: "mailboxes", alias: "b")
     let condition = allowed.isEmpty ? "1" : allowed.joined(separator: " AND ")
-    let rows = try db.rows(
-      "SELECT b.ROWID AS boxID, b.url FROM mailboxes b WHERE \(condition) ORDER BY b.ROWID LIMIT 250"
-    )
-    mailboxes = rows.compactMap(MailBox.init)
+    mailboxes = try Self.catalog(db, condition: condition, selected: selected)
+  }
+
+  // Stay in the same read transaction and time budget across windows. Advance by
+  // the last database row, including when every URL in a window was ineligible.
+  private static func catalog(_ db: ReadOnlyStore, condition: String, selected: Set<String>?) throws
+    -> [MailBox]
+  {
+    var boxes = [MailBox]()
+    var after: Int64 = 0
+    for window in 0...16 {
+      let rows = try db.rows(
+        """
+        SELECT b.ROWID AS boxID, b.url FROM mailboxes b
+        WHERE b.ROWID > ? AND \(condition) AND length(CAST(b.url AS BLOB)) BETWEEN 1 AND 2048
+        ORDER BY b.ROWID LIMIT \(window == 16 ? 1 : 250)
+        """, [.int(after)])
+      guard !rows.isEmpty else { break }
+      guard window < 16 else { throw ReaderError.tooLarge }
+      guard let last = rows.last?.int("boxID"), last > after else { throw ReaderError.unsupported }
+      for row in rows {
+        guard let box = MailBox(row), selected?.contains(box.id) ?? true else { continue }
+        boxes.append(box)
+        // An existing grant can still use its approved mailboxes in a larger library.
+        if boxes.count == selected?.count { return boxes }
+      }
+      if rows.count < 250 { break }
+      after = last
+    }
+    return boxes
   }
 
   /// A new protection column invalidates the known layout until its semantics are verified.
@@ -161,7 +200,7 @@ private struct EnvelopeIndex {
   {
     let markers = [
       "DELET", "HIDDEN", "HIDE", "VISIB", "CRYPT", "LOCK", "TRASH", "EXPIR",
-      "PROTECT", "PRIVATE", "RESTRICT", "SECUR", "REDACT",
+      "PROTECT", "PRIVATE", "SENSITIVE", "RESTRICT", "SECUR", "REDACT",
     ]
     let denied = [
       "DELETED", "HIDDEN", "ENCRYPTED", "LOCKED", "TRASHED", "EXPIRED", "PROTECTED", "PRIVATE",

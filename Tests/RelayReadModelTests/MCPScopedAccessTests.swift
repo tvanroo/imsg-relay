@@ -371,3 +371,59 @@ extension MCPScopedAccessTests {
     }
   }
 }
+
+extension MCPScopedAccessTests {
+  @Test("Limits apply to each selected collection independently on both transports")
+  func selectionLimits() throws {
+    let store = try store([.mail, .books, .podcasts])
+    defer { try? FileManager.default.removeItem(at: store.fileURL) }
+    let ids = Set((1...250).map { "id-\($0)" })
+    let selections: [MCPSource: MCPResourceSelection] = [
+      .books: .init(resourceIDs: ids, fields: ["library"]),
+      .podcasts: .init(resourceIDs: ids, fields: ["saved"]),
+      .mail: .init(resourceIDs: ids),
+    ]
+    for assistant in [identity, MCPAssistantIdentity.remote(deviceID: "mac", grantID: "grant")] {
+      let accepted = try store.setSelections(selections, for: assistant)
+      #expect(accepted.selections(for: assistant) == selections)
+      for source in selections.keys {
+        var invalid = selections
+        invalid[source]?.resourceIDs.insert("extra")
+        #expect(throws: MCPErrorPayload.sourceDenied()) {
+          try store.setSelections(invalid, for: assistant, grantRevision: 2)
+        }
+        #expect(store.reload() == accepted)
+      }
+    }
+  }
+
+  @Test(
+    "A legacy oversized grant can be reopened, narrowed, or revoked without losing other permissions"
+  )
+  func olderOversizedGrant() throws {
+    let store = try store([.mail, .books])
+    defer { try? FileManager.default.removeItem(at: store.fileURL) }
+    let other = MCPAssistantIdentity.remote(deviceID: "mac", grantID: "another")
+    try store.setSelections(grant("A"), for: other)
+    var legacy = store.snapshot()
+    let books = MCPResourceSelection(
+      resourceIDs: Set((1...251).map { "book-\($0)" }), fields: ["library"])
+    legacy.grants[identity] = MCPAssistantGrant(revision: 1, selections: [.books: books])
+    let bytes = try JSONEncoder().encode(legacy)
+    try bytes.write(to: store.fileURL, options: .atomic)
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o600], ofItemAtPath: store.fileURL.path)
+    #expect(store.reload() == legacy)
+    var reduced = books
+    reduced.resourceIDs.remove("book-1")
+    try store.setSelections([.books: reduced], for: identity)
+    #expect(store.reload().selections(for: identity) == [.books: reduced])
+    try bytes.write(to: store.fileURL, options: .atomic)
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o600], ofItemAtPath: store.fileURL.path)
+    #expect(store.reload() == legacy)
+    try store.setSelections([:], for: identity)
+    #expect(store.reload().selections(for: identity).isEmpty)
+    #expect(store.snapshot().selections(for: other) == grant("A"))
+  }
+}

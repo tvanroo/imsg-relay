@@ -248,3 +248,84 @@ extension AssistantEditorTests {
     #expect(AssistantTarget.remote(first).title != AssistantTarget.remote(second).title)
   }
 }
+
+extension AssistantEditorTests {
+  @Test func resourceLimitsAllowRemovingOldSelectionsOrTurningOff() throws {
+    let ids = Set((1...250).map { "id-\($0)" })
+    for source in [MCPSource.books, .podcasts, .mail] {
+      var draft = AssistantDraft()
+      let fields: Set<String> =
+        source == .books ? ["library"] : source == .podcasts ? ["saved"] : []
+      var selection = MCPResourceSelection(resourceIDs: ids, fields: fields)
+      draft.selections[source] = selection
+      #expect(draft.isValid)
+      #expect(draft.selectionLimitMessage == nil)
+      #expect(draft.selectionHint(for: source)?.contains("Deselect") == true)
+      #expect(!selection.canToggleResource("extra", for: source))
+      #expect(selection.canToggleResource("id-1", for: source))
+      selection.resourceIDs.insert("extra")
+      draft.selections[source] = selection
+      #expect(!draft.isValid)
+      #expect(draft.selectionLimitMessage?.contains("250") == true)
+      #expect(draft.selectionHint(for: source) == nil)
+      #expect(draft.selectionLimitMessage?.contains(source.displayName) == true)
+      #expect(selection.canToggleResource("extra", for: source))
+      var policy = MCPPolicySnapshot.empty
+      #expect(throws: MCPErrorPayload.sourceDenied()) {
+        try draft.prepare(&policy, remote: true)
+      }
+      #expect(policy == .empty)
+      draft.selections[source]?.resourceIDs.remove("extra")
+      #expect(draft.isValid)
+      draft.selections[source] = selection
+      draft.set(.off, for: source)
+      #expect(draft.isValid)
+      #expect(draft.selections.isEmpty)
+    }
+    #expect(MCPResourceSelection.limit(for: .folders) == nil)
+  }
+}
+
+extension AssistantEditorTests {
+  @Test func unavailableChoicesRequireSuccessfulDiscoveryAndKeepOnlySelectedCategories() {
+    var draft = AssistantDraft()
+    draft.selections[.safari] = .init(resourceIDs: ["A", "B"], fields: ["history", "tabs"])
+    let original = draft
+    draft.removeUnavailableResources(for: .safari, catalog: nil)
+    #expect(draft == original)
+    draft.removeUnavailableResources(
+      for: .safari,
+      catalog: [
+        .init(id: "A", title: "Profile", requiredField: "history"),
+        .init(id: "C", title: "Tabs", requiredField: "tabs"),
+      ])
+    #expect(draft.selections[.safari]?.resourceIDs == ["A"])
+    #expect(draft.selections[.safari]?.fields == ["history"])
+    draft.removeUnavailableResources(for: .safari, catalog: [])
+    #expect(!draft.isComplete(.safari))
+  }
+
+  @Test func removingUnavailableSafariHistoryNeverEnablesDormantTabs() {
+    var draft = AssistantDraft()
+    draft.selections[.safari] = .init(resourceIDs: ["A", "B", "gone"], fields: ["history"])
+    let choices: [MCPReaderResource] = [
+      .init(id: "A", title: "Default", requiredField: "history"),
+      .init(id: "B", title: "Inactive", requiredField: "tabs"),
+      .init(id: "C", title: "Selected", requiredField: "tabs"),
+      .init(id: "D", title: "Work", requiredField: "history"),
+    ]
+    let before = draft
+    draft.setSafariChoice("C", enabled: true, catalog: choices)
+    #expect(draft == before)
+    draft.removeUnavailableResources(for: .safari, catalog: choices)
+    #expect(draft.selections[.safari]?.fields == ["history"])
+    draft.setSafariChoice("D", enabled: true, catalog: choices)
+    draft.setSafariChoice("A", enabled: false, catalog: choices)
+    #expect(draft.selections[.safari]?.fields == ["history"])
+    draft.setSafariChoice("C", enabled: true, catalog: choices)
+    #expect(draft.selections[.safari]?.resourceIDs == ["C", "D"])
+    #expect(draft.selections[.safari]?.fields == ["history", "tabs"])
+    draft.setSafariChoice("D", enabled: false, catalog: choices)
+    #expect(draft.selections[.safari]?.fields == ["tabs"])
+  }
+}

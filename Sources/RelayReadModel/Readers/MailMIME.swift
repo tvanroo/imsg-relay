@@ -60,7 +60,7 @@ struct MailMIME {
       throw Failure.protectedMessage
     }
     guard fields["content-disposition"].map({ $0.lowercased() == "inline" }) ?? true,
-      !content.lowercased().contains("name=")
+      !Self.isNamedPart(content)
     else { return }
     let payload = part[split.upperBound...]
     let encoding = fields["content-transfer-encoding"]?.lowercased() ?? "7bit"
@@ -78,6 +78,18 @@ struct MailMIME {
       if plain == nil { plain = decoded }
     } else if html == nil, plain == nil {
       html = try visibleText(decoded)
+    }
+  }
+
+  // Treat file names as attachments even when a sender omits Content-Disposition
+  // or uses a folded, extended or continued MIME parameter. Never decode that body.
+  private static func isNamedPart(_ content: String) -> Bool {
+    content.split(separator: ";").dropFirst().contains { parameter in
+      let attribute = parameter.prefix { $0 != "=" && $0 != "*" }
+        .trimmingCharacters(in: .whitespaces).lowercased()
+      // Ignore ambiguous parameter names, including comments around a name.
+      return attribute.contains("(") || attribute.contains(")") || attribute == "name"
+        || attribute == "filename"
     }
   }
 
