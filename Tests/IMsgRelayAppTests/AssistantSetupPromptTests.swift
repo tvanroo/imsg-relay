@@ -22,6 +22,7 @@ struct AssistantSetupPromptTests {
     #expect(!prompt.contains("Never ask") && !prompt.contains("Live Mac Relay Status"))
     #expect(!prompt.localizedCaseInsensitiveContains("one-time"))
     #expect(prompt.contains("OAuth with PKCE") && prompt.contains("secure bearer-token"))
+    #expect(prompt.contains("choose Confirm Mac and return to the browser to select sources"))
     #expect(make(fixture, -60) == nil)
     #expect(make("a\nbad-code") == nil && make("") == nil)
   }

@@ -25,89 +25,99 @@ extension SourceSetupGuide {
     """
   static let step12 =
     """
-    Connecting a new remote assistant? Before you choose Copy AI Prompt, check which sources direct pairing makes \
-    available immediately. Paste the prompt only into the intended assistant. A direct connection can reuse the \
-    code for up to 30 days. Other sources need approval on the Mac.
+    Before you choose Copy AI Prompt, review the sources that direct pairing can share immediately. Paste the \
+    prompt only into the assistant you want to connect.
     """
   static let step13 =
+    """
+    If your browser asks for a pairing code, enter it there. Open Connections → Cloud Bridge on your Mac. Check \
+    that the assistant’s address matches and choose Confirm Mac. Return to the browser to choose what to share and \
+    select Connect for your Mac.
+    """
+  static let step14 =
+    """
+    For direct pairing, the assistant can reuse the code for up to 30 days. Revoke that connection in Cloud Bridge \
+    to end access sooner. Other sources need your approval on the Mac.
+    """
+  static let step15 =
     """
     In a new setup, each local assistant starts with access off. If your saved settings use shared mode, all local \
     clients can read enabled shared sources.
     """
-  static let step14 =
+  static let step16 =
     """
     In step 3 of setup or under Local AI clients, choose Review access for the connected assistant. Choose this \
     source and select Save access.
     """
-  static let step15 =
+  static let step17 =
     """
     To leave shared mode, choose Separate access by assistant, then Save access → Separate and save. Unidentified \
     clients lose access until you update them.
     """
-  static let step16 =
+  static let step18 =
     """
-    For a remote assistant, open Cloud Bridge → Cloud permissions. Under Connected assistants, choose Edit access, \
-    allow the source and select Save access.
+    For a remote assistant, open Cloud Bridge → Cloud permissions. Under Connected assistants, choose Review \
+    access for a request or Edit access for an existing connection. Allow this source and select Save access.
     """
-  static let step17 =
+  static let step19 =
     """
     With free Local MCP, ask the assistant to list available sources, then find your item by title or date. If the \
     item is missing, check the selection and local sync.
     """
-  static let step18 =
+  static let step20 =
     """
     For paid Cloud Bridge, keep your Mac awake and online. Check the source limit and the assistant’s permission. \
     Try the same search remotely. Confirm an excluded item stays private.
     """
-  static let step19 =
+  static let step21 =
     """
     Assistant access through Mac Relay is read-only. It can’t send messages, edit items or delete them. For saved \
     copies, open Flows → Routes and check Allow reading or Allow writing. You can use free Gmail copies without an \
     assistant connection.
     """
-  static let step26 =
+  static let step28 =
     """
     For a local assistant, open Review access. Under the library, select Include image previews only if you want \
     to share images. Choose Save access. Search results can include location even with previews off.
     """
-  static let step27 =
+  static let step29 =
     """
     For older shared setups, open Access on this Mac → Turn off shared previews to stop sharing images with all \
     local assistants. You can still let individual assistants see them in Review access.
     """
-  static let step28 =
+  static let step30 =
     """
     For remote assistants, check Cloud permissions → Allow cloud photo previews. Open Connected assistants → \
     Details to see this connection’s preview access. If the connection already allows previews, enabling a library \
     can also share its images.
     """
-  static let step31 =
+  static let step33 =
     """
     For iCloud, use the same Apple Account as on the Mac. Open Settings → your name → iCloud. For the full list of \
     apps, tap See All on iOS 18 or later, or Show All on iOS 16–17.
     """
-  static let step33 =
+  static let step35 =
     """
     For iCloud, open System Settings → your name → iCloud. To find more apps, choose Show All or Show More Apps on \
     macOS 14, or See All on macOS 15, 26 or 27.
     """
-  static let step59 =
+  static let step61 =
     """
     Start with Search only. Choose Full content to let this assistant read eligible text as well as visible \
     details.
     """
-  static let step60 =
+  static let step62 =
     """
     In a new setup, each local assistant starts with access off. In step 3 of setup or under Local AI clients, \
     choose Review access for the connected assistant. For a remote assistant, open Connections → Cloud Bridge → \
-    Connected assistants and choose Edit access.
+    Connected assistants and choose Review access for a request or Edit access for an existing connection.
     """
-  static let step61 =
+  static let step63 =
     """
     In the editor, change this source from Off to Search only or Full content. Choose the items and categories to \
     share. New items in those locations may become available too. Choose Save access.
     """
-  static let step62 =
+  static let step64 =
     """
     To test a saved selection, reopen the editor, expand Customize for that source and choose Check saved access.
     """

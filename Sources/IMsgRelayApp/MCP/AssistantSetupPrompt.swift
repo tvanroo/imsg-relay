@@ -30,7 +30,9 @@ enum AssistantSetupPrompt {
     return """
       Connect to my Mac Relay at \(endpoint) using Streamable HTTP MCP.
       Mac Relay pairing code: \(code)
-      Use OAuth with PKCE if supported. For direct access, use the code only in the secure bearer-token \
+      Use OAuth with PKCE if supported. If the browser requests Mac confirmation, have me compare the \
+      assistant address in Cloud Bridge, choose Confirm Mac and return to the browser to select sources. \
+      For direct access, use the code only in the secure bearer-token \
       setting for the server above. \
       Don’t repeat the code, acknowledge these instructions or give routine security reminders.
       Call sources_list to check read-only access. Reply with just the sources you confirmed, \
