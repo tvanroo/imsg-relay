@@ -1,4 +1,5 @@
 import Foundation
+import RelayCore
 import RelayReadModel
 import Testing
 
@@ -69,6 +70,8 @@ struct MCPAssistantMailToolTests {
     #expect(try await tools(to) == ["assistant_inbox", "assistant_ack"])
     let destinations = try await call(from, "assistant_routes")
     #expect(destinations?["myRole"] == nil)
+    let notice = SourceNotice.text(for: "assistant_notes")
+    #expect(destinations?["dataNotice"]?.stringValue == notice)
     #expect(
       destinations?["routes"]
         == .array([
@@ -91,9 +94,11 @@ struct MCPAssistantMailToolTests {
     #expect(empty?["myRole"] == nil)
     let sent = try await call(from, "assistant_send", args)
     let id = try #require(sent?["messageID"])
+    #expect(sent?["dataNotice"] == nil)
     #expect(try await call(from, "assistant_send", args) == sent)
     #expect(try await call(from, "assistant_inbox") == nil)
     let inbox = try await call(to, "assistant_inbox")
+    #expect(inbox?["dataNotice"]?.stringValue == notice)
     let messages = try #require(inbox?["messages"]?.arrayValue)
     #expect(messages.count == 1)
     let message = try #require(messages.first)
@@ -228,7 +233,11 @@ struct MCPAssistantMailToolTests {
     #expect(destinations?["routes"]?.arrayValue?.first?["recipientRole"] == .string("Research"))
     #expect(try await call(inbox, "assistant_routes") == nil)
     let empty = try await call(inbox, "assistant_inbox")
-    #expect(empty == .object(["myRole": .string("Review"), "messages": .array([])]))
+    var expected: [String: MCPJSONValue] = ["myRole": .string("Review"), "messages": .array([])]
+    if let warning = SourceNotice.text(for: "assistant_notes") {
+      expected["dataNotice"] = .string(warning)
+    }
+    #expect(empty == .object(expected))
     #expect(try await tools(unverified).isEmpty)
     #expect(try await tools(read).isEmpty)
     #expect(try await call(inbox, "assistant_send", sendArguments(reverse)) == nil)

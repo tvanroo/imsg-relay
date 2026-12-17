@@ -1,5 +1,6 @@
 import Foundation
 import IMsgCore
+import RelayCore
 
 #if os(macOS)
   import ImageIO
@@ -209,6 +210,11 @@ public struct EmailBuilder: Sendable {
 
     var plainSections: [String] = []
     var htmlSections: [String] = []
+
+    if let notice = SourceNotice.text(for: "messages") {
+      plainSections.append(notice)
+      htmlSections.append("<p>\(Self.escapeHTML(notice))</p>")
+    }
 
     if shouldRollover, let prev = existingThread {
       // Legacy cache entries have no transport or filter provenance.

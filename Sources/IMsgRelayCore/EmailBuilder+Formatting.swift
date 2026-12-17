@@ -134,6 +134,11 @@ extension EmailBuilder {
 extension EmailBuilder {
   // MARK: - MIME Assembly
 
+  // A line break in untrusted metadata must not end the headers before the notice.
+  private static func headerLine(_ value: String) -> String {
+    value.components(separatedBy: .newlines).joined(separator: " ")
+  }
+
   static func assembleMIME(
     headers: [(String, String)],
     plainBody: String,
@@ -143,7 +148,7 @@ extension EmailBuilder {
     let altBoundary = "imsg-alt-\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
     var out = ""
     for (k, v) in headers {
-      out += "\(k): \(v)\r\n"
+      out += "\(k): \(headerLine(v))\r\n"
     }
 
     if attachments.isEmpty {
@@ -163,9 +168,9 @@ extension EmailBuilder {
 
     // Attachment parts
     for att in attachments {
-      let safeName = att.filename.replacingOccurrences(of: "\"", with: "_")
+      let safeName = headerLine(att.filename).replacingOccurrences(of: "\"", with: "_")
       out += "--\(mixedBoundary)\r\n"
-      out += "Content-Type: \(att.mimeType); name=\"\(safeName)\"\r\n"
+      out += "Content-Type: \(headerLine(att.mimeType)); name=\"\(safeName)\"\r\n"
       out += "Content-Disposition: attachment; filename=\"\(safeName)\"\r\n"
       out += "Content-Transfer-Encoding: base64\r\n\r\n"
       out += att.data.base64EncodedString(options: [

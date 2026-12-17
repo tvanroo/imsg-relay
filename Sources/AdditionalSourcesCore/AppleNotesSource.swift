@@ -159,6 +159,7 @@ public actor AppleNotesSource: ManagedPipeline {
         mediaType: "note",
         title: note.title,
         albumNames: note.folderName.map { [$0] } ?? [],
+        sourceNotice: SourceNotice.text(for: "notes"),
         components: components
       )
       try encoder.encode(manifest).write(

@@ -1,4 +1,5 @@
 import Foundation
+import RelayCore
 import RelayReadModel
 import Testing
 
@@ -134,6 +135,8 @@ struct CloudGrantProbe {
       let decoded = try MCPJSONValue.parse(encoded)
       let structured = try #require(result["structuredContent"])
       #expect(decoded == structured, "Inconsistent text and structured content for \(context)")
+      let notice = source.flatMap { SourceNotice.text(for: $0.rawValue) }
+      #expect(structured["dataNotice"]?.stringValue == notice)
     }
     return envelope
   }

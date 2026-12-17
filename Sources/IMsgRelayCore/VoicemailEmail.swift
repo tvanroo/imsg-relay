@@ -1,4 +1,5 @@
 import Foundation
+import RelayCore
 
 extension EmailBuilder {
   /// Local mailbox insertion only. Never construct recipient headers or expose a source ID.
@@ -31,6 +32,9 @@ extension EmailBuilder {
       else { throw GmailClientError.invalidResponse }
       attachments.append(
         PreparedAttachment(filename: "voicemail.\(ext)", mimeType: type, data: audio))
+    }
+    if let notice = SourceNotice.text(for: "voicemail") {
+      body = notice + "\n\n" + body
     }
     return assembleMIME(
       headers: headers, plainBody: body, htmlBody: "<pre>\(escapeHTML(body))</pre>",

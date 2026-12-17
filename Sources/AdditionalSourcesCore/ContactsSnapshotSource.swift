@@ -234,6 +234,7 @@ public actor ContactsSnapshotSource: ManagedPipeline {
       effectiveCreationDate: Date(),
       mediaType: "contacts_snapshot",
       title: "Apple Contacts Snapshot (\(records.count) contacts)",
+      sourceNotice: SourceNotice.text(for: "contacts"),
       components: [
         ManifestComponent(
           role: "contacts_vcard", filename: "contacts.vcf",

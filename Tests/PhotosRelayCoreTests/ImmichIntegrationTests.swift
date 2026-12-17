@@ -390,10 +390,19 @@ struct ImmichIntegrationTests {
         syncDatesAndLocations: true
       )
     )
-    let syncRep = try await activeEngine.runSync()
+    let syncRep = try await SourceNotice.$settingsFile.withValue(
+      temp.appendingPathComponent("settings.json")
+    ) {
+      try await activeEngine.runSync()
+    }
     #expect(syncRep.importedAssets == 1)
     #expect(writer.importedFiles.count == 1)
     #expect(writer.importedFiles[0].filename == "DSLR_99.JPG")
+    let imported = await immichDest.indexedAsset(forImmichID: "remote-web-99")
+    let receipt = try #require(imported?.manifest)
+    #expect(receipt.sourceNotice == SourceNotice.Settings().text(for: "immich"))
+    #expect(receipt.caption == nil)
+    #expect(receipt.components.first?.sha256 == DigestUtils.sha256Hex(data: externalBytes))
 
     // Re-running Apple Photos pipeline must NOT ping-pong the newly imported asset back to Immich!
     let r3 = try await pipeline.runBoundedBackfill(batchSize: 50)

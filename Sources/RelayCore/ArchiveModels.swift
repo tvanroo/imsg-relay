@@ -76,6 +76,8 @@ public struct ArchiveManifest: Codable, Sendable, Equatable {
   public var isFavorite: Bool
   public var faceRegions: [FaceRegion]
   public var metadataEnrichmentStatus: String
+  /// Informational only. This field is outside the component hashes and revision fingerprint.
+  public var sourceNotice: String?
   public var components: [ManifestComponent]
 
   public init(
@@ -100,6 +102,7 @@ public struct ArchiveManifest: Codable, Sendable, Equatable {
     isFavorite: Bool = false,
     faceRegions: [FaceRegion] = [],
     metadataEnrichmentStatus: String = "enriched",
+    sourceNotice: String? = nil,
     components: [ManifestComponent]
   ) {
     self.schemaVersion = schemaVersion
@@ -123,6 +126,7 @@ public struct ArchiveManifest: Codable, Sendable, Equatable {
     self.isFavorite = isFavorite
     self.faceRegions = faceRegions
     self.metadataEnrichmentStatus = metadataEnrichmentStatus
+    self.sourceNotice = sourceNotice
     self.components = components
   }
 
@@ -150,6 +154,7 @@ public struct ArchiveManifest: Codable, Sendable, Equatable {
     self.faceRegions = try c.decodeIfPresent([FaceRegion].self, forKey: .faceRegions) ?? []
     self.metadataEnrichmentStatus =
       try c.decodeIfPresent(String.self, forKey: .metadataEnrichmentStatus) ?? "enriched"
+    self.sourceNotice = try c.decodeIfPresent(String.self, forKey: .sourceNotice)
     self.components = try c.decodeIfPresent([ManifestComponent].self, forKey: .components) ?? []
   }
 }

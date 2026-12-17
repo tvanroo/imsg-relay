@@ -67,7 +67,9 @@ struct CloudBridgeView: View {
         CloudPreviewBanner(mcpVM: mcpVM)
       }
 
-      if let status = mcpVM.cloudStatusMessage {
+      if let step = mcpVM.browserStep {
+        BrowserPairingNotice(step: step)
+      } else if let status = mcpVM.cloudStatusMessage {
         CloudBanner(message: status, tint: .green, icon: "checkmark.circle.fill") {
           mcpVM.cloudStatusMessage = nil
         }

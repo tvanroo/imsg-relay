@@ -126,8 +126,14 @@ enum MCPToolValidator {
   static func validateOutput(
     _ output: MCPJSONValue, for tool: MCPToolName, revision: MCPCatalogRevision
   ) throws {
-    guard let dict = output.objectValue else {
+    guard var dict = output.objectValue else {
       throw MCPToolValidationError.invalidOutput("output must be an object")
+    }
+    if let field = dict.removeValue(forKey: "dataNotice") {
+      guard tool != .sourcesList, let value = field.stringValue,
+        !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, value.utf8.count <= 250,
+        value.rangeOfCharacter(from: CharacterSet.controlCharacters.union(.newlines)) == nil
+      else { throw MCPToolValidationError.invalidOutput("invalid source notice") }
     }
     switch tool {
     case .sourcesList:

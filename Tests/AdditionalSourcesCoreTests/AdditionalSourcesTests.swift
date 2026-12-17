@@ -15,6 +15,30 @@ struct AdditionalSourcesTests {
     return dir
   }
 
+  private func checkArchive(
+    _ destination: AtomicFilesystemDestination, record: AdditionalSourceItemRecord, source: String
+  ) throws {
+    let directory = destination.currentArchiveRootURL().appendingPathComponent(record.relativeDir)
+      .appendingPathComponent(record.currentRevisionName)
+    let data = try Data(contentsOf: directory.appendingPathComponent("manifest.json"))
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    let manifest = try decoder.decode(ArchiveManifest.self, from: data)
+    let notice = try #require(SourceNotice.Settings().text(for: source))
+    #expect(manifest.sourceNotice == notice)
+    #expect(manifest.assetID == record.itemKey)
+    #expect(manifest.revisionFingerprint == record.currentFingerprint)
+    var digests = [String]()
+    for component in manifest.components {
+      let bytes = try Data(contentsOf: directory.appendingPathComponent(component.filename))
+      #expect(bytes.range(of: Data(notice.utf8)) == nil)
+      #expect(component.sha256 == DigestUtils.sha256Hex(data: bytes))
+      digests.append(component.sha256)
+    }
+    #expect(
+      DigestUtils.sha256Hex(string: digests.joined(separator: "|")) == record.currentFingerprint)
+  }
+
   @Test("VoiceMemosSource archives recordings + metadata idempotently and retains deleted memos")
   func voiceMemosArchiveAndRetention() async throws {
     let temp = try makeTempDir()
@@ -51,7 +75,11 @@ struct AdditionalSourcesTests {
       destination: dest
     )
 
-    let first = try await source.syncOnce()
+    let first = try await SourceNotice.$settingsFile.withValue(
+      temp.appendingPathComponent("settings.json")
+    ) {
+      try await source.syncOnce()
+    }
     #expect(first.scanned == 1)
     #expect(first.revisionsCreated == 1)
     #expect(first.retainedDeleted == 0)
@@ -67,6 +95,7 @@ struct AdditionalSourcesTests {
     #expect(third.retainedDeleted == 1)
     let rec = try #require(try store.item(key: "voice_memo:memo-001.m4a"))
     #expect(rec.status == .sourceDeletedRetained)
+    try checkArchive(dest, record: rec, source: "voice_memos")
     let ver = try await dest.verifyRevision(
       relativeAssetDir: rec.relativeDir, revisionName: rec.currentRevisionName)
     #expect(ver.verified == true)
@@ -119,7 +148,11 @@ struct AdditionalSourcesTests {
       destination: dest
     )
 
-    let r1 = try await source.syncOnce()
+    let r1 = try await SourceNotice.$settingsFile.withValue(
+      temp.appendingPathComponent("settings.json")
+    ) {
+      try await source.syncOnce()
+    }
     #expect(r1.scanned == 1)
     #expect(r1.revisionsCreated == 1)
 
@@ -131,10 +164,15 @@ struct AdditionalSourcesTests {
     try db.run(
       "UPDATE ZICNOTEDATA SET ZDATA = ? WHERE ZNOTE = 2",
       SQLite.Blob(bytes: Array("Updated body text".utf8)))
-    let r3 = try await source.syncOnce()
+    let r3 = try await SourceNotice.$settingsFile.withValue(
+      temp.appendingPathComponent("settings.json")
+    ) {
+      try await source.syncOnce()
+    }
     #expect(r3.revisionsCreated == 1)
     let rec = try #require(try store.item(key: "apple_note:note-uuid-1"))
     #expect(rec.currentRevisionNumber == 2)
+    try checkArchive(dest, record: rec, source: "notes")
   }
 
   @Test(
@@ -159,19 +197,29 @@ struct AdditionalSourcesTests {
     let dest = AtomicFilesystemDestination(
       id: "nas", name: "NAS", rootURL: temp.appendingPathComponent("Archive"))
 
+    let mirror = AtomicFilesystemDestination(
+      id: "mirror", name: "Mirror", rootURL: temp.appendingPathComponent("Mirror"))
     let source = ContactsSnapshotSource(
       provider: provider,
       inventoryStore: store,
       stagingManager: staging,
-      destination: dest
+      destination: dest,
+      secondaryDestinations: [mirror]
     )
 
-    let s1 = try await source.snapshotNow()
+    let s1 = try await SourceNotice.$settingsFile.withValue(
+      temp.appendingPathComponent("settings.json")
+    ) {
+      try await source.snapshotNow()
+    }
     #expect(s1.contactCount == 1)
     #expect(s1.createdNewRevision == true)
 
     let s2 = try await source.snapshotNow()
     #expect(s2.createdNewRevision == false)
     #expect(s2.revisionName == s1.revisionName)
+    let record = try #require(try store.item(key: "contacts_snapshot:latest"))
+    try checkArchive(dest, record: record, source: "contacts")
+    try checkArchive(mirror, record: record, source: "contacts")
   }
 }

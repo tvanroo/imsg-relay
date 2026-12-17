@@ -76,7 +76,9 @@ enum MCPAssistantMailTool: String, CaseIterable, Sendable {
       input = ["messageID": id]
       output = ["acknowledged": .object(["type": .string("boolean"), "const": .bool(true)])]
     }
-    let optional = self == .routes || self == .inbox ? ["myRole": role] : [:]
+    let optional =
+      self == .routes || self == .inbox
+      ? ["myRole": role, "dataNotice": MCPDataNotice.schema] : [:]
     return .object([
       "name": .string(rawValue), "description": .string(description),
       "inputSchema": Self.schema(input), "outputSchema": Self.schema(output, optional: optional),

@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import RelayCore
 import RelayReadModel
 import Testing
 
@@ -295,7 +296,10 @@ extension MCPServerTests {
         let previewStructured = try #require(previewResult["structuredContent"])
         try MCPToolCatalog.validateOutput(previewStructured, for: .photoPreview)
         let content = try #require(previewResult["content"]?.arrayValue)
-        #expect(content.count == 1)
+        let warning = SourceNotice.text(for: sourceName)
+        #expect(content.count == (warning == nil ? 1 : 2))
+        #expect(previewStructured["dataNotice"]?.stringValue == warning)
+        #expect(content.dropFirst().first?["text"]?.stringValue == warning)
         #expect(content[0]["type"] == .string("image"))
         #expect(content[0]["mimeType"] == .string("image/jpeg"))
         let b64 = try #require(content[0]["data"]?.stringValue)

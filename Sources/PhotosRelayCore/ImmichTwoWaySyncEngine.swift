@@ -356,6 +356,8 @@ public actor ImmichTwoWaySyncEngine {
           latitude: remote.exifInfo?.latitude,
           longitude: remote.exifInfo?.longitude,
           isFavorite: syntheticDesc.isFavorite,
+          // The receipt stays local. PhotoKit imports the original without a caption change.
+          sourceNotice: SourceNotice.text(for: "immich"),
           components: [comp]
         )
 

@@ -3,6 +3,14 @@ import RelayReadModel
 import SwiftUI
 
 extension RelayMCPViewModel {
+  func refreshAssistantDirectory() async {
+    await refreshHarnesses()
+    guard isCloudDeviceBound, !isSystemSleeping, !isTornDown, !Task.isCancelled,
+      !isCloudBusy, cloudStatusRequest == nil
+    else { return }
+    await refreshCloudStatus()
+  }
+
   var messagingLabels: [String: String] {
     messageConnections.reduce(into: [:]) { labels, connection in
       labels[connection.hubID] = mailSettings.summary(connection.id)
@@ -56,6 +64,7 @@ extension RelayMCPViewModel {
 struct AssistantDirectory: View {
   let rows: [HubRow]
   let messaging: [String: String]
+  var browserStep: BrowserPairingStep?
   var roles: [String: AssistantRoleTarget] = [:]
   var saveRole: ((AssistantRoleTarget, String) async -> Bool)?
   @State private var editingRole: AssistantRoleTarget?
@@ -92,6 +101,7 @@ struct AssistantDirectory: View {
           Label("Connect assistant", systemImage: "plus")
         }.menuStyle(.button).buttonStyle(.borderedProminent).fixedSize()
       }
+      if let browserStep { BrowserPairingNotice(step: browserStep) }
       HStack {
         Picker("Show assistants", selection: $scope) {
           ForEach([HubScope.all, .local, .cloud], id: \.self) { group in
@@ -101,7 +111,9 @@ struct AssistantDirectory: View {
         TextField("Search assistants", text: $query).textFieldStyle(.roundedBorder)
           .frame(maxWidth: 245)
       }
-      if visible.isEmpty {
+      if rows.isEmpty && browserStep != nil {
+        Spacer(minLength: 0)
+      } else if visible.isEmpty {
         VStack(spacing: 10) {
           Image(systemName: rows.isEmpty ? "sparkles" : "magnifyingglass")
             .font(.largeTitle).foregroundStyle(.secondary)

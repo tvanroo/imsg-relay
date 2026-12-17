@@ -142,18 +142,19 @@ struct CloudIncomingPairRequestCard: View {
   let review: PairingReview
   @ObservedObject var mcpVM: RelayMCPViewModel
 
+  var showsActions = true
   private var request: CloudPairingRequest { review.request }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      Text("Connect this Mac?")
+      Text("Step 1 of 2 · Confirm this Mac")
         .font(.headline)
       Text(review.originCaption)
         .font(.callout).foregroundStyle(.secondary)
       PairingOrigin(address: request.origin)
       if mcpVM.incomingPairSecondsRemaining > 0 {
         Text(
-          "Match this address with the one on the Mac Relay page. Then return there to choose what to share."
+          "Check that the address matches your browser. Confirm here, then finish in your browser."
         )
         .fixedSize(horizontal: false, vertical: true)
         if !request.requestedSources.isEmpty {
@@ -178,7 +179,7 @@ struct CloudIncomingPairRequestCard: View {
           )
           .fixedSize(horizontal: false, vertical: true)
         }
-        Text("If you didn’t start this request, choose Deny.")
+        Text("Didn’t start this request? Choose Deny.")
           .font(.callout)
         Text("Expires in \(mcpVM.incomingPairSecondsRemaining)s")
           .font(.callout.monospacedDigit())
@@ -187,25 +188,37 @@ struct CloudIncomingPairRequestCard: View {
             .fixedSize(horizontal: false, vertical: true)
             .foregroundStyle(.orange)
         }
-        HStack(spacing: 12) {
-          Button("Deny") {
-            Task { await mcpVM.confirmIncomingPairing(review, approved: false) }
-          }
-          Button("Confirm Mac") {
-            Task { await mcpVM.confirmIncomingPairing(review, approved: true) }
-          }
-          .buttonStyle(.borderedProminent)
-        }
-        .disabled(mcpVM.isCloudBusy)
       } else {
         Text("This request expired. Start again in your browser to connect.")
           .fixedSize(horizontal: false, vertical: true)
-        Button("Dismiss") { mcpVM.dismissIncomingPairRequest(review) }
       }
+      if showsActions { PairingDecisionActions(review: review, mcpVM: mcpVM) }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(14)
     .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+  }
+}
+
+struct PairingDecisionActions: View {
+  let review: PairingReview
+  @ObservedObject var mcpVM: RelayMCPViewModel
+
+  var body: some View {
+    if mcpVM.incomingPairSecondsRemaining > 0 {
+      HStack(spacing: 12) {
+        Button("Deny") {
+          Task { await mcpVM.confirmIncomingPairing(review, approved: false) }
+        }
+        Button("Confirm Mac") {
+          Task { await mcpVM.confirmIncomingPairing(review, approved: true) }
+        }
+        .buttonStyle(.borderedProminent)
+      }
+      .disabled(mcpVM.isCloudBusy)
+    } else {
+      Button("Dismiss") { mcpVM.dismissIncomingPairRequest(review) }
+    }
   }
 }
 

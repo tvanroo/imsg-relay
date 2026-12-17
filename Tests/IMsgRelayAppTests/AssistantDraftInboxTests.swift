@@ -1,4 +1,5 @@
 import Foundation
+import RelayCore
 import RelayMCP
 import RelayReadModel
 import Testing
@@ -49,6 +50,34 @@ struct AssistantDraftInboxTests {
     try await expectDenied(access, draft)
   }
 
+  @Test func privateReviewNoticeNeverReachesEitherComposer() async throws {
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try AssistantMailStore(directory: directory)
+    let text = "**Synthetic draft**\nSubject: Keep this in the body"
+    _ = try await queue(store, from: sender, text: text)
+    let file = directory.appendingPathComponent("test-notices.json")
+    var settings = SourceNotice.Settings()
+    settings.overrides = ["assistant_notes": "Private review of {source}"]
+    try settings.save(to: file)
+    let access = AssistantDraftAccess(store: store, sender: sender) { true }
+    let pending = try await access.load()
+    let draft = try #require(pending.first)
+    try await SourceNotice.$settingsFile.withValue(file) {
+      #expect(AssistantDraftInbox.reviewNotice == "Private review of Assistant notes")
+      for choice in [AssistantDraftAccess.Action.messages, .mail] {
+        var received: String?
+        try await access.perform(choice, draft: draft) { _, body in received = body }
+        #expect(received == text)
+      }
+      #expect(try await access.load() == pending)
+    }
+    settings.disabled = ["assistant_notes"]
+    try settings.save(to: file)
+    SourceNotice.$settingsFile.withValue(file) {
+      #expect(AssistantDraftInbox.reviewNotice == nil)
+    }
+  }
+
   @Test func rechecksAuthorizationBeforePresentingOrDismissing() async throws {
     defer { try? FileManager.default.removeItem(at: directory) }
     let store = try AssistantMailStore(directory: directory)
@@ -56,7 +85,8 @@ struct AssistantDraftInboxTests {
     let access = AssistantDraftAccess(store: store, sender: sender) { true }
     let pending = try await access.load()
     let draft = try #require(pending.first)
-    try await expectDenied(AssistantDraftAccess(store: store, sender: other) { true }, draft)
+    try await expectDenied(
+      AssistantDraftAccess(store: store, sender: other) { true }, draft)
     for choice in [AssistantDraftAccess.Action.messages, .mail, .dismiss] {
       var checks = 0
       let revoked = AssistantDraftAccess(store: store, sender: sender) {

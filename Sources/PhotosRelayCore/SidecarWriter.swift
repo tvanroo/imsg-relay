@@ -129,6 +129,9 @@ public enum SidecarWriter {
     lines.append(#"        macrelay:Favorite="\#(asset.isFavorite ? "true" : "false")""#)
     lines.append(
       #"        macrelay:EnrichmentStatus="\#(xmlEscape(asset.metadataEnrichmentStatus.label))""#)
+    if let attribute = PhotoSourceXMP.attribute {
+      lines.append("        " + attribute)
+    }
     if let lat = asset.latitude {
       lines.append(#"        exif:GPSLatitude="\#(String(format: "%.6f", lat))""#)
     }

@@ -175,16 +175,19 @@ struct SettingsView: View {
                 AssistantDirectory(
                   rows: mcpVM.assistantRows(
                     immich: vm.multiConfig.assistantImmichDestination?.name),
-                  messaging: mcpVM.messagingLabels,
+                  messaging: mcpVM.messagingLabels, browserStep: mcpVM.browserStep,
                   roles: mcpVM.assistantRoleTargets, saveRole: mcpVM.saveAssistantRole,
                   query: $assistantSearch, scope: $assistantScope, position: $assistantPosition,
                   open: { path.append($0) }
                 )
                 .frame(width: size.size.width, height: size.size.height)
-                .task {
-                  await mcpVM.refreshHarnesses()
-                  if mcpVM.isCloudDeviceBound { await mcpVM.refreshCloudStatus() }
+                .onReceive(
+                  NotificationCenter.default.publisher(
+                    for: NSApplication.didBecomeActiveNotification)
+                ) { _ in
+                  Task { await mcpVM.refreshAfterBrowserConsent() }
                 }
+                .task { await mcpVM.refreshAssistantDirectory() }
               }
             case .connections, .flows:
               let flows = selection == .flows

@@ -24,7 +24,7 @@ final class PairingReviewPanel: NSObject, NSWindowDelegate {
     let panel = NSPanel(
       contentRect: NSRect(x: 0, y: 0, width: 480, height: 390),
       styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-    panel.title = "Mac Relay — Review connection"
+    panel.title = "Mac Relay — Connect an assistant"
     panel.isReleasedWhenClosed = false
     panel.isRestorable = false
     panel.hidesOnDeactivate = false
@@ -56,24 +56,45 @@ private struct PairingPanelContent: View {
   @ObservedObject var model: RelayMCPViewModel
 
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 14) {
-        HStack(spacing: 10) {
-          Image(systemName: "macbook.and.iphone")
-            .font(.title).foregroundStyle(Color.accentColor).accessibilityHidden(true)
-          Text("Mac Relay").font(.title2.bold())
+    VStack(spacing: 12) {
+      if model.incomingReview == review {
+        ScrollView {
+          CloudIncomingPairRequestCard(review: review, mcpVM: model, showsActions: false)
         }
-        if model.incomingReview == review {
-          CloudIncomingPairRequestCard(review: review, mcpVM: model)
-        } else if model.browserHandoff == review {
-          Label(RelayMCPViewModel.finishPairingMessage, systemImage: "checkmark.circle.fill")
-            .fixedSize(horizontal: false, vertical: true)
-          Button("Close") { model.pairingPanel?.dismiss(review) }
-        }
+        PairingDecisionActions(review: review, mcpVM: model)
+          .controlSize(.large).frame(maxWidth: .infinity, alignment: .trailing)
+      } else if model.browserHandoff == review, let step = model.browserStep {
+        ScrollView { BrowserPairingNotice(step: step) }
+        Button("Hide window") { model.pairingPanel?.dismiss(review) }
+          .frame(maxWidth: .infinity, alignment: .trailing)
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(20)
     }
+    .padding(16)
     .background(Color(nsColor: .windowBackgroundColor))
+  }
+}
+
+struct BrowserPairingNotice: View {
+  let step: BrowserPairingStep
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Label("Step 2 of 2 · Finish in your browser", systemImage: "safari")
+        .font(.headline).foregroundStyle(Color.accentColor)
+      Text(
+        "Return to the Mac Relay tab, choose your sources, then select **\(step.connectAction)**.")
+      Text("Your assistant will appear in AI Assistants after you connect.")
+        .foregroundStyle(.secondary)
+      HStack(spacing: 4) {
+        Image(systemName: "clock").accessibilityHidden(true)
+        Text("Time left")
+        Text(step.expiresAt, style: .timer).monospacedDigit()
+      }
+      .font(.callout)
+    }
+    .fixedSize(horizontal: false, vertical: true)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(14)
+    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
   }
 }

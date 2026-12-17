@@ -425,6 +425,16 @@ extension CloudTunnelClient {
           out["imageBase64"] = b64
         }
       }
+      // Older gateways require the original closed structured schema. Keep
+      // the optional notice alongside it inside the encrypted envelope.
+      // The gateway reconstructs text and image blocks after validation.
+      if !isErr, var fields = out["structuredContent"]?.objectValue,
+        let notice = fields.removeValue(forKey: "dataNotice")
+      {
+        out["dataNotice"] = notice
+        out["structuredContent"] = .object(fields)
+        out["content"] = nil
+      }
       if let data = try? MCPJSONValue.object(out).serializedData() {
         if out["imageBase64"] == nil && data.count > MCPServer.maxNonMediaResponseBytes {
           return (try? buildErrorResult(.resultTooLarge)) ?? Data("{}".utf8)

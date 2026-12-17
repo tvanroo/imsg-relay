@@ -115,7 +115,8 @@ final class RelayMCPViewModel: ObservableObject {
   let pairingPanel: PairingReviewPanel?
   let setupWatcher = SetupWatcher()
   @Published var incomingReview: PairingReview?
-  var browserHandoff: PairingReview?
+  @Published var browserHandoff: PairingReview?
+  var browserHandoffTask: Task<Void, Never>?
   var initialPairingGrants: Set<String> = []
   @Published var incomingPairSecondsRemaining: Int = 0
   @Published var licenseCodeInput: String = ""
@@ -294,6 +295,7 @@ final class RelayMCPViewModel: ObservableObject {
   }
 
   deinit {
+    browserHandoffTask?.cancel()
     mailGrantCheck?.cancel()
     mailGrantExpiry?.cancel()
     grantExpiryTask?.cancel()

@@ -241,13 +241,16 @@ struct ImmichDestinationTests {
       manifest: manifest1
     )
 
-    let out1 = try await dest.publishRevision(
-      staged1,
-      relativeAssetDir: "2024/03/2024-03-09_a1",
-      intentID: "i1",
-      journal: nil,
-      faultInjector: nil
-    )
+    let settings = temp.appendingPathComponent("settings.json")
+    let out1 = try await SourceNotice.$settingsFile.withValue(settings) {
+      try await dest.publishRevision(
+        staged1,
+        relativeAssetDir: "2024/03/2024-03-09_a1",
+        intentID: "i1",
+        journal: nil,
+        faultInjector: nil
+      )
+    }
     if case .published(let rev, _) = out1 {
       #expect(rev == "rev-0001_aaaaaaaa")
     } else {
@@ -259,7 +262,7 @@ struct ImmichDestinationTests {
     #expect(uploads[0].filename == "IMG_5643.MOV")
     #expect(uploads[1].filename == "IMG_5643.HEIC")
     #expect(uploads[1].livePhotoVideoId == "immich-asset-1")
-    #expect(uploads[1].hasSidecar == true)
+    #expect(uploads.allSatisfy { $0.hasSidecar })
     #expect(uploads[2].filename == "alternate.dng")
 
     let stacks = await server.stacksCreated
@@ -307,8 +310,19 @@ struct ImmichDestinationTests {
     #expect(ver.verified == true)
 
     let restoreDir = temp.appendingPathComponent("restored")
-    try await dest.restoreRevision(
-      relativeAssetDir: "2024/03/2024-03-09_a1", revisionName: "rev-0002_bbbbbbbb", to: restoreDir)
+    try await SourceNotice.$settingsFile.withValue(settings) {
+      try await dest.restoreRevision(
+        relativeAssetDir: "2024/03/2024-03-09_a1", revisionName: "rev-0002_bbbbbbbb", to: restoreDir
+      )
+    }
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    let restored = try decoder.decode(
+      ArchiveManifest.self,
+      from: Data(contentsOf: restoreDir.appendingPathComponent("manifest.json")))
+    #expect(restored.sourceNotice == SourceNotice.Settings().text(for: "immich"))
+    #expect(restored.caption == "Updated Caption")
+    #expect(restored.components == comps)
     #expect(
       try Data(contentsOf: restoreDir.appendingPathComponent("original.heic")) == heicBytes)
     #expect(

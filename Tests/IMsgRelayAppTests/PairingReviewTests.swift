@@ -73,9 +73,12 @@ struct PairingReviewTests {
       #expect(model.grants.isEmpty)
       #expect(!model.isCloudBusy)
       #expect((model.browserHandoff == second) == approved)
-      #expect((model.cloudStatusMessage?.contains("browser") == true) == approved)
+      #expect((model.browserStep?.connectAction == "Connect Mac 1") == approved)
+      #expect((model.browserHandoffTask != nil) == approved)
+      if approved { #expect(model.cloudStatusMessage == nil) }
       _ = try receive(model, "third")
       #expect(model.cloudStatusMessage == nil)
+      #expect(model.browserStep == nil && model.browserHandoffTask == nil)
     }
   }
 
@@ -151,7 +154,43 @@ struct PairingReviewTests {
       model.grants.append(grant("new"))
       model.reconcileBrowserHandoff()
       #expect(model.browserHandoff == nil)
+      #expect(model.browserHandoffTask == nil && model.browserStep == nil)
       #expect(model.cloudStatusMessage == nil)
+    }
+  }
+
+  @Test func browserGrantArrivingDuringConfirmationIsNotMistakenForAnOldGrant() async throws {
+    try await withModel { model in
+      let review = try receive(model, "first")
+      await model.confirmIncomingPairing(review, approved: true) { _, _, _ in
+        model.grants = [
+          CloudAuthorizedGrant(
+            grantId: "new", clientId: "assistant", clientName: "Assistant", deviceId: "mac",
+            sources: [.messages], allowsPhotoPreview: false,
+            expiresAt: Date().addingTimeInterval(300), isRevoked: false)
+        ]
+      }
+      #expect(model.browserStep == nil && model.browserHandoffTask == nil)
+      #expect(model.grants.map(\.grantId) == ["new"])
+    }
+  }
+
+  @Test func hidingThePanelKeepsTheMatchingBrowserStepUntilExpiry() async throws {
+    _ = NSApplication.shared
+    let panel = PairingReviewPanel { _ in }
+    try await withModel(panel: panel) { model in
+      model.cloudState.selectedSlot = 2
+      let review = try receive(model, "first")
+      let before = model.policy
+      await model.confirmIncomingPairing(review, approved: true) { _, _, _ in }
+      panel.dismiss(review)
+      #expect(panel.window == nil)
+      #expect(model.browserStep?.connectAction == "Connect Mac 2")
+      #expect(model.browserStep?.expiresAt == review.request.expiresAt)
+      #expect(model.browserHandoffTask != nil)
+      model.reconcileBrowserHandoff(at: review.request.expiresAt)
+      #expect(model.browserStep == nil && model.browserHandoffTask == nil)
+      #expect(model.policy == before && model.grants.isEmpty)
     }
   }
 

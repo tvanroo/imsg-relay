@@ -306,7 +306,9 @@ extension ImmichDestination {
       data: mediaBytes
     )
 
-    if let sidecarXMP {
+    // Companions and a primary without an XMP file receive only the notice.
+    // Never copy captions, location or face metadata across distinct assets.
+    if let sidecarXMP = sidecarXMP ?? PhotoSourceXMP.noticeOnly {
       appendFormFile(
         &body,
         boundary: boundary,

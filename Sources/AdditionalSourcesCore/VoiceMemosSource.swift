@@ -173,6 +173,7 @@ public actor VoiceMemosSource: ManagedPipeline {
         effectiveCreationDate: recordedAt,
         mediaType: "audio",
         title: title,
+        sourceNotice: SourceNotice.text(for: "voice_memos"),
         components: components
       )
       try metaEnc.encode(manifest).write(

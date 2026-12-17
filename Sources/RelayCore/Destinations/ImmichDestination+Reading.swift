@@ -76,7 +76,9 @@ extension ImmichDestination {
       assetID: entry.immichAssetID,
       to: localDir.appendingPathComponent(targetName)
     )
-    if let manifest = entry.manifest {
+    if var manifest = entry.manifest {
+      // Immich restores only the original and this manifest, without the upload XMP.
+      manifest.sourceNotice = SourceNotice.text(for: "immich")
       let enc = JSONEncoder()
       enc.dateEncodingStrategy = .iso8601
       enc.outputFormatting = [.prettyPrinted, .sortedKeys]

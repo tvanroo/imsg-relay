@@ -18,8 +18,21 @@ struct PairingReview: Equatable {
   }
 }
 
+struct BrowserPairingStep: Equatable {
+  let slot: Int?
+  let expiresAt: Date
+
+  var connectAction: String {
+    guard let slot, slot > 0 else { return "Connect for this Mac" }
+    return "Connect Mac \(slot)"
+  }
+}
+
 extension RelayMCPViewModel {
-  static let finishPairingMessage = "Mac confirmed. Return to your browser to choose what to share."
+  var browserStep: BrowserPairingStep? {
+    guard let review = browserHandoff else { return nil }
+    return BrowserPairingStep(slot: cloudState.selectedSlot, expiresAt: review.request.expiresAt)
+  }
 
   private static let deniedMessage = "Connection request denied."
   private static let expiredMessage = "This request expired. Start again in your browser."
@@ -104,6 +117,7 @@ extension RelayMCPViewModel {
     defer { isCloudBusy = false }
     cloudStatusMessage = nil
     cloudErrorMessage = nil
+    let existingGrants = Set(grants.map(\.grantId))
     do {
       try await send(review.deviceID, review.request.requestId, approved)
       guard isCurrentReview(review), !Task.isCancelled else { return }
@@ -116,8 +130,9 @@ extension RelayMCPViewModel {
         // The server has only confirmed this Mac. The user still chooses sources in the browser.
         browserHandoff = review
         clearIncomingPairRequest()
-        initialPairingGrants = Set(grants.map(\.grantId))
-        cloudStatusMessage = Self.finishPairingMessage
+        initialPairingGrants = existingGrants
+        reconcileBrowserHandoff()
+        if browserHandoff == review { watchForBrowserConsent(review) }
       } else {
         clearIncomingPairRequest()
         cloudStatusMessage = Self.deniedMessage
@@ -153,24 +168,42 @@ extension RelayMCPViewModel {
     incomingPairSecondsRemaining = 0
   }
 
+  // The review panel can outlive Cloud Bridge. Keep one bounded check per confirmation,
+  // even if the user switches to AI Assistants or closes the panel.
+  private func watchForBrowserConsent(_ review: PairingReview) {
+    browserHandoffTask?.cancel()
+    browserHandoffTask = Task { [weak self] in
+      while !Task.isCancelled && self?.browserHandoff == review {
+        let remaining = max(0, review.request.expiresAt.timeIntervalSinceNow)
+        do { try await Task.sleep(for: .seconds(min(4, remaining))) } catch { return }
+        guard let self, !Task.isCancelled, self.browserHandoff == review else { return }
+        self.reconcileBrowserHandoff()
+        guard self.browserHandoff == review else { return }
+        if !self.isSystemSleeping { await self.refreshAfterBrowserConsent() }
+      }
+    }
+  }
+
   func clearBrowserHandoff() {
+    browserHandoffTask?.cancel()
+    browserHandoffTask = nil
     if let review = browserHandoff { pairingPanel?.dismiss(review) }
     browserHandoff = nil
     initialPairingGrants = []
-    if cloudStatusMessage == Self.finishPairingMessage { cloudStatusMessage = nil }
   }
 
   func refreshAfterBrowserConsent() async {
+    guard !Task.isCancelled, !isSystemSleeping, !isTornDown else { return }
     guard let review = browserHandoff else {
-      if activePairingRequest?.oneTime == true, !isCloudBusy, !isSystemSleeping,
-        !isTornDown, cloudState.cloudBridgeEnabled, cloudStatusRequest == nil
+      if activePairingRequest?.oneTime == true, !isCloudBusy, cloudState.cloudBridgeEnabled,
+        cloudStatusRequest == nil
       {
         await refreshCloudStatus()
       }
       return
     }
-    guard !isTornDown, !isSystemSleeping, cloudState.cloudBridgeEnabled,
-      cloudState.deviceId == review.deviceID, activeEndpointResolution.apiOrigin == review.endpoint,
+    guard cloudState.cloudBridgeEnabled, cloudState.deviceId == review.deviceID,
+      activeEndpointResolution.apiOrigin == review.endpoint,
       review.request.expiresAt > Date()
     else {
       clearBrowserHandoff()
@@ -180,17 +213,17 @@ extension RelayMCPViewModel {
     await refreshCloudStatus()
   }
 
-  func reconcileBrowserHandoff() {
+  func reconcileBrowserHandoff(at now: Date = Date()) {
     guard let review = browserHandoff else { return }
     guard cloudState.deviceId == review.deviceID,
       activeEndpointResolution.apiOrigin == review.endpoint,
-      review.request.expiresAt > Date()
+      review.request.expiresAt > now
     else {
       clearBrowserHandoff()
       return
     }
     if grants.contains(where: {
-      $0.clientId == review.request.clientId && $0.isActive(on: review.deviceID, at: Date())
+      $0.clientId == review.request.clientId && $0.isActive(on: review.deviceID, at: now)
         && !initialPairingGrants.contains($0.grantId)
     }) {
       if activePairingRequest?.oneTime == true { clearPairingRequest() }

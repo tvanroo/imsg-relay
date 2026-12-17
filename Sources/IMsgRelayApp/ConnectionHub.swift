@@ -10,6 +10,7 @@ struct ConnectionHub: View {
   @ObservedObject var mcpVM: RelayMCPViewModel
   @ObservedObject var voicemail = VoicemailGmailController.shared
   @State private var selectedRoutes: RouteEditorSelection?
+  @State private var showingSourceWarnings = false
   let flows: Bool
   @Binding var query: String
   @Binding var scope: HubScope
@@ -42,6 +43,15 @@ struct ConnectionHub: View {
           ? "Review copies, source access and messages between assistants."
           : "Manage sources, accounts, storage and shared access settings."
       ) {
+        if !flows {
+          Button {
+            showingSourceWarnings = true
+          } label: {
+            Label("Source warnings…", systemImage: "shield.lefthalf.filled")
+          }
+          .fixedSize()
+          .help("Review the warning that accompanies source content")
+        }
         Menu {
           Button("Google account…") { open(EditorTarget(.messagesGmail)) }
           Button(flows ? "Archive to storage…" : "Add storage…") {
@@ -137,6 +147,7 @@ struct ConnectionHub: View {
     .padding(22)
     .frame(maxWidth: 1024, maxHeight: .infinity, alignment: .topLeading)
     .background(Color(nsColor: .windowBackgroundColor))
+    .sheet(isPresented: $showingSourceWarnings) { SourceNoticeEditor() }
     .sheet(item: $selectedRoutes) { selection in
       CopyRouteEditor(
         vm: vm, endpoint: selection.endpoint, focusedRoute: selection.route, open: open)

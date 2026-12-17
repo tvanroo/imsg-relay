@@ -309,7 +309,12 @@ extension AssistantMailRoundTripTests {
       let response = try await request(tool, args)
       try #require(response.status == 200)
       let json = try MCPJSONValue.parse(response.data)
-      return try #require(json["result"]?["structuredContent"])
+      let data = try #require(json["result"]?["structuredContent"])
+      let notice =
+        tool == "assistant_routes" || tool == "assistant_inbox"
+        ? SourceNotice.text(for: "assistant_notes") : nil
+      #expect(data["dataNotice"]?.stringValue == notice)
+      return data
     }
 
     func expectDenied(_ tool: String, _ args: [String: String] = [:]) async throws {

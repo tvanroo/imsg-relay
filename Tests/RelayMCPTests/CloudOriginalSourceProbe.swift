@@ -1,4 +1,5 @@
 import Foundation
+import RelayCore
 import RelayReadModel
 import Testing
 
@@ -77,6 +78,12 @@ struct CloudOriginalSourceProbe {
     if denied {
       try SourceProbeChecks.denial(result, tool: tool)
       return result
+    }
+    let notice = source.flatMap { SourceNotice.text(for: $0.rawValue) }
+    #expect(result["structuredContent"]?["dataNotice"]?.stringValue == notice)
+    if tool == "photos_contact_sheet" || tool == "photo_preview" {
+      let warnings = blocks.compactMap { $0["text"]?.stringValue }
+      #expect(warnings == (notice.map { [$0] } ?? []))
     }
     if tool == "photos_contact_sheet" {
       try SourceProbeChecks.contactSheet(result, source: try #require(source), id: id)

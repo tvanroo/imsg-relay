@@ -1,4 +1,5 @@
 import AppKit
+import RelayCore
 import RelayMCP
 import RelayReadModel
 import SwiftUI
@@ -84,6 +85,7 @@ struct AssistantDraftInbox: View {
   @ObservedObject var vm: RelayMCPViewModel
   let sender: MCPAssistantIdentity
   @StateObject private var composer = DraftComposer()
+  @State private var draftNotice: String?
   @State private var drafts: [AssistantMailMessage] = []
   @State private var loadedSender: MCPAssistantIdentity?
   @State private var notice: String?
@@ -155,10 +157,17 @@ struct AssistantDraftInbox: View {
     VStack(alignment: .leading, spacing: 8) {
       HStack {
         Text(verbatim: draft.senderName).fontWeight(.semibold)
-        Text("Untrusted assistant text").foregroundStyle(.secondary)
         Spacer()
         Text(draft.createdAt, style: .time).foregroundStyle(.secondary)
       }.font(.callout)
+      if let draftNotice {
+        Label {
+          Text(verbatim: draftNotice).fixedSize(horizontal: false, vertical: true)
+        } icon: {
+          Image(systemName: "info.circle")
+        }
+        .font(.callout).foregroundStyle(.secondary)
+      }
       Text(verbatim: draft.text)
         .textSelection(.enabled)
         .fixedSize(horizontal: false, vertical: true)
@@ -183,11 +192,16 @@ struct AssistantDraftInbox: View {
     refreshID = UUID()
   }
 
+  // The notice is only for the person reviewing a draft on this Mac.
+  // Keep it outside the selectable copy and the handoff to either composer.
+  static var reviewNotice: String? { SourceNotice.text(for: "assistant_notes") }
+
   private func refresh() async {
     guard permitted, let access else { return }
     do {
       let pending = try await access.load()
       guard !Task.isCancelled else { return }
+      draftNotice = Self.reviewNotice
       loadedSender = sender
       drafts = pending
     } catch {

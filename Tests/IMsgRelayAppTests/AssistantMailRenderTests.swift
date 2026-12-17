@@ -166,6 +166,14 @@ struct AssistantMailRenderTests {
         directory, dark: dark,
         to: URL(fileURLWithPath: path)
           .appendingPathComponent(dark ? "assistants-dark.png" : "assistants-light.png"))
+      let waiting = AssistantDirectory(
+        rows: dark ? rows : [], messaging: [:],
+        browserStep: BrowserPairingStep(slot: 1, expiresAt: Date().addingTimeInterval(120)),
+        query: .constant(""), scope: .constant(.all), position: .constant(nil), open: { _ in })
+      try render(
+        waiting, dark: dark,
+        to: URL(fileURLWithPath: path)
+          .appendingPathComponent(dark ? "pairing-dark.png" : "pairing-light.png"))
     }
   }
 

@@ -51,7 +51,12 @@ extension MCPServer {
         case .mail(let access, let request):
           try await recheck()
           guard self.callerProvider() == caller else { throw MCPErrorPayload.consentChanged() }
-          let structured = try await access.execute(request, caller: caller)
+          let output = try await access.execute(request, caller: caller)
+          let structured: MCPJSONValue
+          switch request {
+          case .routes, .inbox: structured = MCPDataNotice.adding("assistant_notes", to: output)
+          case .send, .ack: structured = output
+          }
           result = try await self.makeNonMediaSuccessEnvelope(
             id: id, remote: caller.isRemote, structuredContent: structured,
             protocolVersion: protocolVersion)
@@ -133,7 +138,7 @@ extension MCPServer {
         structured, for: .itemsList, revision: caller.catalogRevision)
       return try makeNonMediaSuccessEnvelope(
         id: id, remote: caller.isRemote,
-        structuredContent: structured,
+        structuredContent: MCPDataNotice.adding(source.rawValue, to: structured),
         protocolVersion: protocolVersion
       )
 
@@ -149,7 +154,7 @@ extension MCPServer {
         structured, for: .itemsSearch, revision: caller.catalogRevision)
       return try makeNonMediaSuccessEnvelope(
         id: id, remote: caller.isRemote,
-        structuredContent: structured,
+        structuredContent: MCPDataNotice.adding(source.rawValue, to: structured),
         protocolVersion: protocolVersion
       )
 
@@ -164,7 +169,7 @@ extension MCPServer {
         structured, for: .itemRead, revision: caller.catalogRevision)
       return try makeNonMediaSuccessEnvelope(
         id: id, remote: caller.isRemote,
-        structuredContent: structured,
+        structuredContent: MCPDataNotice.adding(source.rawValue, to: structured),
         protocolVersion: protocolVersion
       )
 
@@ -185,7 +190,7 @@ extension MCPServer {
         structured, for: .photoPreview, revision: caller.catalogRevision)
       return try makePhotoPreviewSuccessEnvelope(
         id: id,
-        structuredContent: structured,
+        structuredContent: MCPDataNotice.adding(source.rawValue, to: structured),
         base64Data: preview.base64Data,
         protocolVersion: protocolVersion
       )
@@ -209,7 +214,7 @@ extension MCPServer {
         structured, for: .photosContactSheet, revision: caller.catalogRevision)
       return try makePhotoPreviewSuccessEnvelope(
         id: id,
-        structuredContent: structured,
+        structuredContent: MCPDataNotice.adding(source.rawValue, to: structured),
         base64Data: sheet.base64Data,
         protocolVersion: protocolVersion
       )
@@ -297,7 +302,9 @@ extension MCPServer {
     }
     guard changed else { return nil }
     item["truncated"] = .bool(true)
-    return .object(["item": .object(item)])
+    var reduced = structured.objectValue ?? [:]
+    reduced["item"] = .object(item)
+    return .object(reduced)
   }
 
   private func nonMediaEnvelope(
@@ -325,14 +332,18 @@ extension MCPServer {
     base64Data: String,
     protocolVersion: MCPProtocolVersion
   ) throws -> MCPJSONValue {
+    // Preserve the first image block for clients that index it directly.
+    var blocks: [MCPJSONValue] = [
+      .object([
+        "type": .string("image"), "data": .string(base64Data),
+        "mimeType": .string("image/jpeg"),
+      ])
+    ]
+    if let notice = structuredContent["dataNotice"] {
+      blocks.append(.object(["type": .string("text"), "text": notice]))
+    }
     var result: [String: MCPJSONValue] = [
-      "content": .array([
-        .object([
-          "type": .string("image"),
-          "data": .string(base64Data),
-          "mimeType": .string("image/jpeg"),
-        ])
-      ]),
+      "content": .array(blocks),
       "structuredContent": structuredContent,
     ]
     if protocolVersion == .v20260728 {
