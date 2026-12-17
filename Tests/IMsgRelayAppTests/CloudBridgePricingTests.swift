@@ -15,12 +15,16 @@ struct CloudBridgePricingTests {
         == "https://staging.mac-relay.com/pricing")
   }
 
+  @Test func freeTrialDoesNotAdvertiseTheInternalBillingInterval() {
+    #expect(CloudBridgePricing.planLabel(.standardMonthly, isTrial: true) == "Free test drive")
+  }
+
   @Test func existingPlansShowCadenceWithoutAssumingRenewalPrice() throws {
     for (id, label) in [
       ("standard_monthly", "Monthly"), ("standard_yearly", "Yearly"), ("other", "other"),
     ] {
       let plan = try JSONDecoder().decode(CloudPlan.self, from: JSONEncoder().encode(id))
-      #expect(CloudBridgePricing.planLabel(plan) == label)
+      #expect(CloudBridgePricing.planLabel(plan, isTrial: false) == label)
       #expect(plan.rawValue == id)
     }
   }

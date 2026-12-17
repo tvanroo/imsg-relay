@@ -8,11 +8,23 @@ enum CloudBridgePricing {
   static let buyTitle = "Buy License (\(annualRate))"
 
   // A signed plan identifies the billing interval, not the subscriber's renewal price.
-  static func planLabel(_ plan: CloudPlan) -> String {
+  static func planLabel(_ plan: CloudPlan, isTrial: Bool) -> String {
+    if isTrial { return "Free test drive" }
     switch plan {
     case .standardMonthly: return "Monthly"
     case .standardYearly: return "Yearly"
     default: return plan.rawValue
+    }
+  }
+}
+
+private struct CloudPurchaseActions<Actions: View>: View {
+  @ViewBuilder let actions: Actions
+
+  var body: some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 8) { actions }.fixedSize()
+      VStack(alignment: .leading, spacing: 8) { actions }.fixedSize()
     }
   }
 }
@@ -28,7 +40,7 @@ struct CloudBridgeView: View {
         title: "Cloud Bridge",
         subtitle: "Choose what your AI assistants can read from this Mac over the internet."
       ) {
-        HStack(spacing: 8) {
+        CloudPurchaseActions {
           if !mcpVM.isCloudDeviceBound {
             Button(CloudBridgePricing.buyTitle) {
               mcpVM.openExternalURL(mcpVM.activePricingURL)
@@ -147,7 +159,7 @@ private struct CloudGetStartedCard: View {
         .font(.subheadline)
         .foregroundStyle(.secondary)
 
-        HStack(spacing: 10) {
+        CloudPurchaseActions {
           Button {
             mcpVM.openExternalURL(mcpVM.activePricingURL)
           } label: {
@@ -172,8 +184,6 @@ private struct CloudGetStartedCard: View {
             Label("Recover Key", systemImage: "envelope.badge.shield.half.filled")
           }
           .buttonStyle(.link)
-
-          Spacer()
         }
 
         Text(
@@ -360,7 +370,9 @@ private struct CloudStatusAndSlotsCard: View {
           RelayPill(text: stateLabel.uppercased(), tint: entitled ? .green : .secondary)
 
           if let plan = mcpVM.remoteStatus?.plan ?? mcpVM.cloudState.plan {
-            RelayPill(text: CloudBridgePricing.planLabel(plan), tint: .blue)
+            RelayPill(
+              text: CloudBridgePricing.planLabel(plan, isTrial: mcpVM.isCloudTrialActive),
+              tint: .blue)
           }
           if mcpVM.verifiedEntitlement != nil {
             RelayPill(text: "JWT Verified", tint: .teal, systemImage: "checkmark.seal.fill")
@@ -371,7 +383,7 @@ private struct CloudStatusAndSlotsCard: View {
             systemImage: mcpVM.tunnelState.systemImage
           )
           Spacer()
-          if let periodEnd = mcpVM.remoteStatus?.periodEnd {
+          if !mcpVM.isCloudTrialActive, let periodEnd = mcpVM.remoteStatus?.periodEnd {
             Text("Renews \(periodEnd.formatted(date: .abbreviated, time: .omitted))")
               .font(.caption)
               .foregroundStyle(.secondary)
