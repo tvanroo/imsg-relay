@@ -30,18 +30,15 @@ struct LiveNodeIntegrationTests {
     try await runRoundTrip(usePairCode: false, originalsOnly: true)
   }
 
-  private func runRoundTrip(usePairCode: Bool, originalsOnly: Bool, trial: Bool = false)
+  func runRoundTrip(usePairCode: Bool, originalsOnly: Bool, trial: Bool = false)
     async throws
   {
     try #require(LocalCloudHarness.available, "Missing local gateway test script or tsx runner")
-    let cloudDir = LocalCloudHarness.directory
-    let harnessPath = LocalCloudHarness.script
-    let tsxPath = LocalCloudHarness.runner
 
     let process = Process()
-    process.executableURL = tsxPath
-    process.arguments = [harnessPath.path]
-    process.currentDirectoryURL = cloudDir
+    process.executableURL = LocalCloudHarness.runner
+    process.arguments = [LocalCloudHarness.script.path]
+    process.currentDirectoryURL = LocalCloudHarness.directory
     process.environment = ProcessInfo.processInfo.environment.filter {
       ["PATH", "TMPDIR", "LANG"].contains($0.key)
     }
@@ -220,7 +217,7 @@ struct LiveNodeIntegrationTests {
       let endpoint = try #require(URL(string: mcpResource))
       let probe = CloudOriginalSourceProbe(
         client: bridgeClient, deviceId: deviceId, http: http, mcpURL: endpoint,
-        accessToken: accessToken)
+        accessToken: accessToken, scopedPairing: usePairCode)
       try await probe.verify(clientId: clientId)
       await tunnel.stop()
       return
@@ -339,7 +336,6 @@ struct LiveNodeIntegrationTests {
 
     await tunnel.stop()
   }
-
 }
 
 extension LiveNodeIntegrationTests {
@@ -391,7 +387,13 @@ extension LiveNodeIntegrationTests {
 
     let verification: [String: String]
     if pairingInbox != nil {
-      let request = try await bridgeClient.issuePairingCode(deviceId: deviceId)
+      let request =
+        if originalsOnly {
+          try await bridgeClient.issuePairingCode(
+            deviceId: deviceId, directAccess: CloudDirectAccess(sources: [], preview: false))
+        } else {
+          try await bridgeClient.issuePairingCode(deviceId: deviceId)
+        }
       verification = ["pairCode": request.pairCode]
     } else {
       verification = ["licenseCode": codeStr]

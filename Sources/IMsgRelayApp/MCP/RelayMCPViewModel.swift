@@ -35,6 +35,11 @@ final class RelayMCPViewModel: ObservableObject {
   // MARK: - Policy & Permissions
   @Published var policy: MCPPolicySnapshot {
     didSet {
+      if activePairingRequest?.requestId == "",
+        DirectPairingDraft.limitsChanged(from: oldValue, to: policy)
+      {
+        clearPairingRequest()
+      }
       if policy.folderBookmarks != oldValue.folderBookmarks {
         sourceReadiness[.folders] = nil
         tccStatuses[.folders] = nil

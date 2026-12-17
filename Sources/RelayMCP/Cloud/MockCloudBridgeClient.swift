@@ -231,21 +231,36 @@ public actor MockCloudBridgeClient: CloudBridgeClientProtocol {
 
 extension MockCloudBridgeClient {
   public func issuePairingCode(deviceId: String) async throws -> CloudPairingRequest {
+    try pairing(deviceId, access: nil)
+  }
+
+  public func issuePairingCode(
+    deviceId: String, directAccess: CloudDirectAccess
+  ) async throws -> CloudPairingRequest {
+    try pairing(deviceId, access: directAccess)
+  }
+
+  private func pairing(_ deviceId: String, access: CloudDirectAccess?) throws -> CloudPairingRequest
+  {
     let device = try requireBoundDevice(deviceId: deviceId)
+    try device.validate(access)
     guard state.allowsBridgeExecution else {
       throw CloudBridgeError.licenseNotActive(state)
     }
     let requestId = nextOpaqueID(prefix: "pair")
+    let digits = nextSixDigitCode()
     let request = CloudPairingRequest(
       requestId: requestId,
-      pairCode: nextSixDigitCode(),
+      pairCode: access == nil ? digits : "mock-01\(digits.prefix(2))-\(digits.suffix(4))",
       clientId: nextOpaqueID(prefix: "cli"),
       origin: "https://claude.ai",
-      requestedSources: device.remoteSources,
-      requestsPhotoPreview: false,
+      requestedSources: access?.sources ?? device.remoteSources,
+      requestsPhotoPreview: access?.preview ?? false,
       expiresAt: now().addingTimeInterval(120)
     )
-    pairings[requestId] = MockPendingPairing(request: request, deviceId: deviceId)
+    pairings[requestId] = MockPendingPairing(
+      request: request, deviceId: deviceId,
+      directCeiling: access == nil ? nil : device.remoteSources)
     return request
   }
 
@@ -262,20 +277,10 @@ extension MockCloudBridgeClient {
     }
     guard approved else { return }
 
-    let requested = pending.request.requestedSources.intersection(device.remoteSources)
-    guard !requested.isEmpty else { return }
-    let grant = CloudAuthorizedGrant(
-      grantId: nextOpaqueID(prefix: "grt"),
-      clientId: pending.request.clientId,
-      clientName: "Mock AI Client",
-      deviceId: deviceId,
-      sources: requested.filter { !$0.isExpanded },
-      allowsPhotoPreview: pending.request.requestsPhotoPreview,
-      expiresAt: now().addingTimeInterval(30 * 86_400),
-      requestedSources: requested,
-      requestedContentSources: device.remoteContentSources.intersection(requested),
-      pendingApproval: requested.contains(where: \.isExpanded)
-    )
+    guard
+      let grant = pending.grant(
+        on: device, id: nextOpaqueID(prefix: "grt"), expires: now().addingTimeInterval(30 * 86_400))
+    else { return }
     grants.append(grant)
   }
 

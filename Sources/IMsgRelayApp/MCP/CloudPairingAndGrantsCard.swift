@@ -6,7 +6,9 @@ import SwiftUI
 struct CloudPairingAndGrantsCard: View {
   @ObservedObject var mcpVM: RelayMCPViewModel
   var showsHistory = true
-  @State private var copied = false
+  @State private var copiedAccess: String?
+  @State private var direct = DirectPairingDraft()
+  @State private var expanded = false
   @State private var preparing = false
   @State private var copyIssue: String?
   @State private var copyTask: Task<Void, Never>?
@@ -50,6 +52,7 @@ struct CloudPairingAndGrantsCard: View {
     if let end = mcpVM.activeTrialExpiresAt, end <= Date() { return "This test drive has ended." }
     if !mcpVM.isCloudDeviceBound { return "Activate Cloud Bridge on this Mac first." }
     if !mcpVM.cloudState.cloudBridgeEnabled { return "Turn on Cloud Bridge first." }
+    if mcpVM.cloudAccessSync.busy { return "Updating Cloud permissions…" }
     if mcpVM.policy.supportedRemoteSources.isEmpty {
       return "Choose a source in Cloud permissions first."
     }
@@ -59,7 +62,8 @@ struct CloudPairingAndGrantsCard: View {
   private func generateAndCopyPrompt() {
     guard !preparing, !mcpVM.isCloudBusy, prerequisite == nil else { return }
     preparing = true
-    copied = false
+    let selection = direct
+    copiedAccess = nil
     copyIssue = nil
     let session = pairingSession
     let board = NSPasteboard.general
@@ -67,22 +71,40 @@ struct CloudPairingAndGrantsCard: View {
     copyTask = Task { @MainActor in
       defer { preparing = false }
       guard !Task.isCancelled, !mcpVM.isTornDown, session == pairingSession, prerequisite == nil,
-        let request = await mcpVM.issuePairingCode(), !Task.isCancelled, !mcpVM.isTornDown,
+        selection == direct,
+        let request = await mcpVM.issuePairingCode(directAccess: selection.access),
+        !Task.isCancelled, !mcpVM.isTornDown, selection == direct,
         session == pairingSession,
         mcpVM.activePairingRequest == request, prerequisite == nil,
         let prompt = AssistantSetupPrompt.make(
           endpoint: mcpEndpointURLString, docs: docsURLString, request: request,
           trialEndsAt: mcpVM.activeTrialExpiresAt)
       else {
-        if !Task.isCancelled { copyIssue = "Prompt wasn’t copied. Try again." }
+        if !Task.isCancelled {
+          copyIssue = mcpVM.cloudErrorMessage ?? "Settings changed. Review access and copy again."
+        }
         return
       }
-      copied = PairingClipboard.copy(
+      let copied = PairingClipboard.copy(
         prompt, into: board, expected: expected,
         expires: AssistantSetupPrompt.setupDeadline(
           request, trialEndsAt: mcpVM.activeTrialExpiresAt))
-      if !copied { copyIssue = "Clipboard changed. Copy the prompt again." }
+      if copied {
+        copiedAccess = selection.summary
+        direct = DirectPairingDraft()
+        expanded = false
+      } else {
+        copyIssue = "Clipboard changed. Copy the prompt again."
+      }
     }
+  }
+
+  private func resetDraft() {
+    copyTask?.cancel()
+    direct = DirectPairingDraft()
+    expanded = false
+    copiedAccess = nil
+    copyIssue = nil
   }
 
   var body: some View {
@@ -95,14 +117,26 @@ struct CloudPairingAndGrantsCard: View {
       tint: .orange
     ) {
       VStack(alignment: .leading, spacing: 12) {
-        Text(AssistantSetupPrompt.directAccessSummary(mcpVM.policy))
-          .font(.callout).foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
+        DirectPairingPicker(
+          policy: mcpVM.policy, draft: $direct, expanded: $expanded,
+          preparingNext: copiedAccess != nil && secondsRemaining > 0
+        )
+        .disabled(preparing || mcpVM.isCloudBusy)
+        .onChange(of: mcpVM.policy) { old, policy in
+          direct.reconcile(policy)
+          if copiedAccess != nil, DirectPairingDraft.limitsChanged(from: old, to: policy) {
+            copiedAccess = nil
+            copyIssue = "Cloud permissions changed. For a new connection, copy the prompt again."
+          }
+        }
+        .onChange(of: mcpVM.cloudState.deviceId) { _, _ in resetDraft() }
+        .onChange(of: mcpVM.activeEndpointResolution.apiOrigin) { _, _ in resetDraft() }
+        .onChange(of: mcpVM.remoteStatus?.licenseId) { _, _ in resetDraft() }
         Text(AssistantSetupPrompt.directLifetime(trialEndsAt: mcpVM.activeTrialExpiresAt))
           .font(.caption).foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
         let remaining = secondsRemaining
-        HStack {
+        VStack(alignment: .leading, spacing: 6) {
           Button(action: generateAndCopyPrompt) {
             Label(preparing ? "Preparing…" : "Copy AI Prompt", systemImage: "sparkles")
           }
@@ -110,14 +144,16 @@ struct CloudPairingAndGrantsCard: View {
           .disabled(preparing || mcpVM.isCloudBusy || prerequisite != nil)
           if let message = prerequisite ?? copyIssue {
             Text(message).foregroundStyle(.secondary)
-          } else if copied && remaining > 0 {
+          } else if let copiedAccess, remaining > 0 {
+            Text("Copied prompt · Direct access · " + copiedAccess)
+              .fixedSize(horizontal: false, vertical: true)
             Text(
-              "Copied · Start setup within \(remaining / 60):\(String(format: "%02d", remaining % 60))"
+              "Start setup within \(remaining / 60):\(String(format: "%02d", remaining % 60))"
             )
             .monospacedDigit().foregroundStyle(.secondary)
           }
         }
-        .onDisappear { copyTask?.cancel() }
+        .onDisappear { resetDraft() }
         Text(mcpEndpointURLString).font(.caption.monospaced()).textSelection(.enabled)
           .foregroundStyle(.secondary)
         if let request = mcpVM.activePairingRequest, !request.requestId.isEmpty,

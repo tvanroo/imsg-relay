@@ -434,6 +434,8 @@ public protocol CloudBridgeClientProtocol: Sendable {
   func listSlots(deviceId: String) async throws -> [CloudSlotSummary]
   func unbindSlot(deviceId: String, targetDeviceId: String) async throws
   func issuePairingCode(deviceId: String) async throws -> CloudPairingRequest
+  func issuePairingCode(deviceId: String, directAccess: CloudDirectAccess) async throws
+    -> CloudPairingRequest
   func confirmPairing(deviceId: String, requestId: String, approved: Bool) async throws
   func listGrants(deviceId: String) async throws -> [CloudAuthorizedGrant]
   func updateGrant(

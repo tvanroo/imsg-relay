@@ -40,6 +40,7 @@ struct CloudOriginalSourceProbe {
   let http: NoRedirectHTTPSession
   let mcpURL: URL
   let accessToken: String
+  var scopedPairing = false
   private typealias IDs = [MCPSource: String]
   private let sources = Set(MCPCatalogRevision.legacy.sources)
   private let images: Set<MCPSource> = [.photos, .immich]
@@ -60,7 +61,7 @@ struct CloudOriginalSourceProbe {
     if let query { args["query"] = query }
     let response = try await callRemoteMCP(
       http: http, mcpURL: mcpURL, bearer: bearer, method: "tools/call", toolName: tool,
-      arguments: args, measure: bearer == accessToken ? .oauth : .direct)
+      arguments: args, measure: scopedPairing ? nil : (bearer == accessToken ? .oauth : .direct))
     let context = "\(source?.rawValue ?? "catalog") \(tool)"
     try #require(response.status == 200, "Unexpected HTTP status for \(context)")
     if tool != "photo_preview" && tool != "photos_contact_sheet" {
@@ -173,6 +174,7 @@ struct CloudOriginalSourceProbe {
 
   func verify(clientId: String) async throws {
     try #require(sources.count == 6 && Set(markers.keys) == sources)
+    if scopedPairing { return try await verifyScopedDirect(clientId: clientId) }
     let pair = try await client.issuePairingCode(deviceId: deviceId)
     let direct = pair.pairCode
     let oauthIDs = try await verifyGranted(accessToken)
@@ -194,5 +196,82 @@ struct CloudOriginalSourceProbe {
       toolName: "sources_list", arguments: [:])
     #expect(revoked.status == 401)
     try await verifyReads(accessToken, ids: restored, denied: false)
+  }
+}
+
+extension LiveNodeIntegrationTests {
+  @Test(
+    "Direct prompts start empty or scoped and stay separate from browser approval",
+    .enabled(
+      if: LocalCloudHarness.override != nil || LocalCloudHarness.available,
+      "Set MAC_RELAY_TEST_CLOUD_DIR to the platform cloud directory with npm ci installed."
+    ))
+  func scopedDirectRoundTrip() async throws {
+    try await runRoundTrip(usePairCode: true, originalsOnly: true)
+  }
+}
+
+extension CloudOriginalSourceProbe {
+  private func expectSources(_ bearer: String, _ expected: Set<MCPSource>) async throws {
+    let catalog = try await call(bearer, "sources_list")
+    let rows = try #require(catalog["sources"]?.arrayValue)
+    let names = try rows.map { row in try #require(row["source"]?.stringValue) }
+    #expect(names.count == expected.count)
+    #expect(Set(names) == Set(expected.map(\.rawValue)))
+  }
+
+  private func verifyScopedDirect(clientId: String) async throws {
+    // The code used to approve OAuth allowed no direct reads. Only the browser's explicit
+    // selection after confirmation should govern that OAuth session.
+    try await expectSources(accessToken, sources)
+    let before = try await client.listGrants(deviceId: deviceId)
+    try #require(before.count == 1 && before[0].clientId == clientId)
+    let empty = try await client.issuePairingCode(
+      deviceId: deviceId, directAccess: CloudDirectAccess(sources: [], preview: false))
+    try await expectSources(empty.pairCode, [])
+    _ = try await call(empty.pairCode, "items_list", .messages, denied: true)
+    let first = try await client.listGrants(deviceId: deviceId)
+    try #require(first.count == 2)
+    let direct = try #require(first.first { $0.clientId != clientId })
+    #expect(direct.sources.isEmpty && !direct.allowsPhotoPreview && !direct.pendingApproval)
+
+    let narrow = try await client.issuePairingCode(
+      deviceId: deviceId, directAccess: CloudDirectAccess(sources: [.photos], preview: false))
+    try await expectSources(narrow.pairCode, [.photos])
+    _ = try await call(narrow.pairCode, "items_list", .notes, denied: true)
+    let photos = try await call(narrow.pairCode, "items_list", .photos)
+    let photoID = try #require(photos["items"]?.arrayValue?.first?["id"]?.stringValue)
+    let blocked = try await callRemoteMCP(
+      http: http, mcpURL: mcpURL, bearer: narrow.pairCode, method: "tools/call",
+      toolName: "photo_preview", arguments: ["source": "photos", "id": photoID])
+    #expect(blocked.status == 403)
+    #expect(blocked.header("WWW-Authenticate")?.contains("insufficient_scope") == true)
+
+    // A later prompt must neither revoke an established grant nor enable its sources.
+    try await expectSources(empty.pairCode, [])
+    let edited = try await client.updateGrant(
+      deviceId: deviceId, grantId: direct.grantId, grantRevision: direct.grantRevision,
+      catalogRevision: 2, sources: [.notes], contentSources: [])
+    #expect(edited.sources == [.notes])
+    try await expectSources(empty.pairCode, [.notes])
+    let notes = try await call(empty.pairCode, "items_list", .notes)
+    let noteID = try #require(notes["items"]?.arrayValue?.first?["id"]?.stringValue)
+    let note = try await call(empty.pairCode, "item_read", .notes, id: noteID)
+    #expect(try note.serializedString().contains("Passport, charger, adapter"))
+    _ = try await call(narrow.pairCode, "item_read", .notes, id: noteID, denied: true)
+
+    try await client.revokeGrant(deviceId: deviceId, grantId: direct.grantId)
+    for tool in ["sources_list", "item_read"] {
+      let response = try await callRemoteMCP(
+        http: http, mcpURL: mcpURL, bearer: empty.pairCode, method: "tools/call",
+        toolName: tool, arguments: tool == "item_read" ? ["source": "notes", "id": noteID] : [:])
+      #expect(response.status == 401)
+      #expect(response.header("WWW-Authenticate")?.contains("invalid_token") == true)
+    }
+    try await expectSources(narrow.pairCode, [.photos])
+    try await expectSources(accessToken, sources)
+    let oauthPhotos = try await call(accessToken, "items_list", .photos)
+    let oauthID = try #require(oauthPhotos["items"]?.arrayValue?.first?["id"]?.stringValue)
+    _ = try await call(accessToken, "photo_preview", .photos, id: oauthID)
   }
 }

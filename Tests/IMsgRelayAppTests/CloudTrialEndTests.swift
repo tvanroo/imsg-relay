@@ -36,6 +36,35 @@ struct CloudTrialEndTests {
     try await run(model)
   }
 
+  @Test func permissionChangesClearOnlyTheUnusedPrompt() async throws {
+    try await fixture { model in
+      func pending(_ id: String = "") -> CloudPairingRequest {
+        CloudPairingRequest(
+          requestId: id, pairCode: "synthetic", clientId: "", origin: "",
+          requestedSources: [], requestsPhotoPreview: false,
+          expiresAt: Date().addingTimeInterval(60))
+      }
+      model.activePairingRequest = pending()
+      model.pairingSecondsRemaining = 60
+      model.policy.local.insert(.notes)
+      #expect(model.activePairingRequest != nil)
+      model.policy.remoteContentSources.remove(.mail)
+      #expect(model.activePairingRequest == nil && model.pairingSecondsRemaining == 0)
+      model.activePairingRequest = pending()
+      model.policy.remote.remove(.messages)
+      #expect(model.activePairingRequest == nil)
+      model.activePairingRequest = pending()
+      model.policy.setRemotePreviewAllowed(false)
+      #expect(model.activePairingRequest == nil)
+      model.activePairingRequest = pending("browser")
+      model.policy.remote.insert(.messages)
+      #expect(model.activePairingRequest?.requestId == "browser")
+      model.cloudAccessSync = .sending
+      let code = await model.issuePairingCode()
+      #expect(code == nil && model.activePairingRequest?.requestId == "browser")
+    }
+  }
+
   @Test func unsuccessfulEndStopsLocalReadsAndDoesNotClaimRemoteSuccess() async throws {
     try await fixture { model in
       // The isolated mock has no binding and refuses the disconnect.

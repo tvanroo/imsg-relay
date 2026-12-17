@@ -45,16 +45,55 @@ struct AssistantPreviewTests {
     #expect(draft == saved)
   }
 
-  @Test func directPairingShowsOnlyImmediateReads() {
+  @Test func newPromptsStartEmptyAndCannotBroadenWhenLimitsChange() {
     var policy = MCPPolicySnapshot(
-      local: [.photos, .messages, .mail, .notes], remote: [.messages, .mail],
+      local: [.photos, .messages, .mail, .notes], remote: [.messages, .mail, .immich],
       photoPreviewAllowed: true)
-    let summary = AssistantSetupPrompt.directAccessSummary(policy)
-    #expect(summary.contains("Messages") && !summary.contains("Mail"))
-    #expect(!summary.contains("Notes") && !summary.contains("location"))
+    var draft = DirectPairingDraft()
+    #expect(draft.access == CloudDirectAccess(sources: [], preview: false))
+    draft.selectAll(true, in: policy)
+    #expect(draft.access.sources == [.messages])
+    draft.select(.mail, enabled: true, in: policy)
+    draft.select(.immich, enabled: true, in: policy)
+    draft.allowPreview(true, in: policy)
+    #expect(draft.access == CloudDirectAccess(sources: [.messages], preview: false))
     policy.remote.insert(.photos)
-    #expect(AssistantSetupPrompt.directAccessSummary(policy).contains("location"))
+    draft.reconcile(policy)
+    #expect(draft.access.sources == [.messages])
+    draft.selectAll(true, in: policy)
+    #expect(draft.access.sources == [.messages, .photos] && !draft.access.preview)
+    draft.allowPreview(true, in: policy)
+    #expect(draft.access.preview)
+    #expect(draft.summary.contains("location"))
     policy.setRemotePreviewAllowed(false)
-    #expect(!AssistantSetupPrompt.directAccessSummary(policy).contains("location"))
+    draft.reconcile(policy)
+    policy.setRemotePreviewAllowed(true)
+    draft.reconcile(policy)
+    #expect(!draft.access.preview)
+    policy.remote.remove(.messages)
+    draft.reconcile(policy)
+    #expect(draft.access.sources == [.photos])
+    draft.selectAll(false, in: policy)
+    #expect(draft == DirectPairingDraft())
+  }
+
+  @Test func directPreviewConsentDoesNotTransferToAnotherLibrary() {
+    let policy = MCPPolicySnapshot(
+      local: [.photos, .immich, .messages], remote: [.photos, .immich, .messages],
+      photoPreviewAllowed: true)
+    var draft = DirectPairingDraft()
+    draft.select(.photos, enabled: true, in: policy)
+    draft.allowPreview(true, in: policy)
+    draft.select(.messages, enabled: true, in: policy)
+    #expect(draft.access.preview)
+    draft.select(.immich, enabled: true, in: policy)
+    #expect(!draft.access.preview)
+    draft.allowPreview(true, in: policy)
+    draft.select(.immich, enabled: false, in: policy)
+    draft.selectAll(true, in: policy)
+    #expect(!draft.access.preview)
+    draft.allowPreview(true, in: policy)
+    draft.selectAll(false, in: policy)
+    #expect(draft.access.sources.isEmpty && !draft.access.preview)
   }
 }

@@ -188,12 +188,17 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
   public func issuePairingCode(deviceId: String) async throws -> CloudPairingRequest {
     let res = try await req(
       "POST", "/v1/pair", [:], try deviceAuth(deviceId), .pair, idempotent: true)
-    guard let code = res["pairCode"]?.stringValue, let exp = res["expires"]?.epochDate else {
-      throw badRes("Missing pairCode.")
-    }
-    return CloudPairingRequest(
-      requestId: "", pairCode: code, clientId: "", origin: "", requestedSources: [],
-      requestsPhotoPreview: false, expiresAt: exp)
+    return try CloudPairingRequest(response: res)
+  }
+
+  public func issuePairingCode(
+    deviceId: String, directAccess: CloudDirectAccess
+  ) async throws -> CloudPairingRequest {
+    try directAccess.validate()
+    let res = try await req(
+      "POST", "/v1/pair", ["directAccess": directAccess.requestBody], try deviceAuth(deviceId),
+      .pair, idempotent: true)
+    return try CloudPairingRequest(response: res, directAccess: directAccess)
   }
 
   public func confirmPairing(deviceId: String, requestId: String, approved: Bool) async throws {

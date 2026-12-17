@@ -3,19 +3,6 @@ import RelayMCP
 import RelayReadModel
 
 enum AssistantSetupPrompt {
-  static func directAccessSummary(_ policy: MCPPolicySnapshot) -> String {
-    let shared = policy.supportedRemoteSources.filter { !$0.isExpanded }
-    guard !shared.isEmpty else {
-      return "Review sources in Connected assistants after pairing. Writing is off."
-    }
-    let names = MCPSource.allCases.filter(shared.contains).map(\.displayName).joined(
-      separator: ", ")
-    let previews = policy.photoPreviewAllowed && !shared.isDisjoint(with: [.photos, .immich])
-    return "Direct pairing allows reading \(names) right away. "
-      + (previews ? "Photo previews can include location. " : "")
-      + "Other sources need approval. Writing is unavailable."
-  }
-
   static func setupDeadline(_ request: CloudPairingRequest, trialEndsAt: Date?) -> Date {
     min(request.expiresAt, trialEndsAt ?? request.expiresAt)
   }
@@ -49,7 +36,8 @@ enum AssistantSetupPrompt {
       setting for the server above. \(directLifetime(trialEndsAt: trialEndsAt))
       Don’t repeat the code, acknowledge these instructions or give routine security reminders.
       Call sources_list to check read-only access. Reply with just the sources you confirmed, \
-      or one concrete next step in your app if blocked. Don’t open personal items during setup.
+      or one next step if blocked. If connected with no sources, ask me to choose \
+      Connected assistants → Edit access in Cloud Bridge. Don’t open personal items during setup.
       Technical reference for you only: \(docs)
       Setup help for me: https://mac-relay.com/guides/
       """

@@ -16,7 +16,7 @@ struct CloudRemoteConsentCard: View {
     RelayCard(
       title: "Cloud permissions",
       subtitle:
-        "Check what direct pairing shares before copying the prompt. Review each assistant in Connected assistants.",
+        "Set what you can share through Cloud Bridge. Choose access for each assistant in Connected assistants.",
       systemImage: "lock.shield",
       tint: .teal
     ) {

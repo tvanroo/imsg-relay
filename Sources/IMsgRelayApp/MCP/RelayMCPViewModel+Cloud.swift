@@ -141,7 +141,15 @@ extension RelayMCPViewModel {
   }
 
   @discardableResult
-  func issuePairingCode() async -> CloudPairingRequest? {
+  func issuePairingCode(
+    directAccess: CloudDirectAccess = CloudDirectAccess(sources: [], preview: false)
+  ) async -> CloudPairingRequest? {
+    guard !cloudAccessSync.busy,
+      directAccess.sources.isSubset(of: DirectPairingDraft.eligible(policy)),
+      !directAccess.preview
+        || (policy.photoPreviewAllowed
+          && !directAccess.sources.isDisjoint(with: [.photos, .immich]))
+    else { return nil }
     guard !isCloudBusy, !trialShutdownRequired, cloudState.cloudBridgeEnabled,
       let deviceID = cloudState.deviceId, !policy.supportedRemoteSources.isEmpty
     else {
@@ -153,9 +161,13 @@ extension RelayMCPViewModel {
     defer { isCloudBusy = false }
     clearPairingRequest()
     do {
-      let request = try await cloudClient.issuePairingCode(deviceId: deviceID)
+      let request = try await cloudClient.issuePairingCode(
+        deviceId: deviceID, directAccess: directAccess)
+      guard request.requestedSources == directAccess.sources,
+        request.requestsPhotoPreview == directAccess.preview
+      else { return nil }
       guard !Task.isCancelled, !trialShutdownRequired, cloudState.cloudBridgeEnabled,
-        deviceID == cloudState.deviceId, policy == before,
+        deviceID == cloudState.deviceId, !cloudAccessSync.busy, policy == before,
         activeEndpointResolution.apiOrigin == endpoint, request.expiresAt > Date()
       else { return nil }
       activePairingRequest = request
@@ -165,7 +177,8 @@ extension RelayMCPViewModel {
       cloudErrorMessage = nil
       return request
     } catch {
-      cloudErrorMessage = "Couldn’t get a pairing code. Check your connection and try again."
+      cloudErrorMessage =
+        "Couldn’t confirm this prompt’s permissions. Check Cloud Bridge and try again."
       return nil
     }
   }
