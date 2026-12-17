@@ -33,7 +33,7 @@
       do {
         let request = MCPScopedReadRequest(
           source: .folders, selection: selection, deadline: MCPReadBudget.cutoff)
-        return try await FoldersWorker.run(request) {
+        return try await FoldersWorker.run(request, on: .permissions) {
           for id in selection.resourceIDs {
             try request.checkDeadline()
             try access.withRoot(id, in: selection) { _ in }
@@ -272,6 +272,9 @@
   /// operation stalls. Cancellation stops further traversal and drops late results.
   private actor FoldersWorker {
     static let shared = FoldersWorker()
+    // A slow search or PDF must not consume a different connection’s setup check deadline.
+    // Each probe still opens its own read-only scope and performs all root validation.
+    static let permissions = FoldersWorker()
 
     private func perform<T: Sendable>(
       _ request: MCPScopedReadRequest, _ operation: @Sendable () throws -> T
@@ -285,13 +288,14 @@
     }
 
     static func run<T: Sendable>(
-      _ request: MCPScopedReadRequest, _ operation: @escaping @Sendable () throws -> T
+      _ request: MCPScopedReadRequest, on worker: FoldersWorker = .shared,
+      _ operation: @escaping @Sendable () throws -> T
     ) async throws -> T {
       try request.checkDeadline()
       let stream = AsyncThrowingStream<T, Error> { continuation in
         let job = Task {
           do {
-            continuation.yield(try await shared.perform(request, operation))
+            continuation.yield(try await worker.perform(request, operation))
             continuation.finish()
           } catch {
             continuation.finish(throwing: error)

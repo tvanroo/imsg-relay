@@ -64,6 +64,30 @@
         deadline: .now.advanced(by: .seconds(5)))
     }
 
+    @Test func statusDoesNotWaitForAnUnrelatedSearch() async throws {
+      let roots = try Roots()
+      let started = AsyncStream<Void>.makeStream()
+      let release = DispatchSemaphore(value: 0)
+      let slow = roots.reader { _, _ in
+        started.continuation.yield(())
+        _ = release.wait(timeout: .now() + 3)
+        return nil
+      }
+      let search = request()
+      let job = Task {
+        defer { started.continuation.finish() }
+        _ = try await slow.page(search)
+      }
+      var events = started.stream.makeAsyncIterator()
+      let running = await events.next() != nil
+      try #require(running)
+      let approved = await roots.reader().status(for: request(id: "two").selection)
+      release.signal()
+      try await job.value
+      #expect(approved == .authorized)
+      #expect(roots.openings.active == 0)
+    }
+
     @Test func readOnlyBookmarkRoundTrip() async throws {
       let roots = try Roots()
       defer { withExtendedLifetime(roots) {} }
