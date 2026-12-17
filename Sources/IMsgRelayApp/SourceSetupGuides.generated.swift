@@ -9,9 +9,11 @@ extension SourceSetupGuide {
         Section(id: "start", title: "Before you begin", steps: [step2, step3]),
         Section(id: "iphone", title: "On iPhone", steps: [step4, step5]),
         Section(id: "mac", title: "On the Mac", steps: [step6, step7]),
-        Section(id: "check", title: "Check access in Mac Relay", steps: [step8, step9, step10]),
-        Section(id: "assistant", title: "Check one assistant", steps: [step11, step12, step13]),
-        Section(id: "optional", title: "Optional changes", steps: [step14]),
+        Section(
+          id: "check", title: "Check access in Mac Relay", steps: [step8, step9, step10, step11]),
+        Section(
+          id: "assistant", title: "Check one assistant", steps: [step12, step13, step14, step15]),
+        Section(id: "optional", title: "Optional changes", steps: [step16]),
       ],
       references: [
         Reference(
@@ -26,14 +28,15 @@ extension SourceSetupGuide {
       ]),
     "photos": Self(
       id: "photos", title: "Photos",
-      description: step15, webPage: nil,
+      description: step17, webPage: nil,
       sections: [
         Section(id: "start", title: "Before you begin", steps: [step2, step3]),
-        Section(id: "iphone", title: "On iPhone", steps: [step16]),
-        Section(id: "mac", title: "On the Mac", steps: [step17, step18]),
-        Section(id: "check", title: "Check access in Mac Relay", steps: [step8, step19]),
-        Section(id: "assistant", title: "Check one assistant", steps: [step11, step12, step13]),
-        Section(id: "optional", title: "Optional changes", steps: [step20]),
+        Section(id: "iphone", title: "On iPhone", steps: [step18]),
+        Section(id: "mac", title: "On the Mac", steps: [step19, step20]),
+        Section(id: "check", title: "Check access in Mac Relay", steps: [step8, step21]),
+        Section(
+          id: "assistant", title: "Check one assistant", steps: [step12, step13, step14, step15]),
+        Section(id: "optional", title: "Optional changes", steps: [step22]),
       ],
       references: [
         Reference(
@@ -50,14 +53,15 @@ extension SourceSetupGuide {
       ]),
     "notes": Self(
       id: "notes", title: "Notes",
-      description: step21, webPage: nil,
+      description: step23, webPage: nil,
       sections: [
         Section(id: "start", title: "Before you begin", steps: [step2, step3]),
-        Section(id: "iphone", title: "On iPhone", steps: [step22, step23]),
-        Section(id: "mac", title: "On the Mac", steps: [step24, step25, step26]),
-        Section(id: "check", title: "Check access in Mac Relay", steps: [step8, step9, step27]),
-        Section(id: "assistant", title: "Check one assistant", steps: [step11, step12, step13]),
-        Section(id: "optional", title: "Optional changes", steps: [step28]),
+        Section(id: "iphone", title: "On iPhone", steps: [step24, step25]),
+        Section(id: "mac", title: "On the Mac", steps: [step26, step27, step28]),
+        Section(id: "check", title: "Check access in Mac Relay", steps: [step8, step9, step29]),
+        Section(
+          id: "assistant", title: "Check one assistant", steps: [step12, step13, step14, step15]),
+        Section(id: "optional", title: "Optional changes", steps: [step30]),
       ],
       references: [
         Reference(
@@ -69,14 +73,15 @@ extension SourceSetupGuide {
       ]),
     "voice_memos": Self(
       id: "voice_memos", title: "Voice Memos",
-      description: step29, webPage: nil,
+      description: step31, webPage: nil,
       sections: [
         Section(id: "start", title: "Before you begin", steps: [step2, step3]),
-        Section(id: "iphone", title: "On iPhone", steps: [step22, step30]),
-        Section(id: "mac", title: "On the Mac", steps: [step24, step31, step32]),
-        Section(id: "check", title: "Check access in Mac Relay", steps: [step8, step9, step33]),
-        Section(id: "assistant", title: "Check one assistant", steps: [step11, step12, step13]),
-        Section(id: "optional", title: "Optional changes", steps: [step34]),
+        Section(id: "iphone", title: "On iPhone", steps: [step24, step32]),
+        Section(id: "mac", title: "On the Mac", steps: [step26, step33, step34]),
+        Section(id: "check", title: "Check access in Mac Relay", steps: [step8, step9, step35]),
+        Section(
+          id: "assistant", title: "Check one assistant", steps: [step12, step13, step14, step15]),
+        Section(id: "optional", title: "Optional changes", steps: [step36]),
       ],
       references: [
         Reference(
@@ -93,14 +98,15 @@ extension SourceSetupGuide {
       ]),
     "contacts": Self(
       id: "contacts", title: "Contacts",
-      description: step35, webPage: nil,
+      description: step37, webPage: nil,
       sections: [
         Section(id: "start", title: "Before you begin", steps: [step2, step3]),
-        Section(id: "iphone", title: "On iPhone", steps: [step22, step36]),
-        Section(id: "mac", title: "On the Mac", steps: [step24, step37]),
-        Section(id: "check", title: "Check access in Mac Relay", steps: [step8, step38]),
-        Section(id: "assistant", title: "Check one assistant", steps: [step11, step12, step13]),
-        Section(id: "optional", title: "Optional changes", steps: [step39]),
+        Section(id: "iphone", title: "On iPhone", steps: [step24, step38]),
+        Section(id: "mac", title: "On the Mac", steps: [step26, step39]),
+        Section(id: "check", title: "Check access in Mac Relay", steps: [step8, step40]),
+        Section(
+          id: "assistant", title: "Check one assistant", steps: [step12, step13, step14, step15]),
+        Section(id: "optional", title: "Optional changes", steps: [step41]),
       ],
       references: [
         Reference(
@@ -109,14 +115,15 @@ extension SourceSetupGuide {
       ]),
     "immich": Self(
       id: "immich", title: "Immich",
-      description: step40, webPage: nil,
+      description: step42, webPage: nil,
       sections: [
         Section(id: "start", title: "Before you begin", steps: [step2, step3]),
-        Section(id: "iphone", title: "On iPhone", steps: [step41]),
-        Section(id: "mac", title: "On the Mac", steps: [step42]),
-        Section(id: "check", title: "Check access in Mac Relay", steps: [step8, step43]),
-        Section(id: "assistant", title: "Check one assistant", steps: [step11, step12, step13]),
-        Section(id: "optional", title: "Optional changes", steps: [step44]),
+        Section(id: "iphone", title: "On iPhone", steps: [step43]),
+        Section(id: "mac", title: "On the Mac", steps: [step44]),
+        Section(id: "check", title: "Check access in Mac Relay", steps: [step8, step45]),
+        Section(
+          id: "assistant", title: "Check one assistant", steps: [step12, step13, step14, step15]),
+        Section(id: "optional", title: "Optional changes", steps: [step46]),
       ],
       references: [
         Reference(
@@ -125,15 +132,16 @@ extension SourceSetupGuide {
       ]),
     "safari": Self(
       id: "safari", title: "Safari",
-      description: step45, webPage: nil,
+      description: step47, webPage: nil,
       sections: [
         Section(id: "start", title: "Before you begin", steps: [step2, step3]),
-        Section(id: "iphone", title: "On iPhone", steps: [step22, step46]),
-        Section(id: "mac", title: "On the Mac", steps: [step24, step47]),
-        Section(id: "check", title: "Check access in Mac Relay", steps: [step8, step9, step48]),
+        Section(id: "iphone", title: "On iPhone", steps: [step24, step48]),
+        Section(id: "mac", title: "On the Mac", steps: [step26, step49]),
+        Section(id: "check", title: "Check access in Mac Relay", steps: [step8, step9, step50]),
         Section(
-          id: "assistant", title: "Check one assistant", steps: [step49, step11, step12, step13]),
-        Section(id: "optional", title: "Optional changes", steps: [step50]),
+          id: "assistant", title: "Check one assistant",
+          steps: [step51, step52, step53, step54, step13, step14, step15]),
+        Section(id: "optional", title: "Optional changes", steps: [step55]),
       ],
       references: [
         Reference(
@@ -145,16 +153,17 @@ extension SourceSetupGuide {
       ]),
     "call_history": Self(
       id: "call_history", title: "Call History and voicemail",
-      description: step51, webPage: nil,
+      description: step56, webPage: nil,
       sections: [
         Section(id: "start", title: "Before you begin", steps: [step2, step3]),
-        Section(id: "iphone", title: "On iPhone", steps: [step22, step52]),
-        Section(id: "mac", title: "On the Mac", steps: [step24, step53, step54]),
+        Section(id: "iphone", title: "On iPhone", steps: [step24, step57]),
+        Section(id: "mac", title: "On the Mac", steps: [step26, step58, step59]),
         Section(
-          id: "check", title: "Check access in Mac Relay", steps: [step8, step9, step55, step56]),
+          id: "check", title: "Check access in Mac Relay", steps: [step8, step9, step60, step61]),
         Section(
-          id: "assistant", title: "Check one assistant", steps: [step49, step11, step12, step13]),
-        Section(id: "optional", title: "Optional changes", steps: [step57, step58, step59]),
+          id: "assistant", title: "Check one assistant",
+          steps: [step51, step52, step53, step54, step13, step14, step15]),
+        Section(id: "optional", title: "Optional changes", steps: [step62, step63]),
       ],
       references: [
         Reference(
@@ -177,15 +186,16 @@ extension SourceSetupGuide {
       ]),
     "whatsapp": Self(
       id: "whatsapp", title: "WhatsApp",
-      description: step60, webPage: nil,
+      description: step64, webPage: nil,
       sections: [
         Section(id: "start", title: "Before you begin", steps: [step2, step3]),
-        Section(id: "iphone", title: "On iPhone", steps: [step61]),
-        Section(id: "mac", title: "On the Mac", steps: [step62]),
-        Section(id: "check", title: "Check access in Mac Relay", steps: [step8, step9, step63]),
+        Section(id: "iphone", title: "On iPhone", steps: [step65]),
+        Section(id: "mac", title: "On the Mac", steps: [step66]),
+        Section(id: "check", title: "Check access in Mac Relay", steps: [step8, step9, step67]),
         Section(
-          id: "assistant", title: "Check one assistant", steps: [step49, step11, step12, step13]),
-        Section(id: "optional", title: "Optional changes", steps: [step64]),
+          id: "assistant", title: "Check one assistant",
+          steps: [step51, step52, step53, step54, step13, step14, step15]),
+        Section(id: "optional", title: "Optional changes", steps: [step68]),
       ],
       references: [
         Reference(
@@ -197,15 +207,16 @@ extension SourceSetupGuide {
       ]),
     "mail": Self(
       id: "mail", title: "Apple Mail",
-      description: step65, webPage: nil,
+      description: step69, webPage: nil,
       sections: [
         Section(id: "start", title: "Before you begin", steps: [step2, step3]),
-        Section(id: "iphone", title: "On iPhone", steps: [step66]),
-        Section(id: "mac", title: "On the Mac", steps: [step67, step68]),
-        Section(id: "check", title: "Check access in Mac Relay", steps: [step8, step9, step69]),
+        Section(id: "iphone", title: "On iPhone", steps: [step70]),
+        Section(id: "mac", title: "On the Mac", steps: [step71, step72]),
+        Section(id: "check", title: "Check access in Mac Relay", steps: [step8, step9, step73]),
         Section(
-          id: "assistant", title: "Check one assistant", steps: [step49, step11, step12, step13]),
-        Section(id: "optional", title: "Optional changes", steps: [step70]),
+          id: "assistant", title: "Check one assistant",
+          steps: [step51, step52, step53, step54, step13, step14, step15]),
+        Section(id: "optional", title: "Optional changes", steps: [step74]),
       ],
       references: [
         Reference(
@@ -220,15 +231,17 @@ extension SourceSetupGuide {
       ]),
     "podcasts": Self(
       id: "podcasts", title: "Podcasts",
-      description: step71, webPage: nil,
+      description: step75, webPage: nil,
       sections: [
         Section(id: "start", title: "Before you begin", steps: [step2, step3]),
-        Section(id: "iphone", title: "On iPhone", steps: [step72]),
-        Section(id: "mac", title: "On the Mac", steps: [step73, step74]),
-        Section(id: "check", title: "Check access in Mac Relay", steps: [step8, step9, step75]),
+        Section(id: "iphone", title: "On iPhone", steps: [step76]),
+        Section(id: "mac", title: "On the Mac", steps: [step77, step78]),
         Section(
-          id: "assistant", title: "Check one assistant", steps: [step49, step11, step12, step13]),
-        Section(id: "optional", title: "Optional changes", steps: [step76]),
+          id: "check", title: "Check access in Mac Relay", steps: [step8, step9, step79, step80]),
+        Section(
+          id: "assistant", title: "Check one assistant",
+          steps: [step51, step52, step53, step54, step13, step14, step15]),
+        Section(id: "optional", title: "Optional changes", steps: [step81]),
       ],
       references: [
         Reference(
@@ -245,15 +258,16 @@ extension SourceSetupGuide {
       ]),
     "books": Self(
       id: "books", title: "Books",
-      description: step77, webPage: nil,
+      description: step82, webPage: nil,
       sections: [
         Section(id: "start", title: "Before you begin", steps: [step2, step3]),
-        Section(id: "iphone", title: "On iPhone", steps: [step22, step78]),
-        Section(id: "mac", title: "On the Mac", steps: [step24, step79, step80]),
-        Section(id: "check", title: "Check access in Mac Relay", steps: [step8, step9, step81]),
+        Section(id: "iphone", title: "On iPhone", steps: [step24, step83]),
+        Section(id: "mac", title: "On the Mac", steps: [step26, step84, step85]),
+        Section(id: "check", title: "Check access in Mac Relay", steps: [step8, step9, step86]),
         Section(
-          id: "assistant", title: "Check one assistant", steps: [step49, step11, step12, step13]),
-        Section(id: "optional", title: "Optional changes", steps: [step82]),
+          id: "assistant", title: "Check one assistant",
+          steps: [step51, step52, step53, step54, step13, step14, step15]),
+        Section(id: "optional", title: "Optional changes", steps: [step87]),
       ],
       references: [
         Reference(
@@ -265,15 +279,16 @@ extension SourceSetupGuide {
       ]),
     "folders": Self(
       id: "folders", title: "Folders and vaults",
-      description: step83, webPage: nil,
+      description: step88, webPage: nil,
       sections: [
         Section(id: "start", title: "Before you begin", steps: [step2, step3]),
-        Section(id: "iphone", title: "On iPhone", steps: [step84]),
-        Section(id: "mac", title: "On the Mac", steps: [step85, step86]),
-        Section(id: "check", title: "Check access in Mac Relay", steps: [step8, step87, step88]),
+        Section(id: "iphone", title: "On iPhone", steps: [step89]),
+        Section(id: "mac", title: "On the Mac", steps: [step90, step91]),
+        Section(id: "check", title: "Check access in Mac Relay", steps: [step8, step92, step93]),
         Section(
-          id: "assistant", title: "Check one assistant", steps: [step49, step11, step12, step13]),
-        Section(id: "optional", title: "Optional changes", steps: [step89]),
+          id: "assistant", title: "Check one assistant",
+          steps: [step51, step52, step53, step54, step13, step14, step15]),
+        Section(id: "optional", title: "Optional changes", steps: [step94]),
       ],
       references: [
         Reference(

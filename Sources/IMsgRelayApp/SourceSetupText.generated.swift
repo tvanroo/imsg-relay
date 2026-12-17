@@ -39,8 +39,9 @@ extension SourceSetupGuide {
     """
   static let step8 =
     """
-    In Local MCP, expand the source and choose Check Setup. After a change, use Check Again. A successful check \
-    can confirm access without confirming sync or the presence of a particular item.
+    Open Connections → Local access. Expand the source and choose Check Setup. For several sources, choose Check \
+    all setup. After a change, choose Check Again. A readable library doesn’t confirm that a particular item has \
+    synced.
     """
   static let step9 =
     """
@@ -50,403 +51,417 @@ extension SourceSetupGuide {
     """
   static let step10 =
     """
-    Check the conversation and date. A visible text can have an attachment that hasn’t downloaded. Keep message \
-    search separate from conversation filters for saved copies.
+    Check the conversation and date in Messages. A visible text can have an attachment that hasn’t downloaded.
     """
   static let step11 =
     """
-    With free Local MCP on this Mac, ask the assistant to list approved sources first. Find the same item by title \
-    or date. If the source is missing, check its local setting and the connection. If only the item is missing, \
-    check sync and scope.
+    For Gmail copies, new inboxes start with All Messages. Open Advanced conversation filters to exclude \
+    conversations or choose Only selected chats. These filters apply to that inbox only. They don’t limit what an \
+    assistant can read through Mac Relay.
     """
   static let step12 =
     """
-    For paid Cloud Bridge, keep the Mac awake and online. Check the remote limit and the exact connection under \
-    Connected assistants. Repeat the search and check that an excluded example stays private. Results reach the \
-    assistant on either route.
+    Turning on this source under Access on this Mac shares it with all local clients. For a remote assistant, open \
+    Connections → Cloud Bridge and turn on this source under Cloud permissions. Under Connected assistants, choose \
+    Edit access. If the assistant requested this source, turn it on and choose Save access.
     """
   static let step13 =
     """
-    Local MCP works independently of Cloud Bridge and free Gmail copies. Review copy routes in Flows. \
-    Disconnecting an assistant leaves existing copies in the inbox.
+    With free Local MCP, ask the assistant to list available sources, then find your item by title or date. If the \
+    item is missing, check the selection and local sync.
     """
   static let step14 =
+    """
+    For paid Cloud Bridge, keep your Mac awake and online. Check the source limit and the assistant’s permission. \
+    Try the same search remotely. Confirm an excluded item stays private.
+    """
+  static let step15 =
+    """
+    Review saved copies separately in Flows. Using free Gmail copies doesn’t require Local MCP or Cloud Bridge.
+    """
+  static let step16 =
     """
     Check Keep messages in Messages → Settings → General if older texts are missing. Shortening retention can \
     delete messages across devices. Extending it consumes storage and cannot restore deleted texts.
     """
-  static let step15 =
+  static let step17 =
     """
     Check whether the Mac has a preview or the original photo before deciding how much to download.
     """
-  static let step16 =
+  static let step18 =
     """
     If the photo is only on your phone, check Settings → your name → iCloud → Photos → Sync this iPhone. Use the \
     same Apple Account on the Mac. Syncing combines library changes, including deletions.
     """
-  static let step17 =
+  static let step19 =
     """
     In Photos → Settings → General, check the System Photo Library. A dimmed Use as System Photo Library button \
     means this library is already selected. Switching and syncing libraries can merge photos and trigger a large \
     download.
     """
-  static let step18 =
+  static let step20 =
     """
     Check Photos → Settings → iCloud → iCloud Photos. Locate the photo by date and inspect its preview. A \
     thumbnail alone cannot tell you whether a full-size original is local.
     """
-  static let step19 =
+  static let step21 =
     """
     In System Settings → Privacy & Security → Photos, check Mac Relay’s access to the chosen photo. Check \
     assistant previews separately from photo search.
     """
-  static let step20 =
+  static let step22 =
     """
     Optimize Mac Storage is fine for ordinary browsing. If you need all originals offline, compare library size \
     with free space in System Settings → General → Storage first. Download Originals to this Mac under Photos → \
     Settings → iCloud can use substantial space and bandwidth.
     """
-  static let step21 =
+  static let step23 =
     """
     Locate a note in the right account and folder before using its title to check a search.
     """
-  static let step22 =
+  static let step24 =
     """
     For iCloud, use the same Apple Account as on the Mac. Open Settings → your name → iCloud. For the full list of \
     apps, tap See All on iOS 18 or later, or Show All on iOS 16–17.
     """
-  static let step23 =
+  static let step25 =
     """
     In iCloud, open Notes and check Sync this iPhone. For another provider, check the account heading in Notes. On \
     My iPhone notes stay on that phone.
     """
-  static let step24 =
+  static let step26 =
     """
     For iCloud, open System Settings → your name → iCloud. To find more apps, choose Show All or Show More Apps on \
     macOS 14, or See All on macOS 15, 26 or 27.
     """
-  static let step25 =
+  static let step27 =
     """
     For iCloud, open Notes in iCloud settings and check Sync this Mac. For other providers, check Notes under \
     Internet Accounts. On My Mac notes stay on the Mac.
     """
-  static let step26 =
+  static let step28 =
     """
     Open the same folder and check a regular synced note. A note visible in a provider account may still be \
     unavailable to Mac Relay.
     """
-  static let step27 =
+  static let step29 =
     """
     Use an ordinary note with a harmless title. Keep locked notes private. If a title is visible but the body is \
     missing, wait for Notes to finish syncing and retry.
     """
-  static let step28 =
+  static let step30 =
     """
     If you use several accounts, expand their folder lists in Notes to distinguish identical titles. Leave the \
     default account unchanged.
     """
-  static let step29 =
+  static let step31 =
     """
     Find a recording by name or date and check whether its audio and transcript are available on this Mac.
     """
-  static let step30 =
+  static let step32 =
     """
     For shared recordings, turn on Voice Memos in iCloud. Check the recording’s title and date in the Voice Memos \
     app.
     """
-  static let step31 =
+  static let step33 =
     """
     Check Voice Memos in iCloud settings. In the Mac app, find the recording, check its duration and, if \
     appropriate, try playback. Audio may still need to download.
     """
-  static let step32 =
+  static let step34 =
     """
     Check the transcript separately. Voice Memos transcription requires Apple silicon and macOS 15 or later. \
     Availability varies by region and recording.
     """
-  static let step33 =
+  static let step35 =
     """
     Start with the title and date. Metadata can be available even when local media or text is missing. Keep \
     voicemail transcription settings separate.
     """
-  static let step34 =
+  static let step36 =
     """
     For an offline check, try a recording that already plays locally. Avoid starting a large sync simply to \
     diagnose missing text.
     """
-  static let step35 =
+  static let step37 =
     """
     Check which address book contains a contact before looking up a name or matching a caller.
     """
-  static let step36 =
+  static let step38 =
     """
     Enable Contacts for iCloud if that’s where the card lives. For a work or other provider, open Lists in \
     Contacts and identify the account that contains it.
     """
-  static let step37 =
+  static let step39 =
     """
     Check Contacts in iCloud, or enable Contacts for that provider in System Settings → Internet Accounts. In \
     Contacts, select the matching list and find the card there.
     """
-  static let step38 =
+  static let step40 =
     """
     Review Mac Relay under System Settings → Privacy & Security → Contacts. If access is limited, check the chosen \
     card and run the check again.
     """
-  static let step39 =
+  static let step41 =
     """
     Caller names need Contacts access on the same assistant connection. Leave this off to look at calls without \
     names. Reading a card is separate from syncing or editing Google contacts.
     """
-  static let step40 =
+  static let step42 =
     """
     Confirm a photo has reached the right Immich server and that your Mac can read it.
     """
-  static let step41 =
+  static let step43 =
     """
     Only for phone uploads, check the server and account in the Immich app. Review the selected backup albums and \
     exclusions before enabling backup. Uploads consume server space and network data. Leave iCloud Photos \
     unchanged.
     """
-  static let step42 =
+  static let step44 =
     """
     From the Mac, check the photo in that server’s web library. If the site is unavailable, check your network or \
     VPN first. A photo on the phone alone doesn’t confirm an upload.
     """
-  static let step43 =
+  static let step45 =
     """
-    In Connections, check the selected Immich library, its server address and read permissions. Run the setup \
-    check. A saved address, a reachable server and an authorized response are three different checks. Keep API \
-    keys out of chats.
+    Check the selected Immich library, server address and read permission in Connections. Check all setup skips \
+    the server unless you select Include a check of my Immich server. Keep API keys out of chats.
     """
-  static let step44 =
+  static let step46 =
     """
     For mobile backup on Wi-Fi, open Immich to check progress. Background work depends on iOS. To copy photos into \
     Immich, review the separate write direction in Connections and the route in Flows.
     """
-  static let step45 =
+  static let step47 =
     """
     Find a bookmark from your phone without including unrelated browsing history.
     """
-  static let step46 =
+  static let step48 =
     """
     Check Safari in iCloud. Look for an ordinary bookmark, a Reading List entry and a regular open tab. Leave \
     Private Browsing out of the check.
     """
-  static let step47 =
+  static let step49 =
     """
     Check Safari in iCloud settings. In Safari, look in Bookmarks and Reading List separately. Check iCloud Tabs \
     for the other device’s tab. Compare any history entry in its own profile.
     """
-  static let step48 =
-    """
-    Review each profile and category on the Mac, then the smaller selection for each assistant. For a bookmark, \
-    start with bookmarks alone. Check shared categories independently. Use a title or domain to search and leave \
-    private URLs out of the request.
-    """
-  static let step49 =
-    """
-    Set the Mac limit first. Select Expanded in the assistant’s Catalog where offered. Start with Search only and \
-    choose the items and categories to share. Use Full content only for eligible details. Choose Save access. New \
-    items in selected locations can become available too.
-    """
   static let step50 =
+    """
+    Choose only what you want the assistant to see. Look for history under the intended profile. Shared bookmarks, \
+    Shared Reading List and Shared iCloud tabs are separate choices. Start with one and search by title or domain.
+    """
+  static let step51 =
+    """
+    Start with Search only. Choose Full content if the assistant needs to read more than the visible details.
+    """
+  static let step52 =
+    """
+    For a local assistant, find it under Local AI clients and choose Review access. For a remote assistant, open \
+    Connections → Cloud Bridge → Connected assistants and choose Edit access.
+    """
+  static let step53 =
+    """
+    In the editor, change this source from Off to Search only or Full content. Choose the items and categories to \
+    share. New items in those locations may become available too. Choose Save access.
+    """
+  static let step54 =
+    """
+    To test a saved selection, reopen the editor, expand Customize for that source and choose Check saved access.
+    """
+  static let step55 =
     """
     For a reading project, select just Reading List where available. If synced tabs are missing, check the account \
     and connection on both devices before expanding access.
     """
-  static let step51 =
+  static let step56 =
     """
     Find a recent call, then check whether its voicemail, audio and text have each reached the Mac.
     """
-  static let step52 =
+  static let step57 =
     """
     Check Phone & FaceTime in iCloud. The label can be Phone if FaceTime isn’t installed. In Phone, find a recent \
     call and a known voicemail. Visual Voicemail and Live Voicemail depend on carrier and region.
     """
-  static let step53 =
+  static let step58 =
     """
     On macOS 26 or 27, open Phone. Check the call list first, then Voicemail. Confirm the message appears, whether \
     you can play it and whether Apple provides any text. A message can have audio without a transcript.
     """
-  static let step54 =
+  static let step59 =
     """
     On macOS 14 or 15, check recent FaceTime calls in FaceTime. The Phone app’s Voicemail view requires macOS 26 \
     or later.
     """
-  static let step55 =
+  static let step60 =
     """
-    Choose the call type and direction you need. Check voicemail independently. Caller names require Contacts \
-    permission on the Mac and Contacts access for the same assistant. You can check call dates without names.
+    Choose Check Voicemail to check a sample of recordings and Apple text on this Mac. Compare one voicemail with \
+    the same item in Phone. A recording can arrive without a transcript.
     """
-  static let step56 =
+  static let step61 =
     """
-    Keep voicemail text limited to Full content. Treat a missing transcript separately from a missing call. Check \
-    important numbers against the recording in Phone.
+    For voicemail text, choose Full content, select Phone and Incoming, then turn on Voicemail text. For caller \
+    names, allow Contacts on the Mac and for the same assistant.
     """
-  static let step57 =
+  static let step62 =
     """
     For ringing on the Mac, review Calls on Other Devices in iPhone Phone settings. Skip this for stored \
     voicemail.
     """
-  static let step58 =
+  static let step63 =
     """
-    If offered on Apple silicon, local Whisper transcription downloads a model. Check the stated size and \
-    available space first. Allow for background work on older recordings. Apple text may be available while jobs \
-    wait. Deleting the original also removes local derived text once the Mac detects the deletion.
+    For Gmail copies, open Connections → Call History → Google accounts and turn on Voicemail for the inbox you \
+    want. Check the Voicemail label. Copying earlier recordings and attaching audio are separate choices.
     """
-  static let step59 =
+  static let step64 =
     """
-    If you choose a Gmail archive, review the destination and new arrivals first. Historical import and audio are \
-    separate choices. Check one email for the Whisper and Apple sections when both exist. Speech in an attachment \
-    may contain sensitive details. Deleting voicemail on the phone leaves a saved email available to anyone with \
-    access to that inbox.
+    WhatsApp is unavailable in this version of Mac Relay. Leave it off. You don’t need to link a device or change \
+    Mac permissions. Follow these steps only if a later version supports your desktop app.
     """
-  static let step60 =
-    """
-    Check one ordinary chat in the official Mac app before giving an assistant access to that conversation.
-    """
-  static let step61 =
+  static let step65 =
     """
     In WhatsApp, open Settings or your profile → Linked Devices. Check that your Mac is listed. To add your own \
     Mac, use Link a Device and follow only the official WhatsApp apps. A linked Mac receives private chat data.
     """
-  static let step62 =
+  static let step66 =
     """
     Open the official WhatsApp desktop app and wait for its own sync. Find a recent ordinary text in an unlocked \
     chat. Earlier history may be incomplete. A browser session doesn’t provide the desktop library.
     """
-  static let step63 =
+  static let step67 =
     """
     Select only the intended conversation. Keep locked, disappearing, deleted and view-once content excluded. If \
     this version is unsupported, leave the source off. Mac Relay has no need for a WhatsApp login, code or QR \
     scan.
     """
-  static let step64 =
+  static let step68 =
     """
     Review linked devices periodically. To stop sharing one conversation with an assistant, remove it from that \
     assistant’s selection. Logging the Mac out of WhatsApp is a separate account decision.
     """
-  static let step65 =
+  static let step69 =
     """
     Check whether a subject and its message text are both on the Mac, even after you quit Mail.
     """
-  static let step66 =
+  static let step70 =
     """
     Identify the account and mailbox in Mail. Review Settings → Apps → Mail → Mail Accounts on iOS 18 or later, or \
     Settings → Mail → Accounts on earlier versions. A device-only mailbox won’t appear on another device through \
     the server.
     """
-  static let step67 =
+  static let step71 =
     """
     In Mail → Accounts, enable Mail for the same provider account. If needed, choose Mail → Add Account. Check the \
     matching server mailbox. On My Mac mailboxes stay local.
     """
-  static let step68 =
+  static let step72 =
     """
     Choose a harmless, already-read message. Check sender and subject first, then whether the body is available. \
     Opening mail may download content or change its read status.
     """
-  static let step69 =
+  static let step73 =
     """
     Select the exact mailbox. Try a subject search, then check the body only if Full content is intended. Quit \
     Mail and repeat the checks. A missing local body can leave only metadata. Keep encrypted messages private.
     """
-  static let step70 =
+  static let step74 =
     """
     Let Mail finish syncing before retrying. Attachment download settings don’t guarantee that message bodies are \
     available. Reading Mail is independent of saving copies to Gmail.
     """
-  static let step71 =
+  static let step75 =
     """
-    Check where you stopped listening and distinguish saved episodes from the ones playing next.
+    Check where you stopped listening, which episodes you saved and whether a transcript is available on your Mac.
     """
-  static let step72 =
+  static let step76 =
     """
     Use the same Apple Account as on the Mac. Check Sync Library in Settings → Apps → Podcasts on iOS 18 or later, \
     or Settings → Podcasts on iOS 17 or earlier.
     """
-  static let step73 =
+  static let step77 =
     """
     Open Podcasts → Settings → General and check Sync Library. Locate one episode and compare playback position, \
     saved state and the Playing Next queue separately. A saved episode can be outside the queue.
     """
-  static let step74 =
+  static let step78 =
     """
     Check whether the transcript is available for that episode. Library sync alone doesn’t put a transcript on the \
     Mac.
     """
-  static let step75 =
+  static let step79 =
     """
-    Select the intended show and details. Compare the episode title and playback position first. Use queue \
-    information only where supported and confirmed against Playing Next. Check cached transcript text \
-    independently with the appropriate permission.
+    Choose a show and allow playback, saved episodes or both. To check transcript text, also choose Full content \
+    and Cached transcripts.
     """
-  static let step76 =
+  static let step80 =
+    """
+    After saving, use Check saved access to test Playback position, Saved state and Cached transcript separately. \
+    Playing Next is unavailable in Mac Relay. Check the queue in Podcasts.
+    """
+  static let step81 =
     """
     If a transcript is missing, try an episode with text already available offline. Leave automatic episode \
     downloads unchanged unless you also want the audio and have space for it.
     """
-  static let step77 =
+  static let step82 =
     """
     Find a highlight or a margin note on the Mac, even when the book title has already synced.
     """
-  static let step78 =
+  static let step83 =
     """
     Check iCloud Drive and Books in iCloud settings. In Books, identify a book with an existing highlight or note.
     """
-  static let step79 =
+  static let step84 =
     """
     In iCloud settings, open Drive → Apps syncing to iCloud Drive and check Books. In Books → Settings → General, \
     review Collections, bookmarks, and highlights.
     """
-  static let step80 =
+  static let step85 =
     """
     Find the same edition in Books and check for the specific highlight and note independently. A title alone \
     doesn’t establish that annotations have synced.
     """
-  static let step81 =
+  static let step86 =
     """
-    Select the book and the kinds of information the assistant needs. Look up the title first. If sharing a \
-    highlight, leave notes off unless you also want to share them.
+    Choose the book and select Library to check the title. Highlights and Notes are separate choices. Reading \
+    their text requires Full content. Leave Notes off if you only want to share a highlight.
     """
-  static let step82 =
+  static let step87 =
     """
     When two editions share a title, compare the author and the passage in Books. Allow sync to finish before \
     retrying. Avoid downloading an entire library for a missing annotation.
     """
-  static let step83 =
+  static let step88 =
     """
     Make a small set of documents available on this Mac while keeping neighboring folders private.
     """
-  static let step84 =
+  static let step89 =
     """
     Only for files from your phone, check the location in Files → Browse. Use the same provider account on both \
     devices. For iCloud Drive, check Settings → your name → iCloud → Drive → Sync this iPhone. Files in On My \
     iPhone stay local.
     """
-  static let step85 =
+  static let step90 =
     """
     In Finder, check the matching provider or vault. For iCloud Drive, check System Settings → your name → iCloud \
     → Drive → Sync this Mac.
     """
-  static let step86 =
+  static let step91 =
     """
     Choose a small local text or Markdown file. Cloud-only files are skipped. For a PDF, check that text is \
     selectable and the document is unprotected.
     """
-  static let step87 =
+  static let step92 =
     """
-    Choose only the folder you want to share for read access. Check its contents before approval, including \
-    subfolders where new files may appear. Select the approved folder for each assistant.
+    Use Choose folders to select a folder on this Mac. Check its contents, including subfolders, before approving \
+    it for an assistant.
     """
-  static let step88 =
+  static let step93 =
     """
-    If the saved permission expires or the folder moves, choose it again and recheck. Remove the folder to stop \
-    access and retry the previous search. A folder selection never grants Bear access. Bear needs separate \
-    approval if available.
+    If a folder moves or its permission expires, select Choose again and reapprove it for each assistant. To stop \
+    sharing that folder with all assistants, select Remove. Choosing a folder does not give access to Bear.
     """
-  static let step89 =
+  static let step94 =
     """
     In iCloud Drive, Control-click an item in Finder and choose Download Now. Where offered, Keep Downloaded \
     reserves local space. Clear that choice to undo it. Avoid moving files out of iCloud Drive to test a download.

@@ -51,6 +51,9 @@
       return bytes
     }
 
+    /// Check the asset metadata at the time of setup without opening or playing the recording.
+    public var hasLocalAudioFile: Bool { fingerprint != nil }
+
     var fingerprint: String? {
       guard let url = audioURL, let info = try? ReaderPrivacy.regularFile(url),
         info.st_size > 0, info.st_size <= 10_000_000

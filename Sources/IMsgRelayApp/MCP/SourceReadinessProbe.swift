@@ -183,19 +183,47 @@ struct SourceReadinessProbe: Sendable {
     do {
       try Task.checkCancellation()
       let items = try VoicemailSource.live.page(cursor: nil).items
-      guard !items.isEmpty else { return .sample(false, detail: "") }
-      let text = items.contains { $0.appleText != nil }
-      let audio = items.contains { $0.audioURL != nil }
-      let recording = audio ? "A local audio file was found." : "No local audio file was found."
-      let transcript = text ? "Apple text is available." : "No Apple text was found."
-      return SourceReadiness(
-        audio && text ? .ready : .limited,
-        "Recent voicemail is available. \(recording) \(transcript)")
+      try Task.checkCancellation()
+      return voicemailSample(items)
     } catch ReaderError.unsupported {
       return SourceReadiness(
         .unsupported, "Voicemail requires a supported Phone database on macOS 26 or later.")
     } catch {
       return .failure(error)
     }
+  }
+
+  // The first page is a bounded sample. Do not open recordings or retain sample content.
+  static func voicemailSample(_ items: [LocalVoicemail]) -> SourceReadiness {
+    guard !items.isEmpty else {
+      return SourceReadiness(
+        .empty, "No eligible voicemail appeared in this sample. Check for voicemail in Phone.")
+    }
+
+    var foundAudio = false
+    var foundText = false
+    for item in items {
+      let audio = item.hasLocalAudioFile
+      let text = item.appleText?.contains(where: { !$0.isWhitespace }) == true
+      if audio && text {
+        return SourceReadiness(
+          .ready, "A voicemail in this sample has both a local audio file and an Apple transcript.")
+      }
+      foundAudio = foundAudio || audio
+      foundText = foundText || text
+    }
+
+    let detail: String
+    switch (foundAudio, foundText) {
+    case (true, true):
+      detail = "The audio and Apple transcript belong to different voicemails."
+    case (true, false):
+      detail = "This sample has local audio but no Apple transcript."
+    case (false, true):
+      detail = "This sample has an Apple transcript but no local audio."
+    case (false, false):
+      detail = "This sample has neither local audio nor an Apple transcript."
+    }
+    return SourceReadiness(.limited, detail + " Check the same voicemail in Phone on this Mac.")
   }
 }

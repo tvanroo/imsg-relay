@@ -58,6 +58,62 @@ struct SourceReadinessTests {
     #expect(SourceReadiness.resourceList(false, source: source).state == .empty)
   }
 
+  @Test func voicemailReadinessRequiresAudioAndTextOnOneItem() throws {
+    let files = FileManager.default
+    let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try files.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? files.removeItem(at: directory) }
+    func asset(_ id: String) -> URL {
+      directory.appendingPathComponent("PRIVATE-\(id).m4a")
+    }
+    func item(_ id: String, audio: Bool, text: String? = nil) -> LocalVoicemail {
+      LocalVoicemail(
+        id: id, date: Date(timeIntervalSince1970: 1_700_000_000), duration: 30,
+        caller: "PRIVATE-CALLER", appleText: text, audioURL: audio ? asset(id) : nil)
+    }
+
+    // One byte exercises the metadata check without a playable recording.
+    for id in ["audio", "both", "blank"] { try Data([1]).write(to: asset(id)) }
+    try Data().write(to: asset("empty"))
+    try files.createDirectory(at: asset("directory"), withIntermediateDirectories: false)
+    try files.createSymbolicLink(at: asset("link"), withDestinationURL: asset("both"))
+    for id in ["missing", "empty", "directory", "link"] {
+      let sample = item(id, audio: true, text: "PRIVATE-TRANSCRIPT")
+      let result = SourceReadinessProbe.voicemailSample([sample])
+      #expect(result.state == .limited)
+      #expect(result.detail.contains("no local audio"))
+      #expect(!result.detail.contains("PRIVATE-"))
+    }
+
+    let audio = item("audio", audio: true)
+    let text = item("text", audio: false, text: "PRIVATE-TRANSCRIPT")
+    let both = item("both", audio: true, text: "PRIVATE-TRANSCRIPT")
+    let blank = item("blank", audio: true, text: "  \n ")
+    let neither = item("neither", audio: false)
+    let cases: [([LocalVoicemail], SourceReadiness.State, String)] = [
+      ([], .empty, "No eligible voicemail"),
+      ([neither], .limited, "neither local audio nor an Apple transcript"),
+      ([audio], .limited, "no Apple transcript"),
+      ([blank], .limited, "no Apple transcript"),
+      ([text], .limited, "no local audio"),
+      ([audio, text], .limited, "different voicemails"),
+      ([text, neither, audio], .limited, "different voicemails"),
+      ([both], .ready, "both"),
+      ([audio, text, both], .ready, "both"),
+    ]
+    for (items, expected, hint) in cases {
+      let result = SourceReadinessProbe.voicemailSample(items)
+      #expect(result.state == expected)
+      #expect(result.detail.contains(hint))
+      #expect(!result.detail.contains("PRIVATE-"))
+      if expected != .ready { #expect(result.detail.contains("Phone")) }
+    }
+
+    // A previously valid URL can go stale between checks.
+    try files.removeItem(at: asset("both"))
+    #expect(SourceReadinessProbe.voicemailSample([both]).state == .limited)
+  }
+
   @Test func diagnosisIsSpecificAndRedacted() {
     let cases: [(ReaderError, SourceReadiness.State)] = [
       (.denied, .permission), (.invalid, .unsupported), (.unavailable, .missing),
