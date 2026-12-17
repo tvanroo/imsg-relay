@@ -81,6 +81,46 @@ struct AssistantRoleTests {
     #expect(settings.roles.isEmpty)
   }
 
+  @MainActor @Test func firstConfirmedEmptyGrantListRemovesStoredRoleWithoutTunnel() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer {
+      defaults.removePersistentDomain(forName: suite)
+      try? FileManager.default.removeItem(at: root)
+    }
+    let identity = DeviceIdentityStore(stateFileURL: root.appendingPathComponent("identity.json"))
+    let model = RelayMCPViewModel(
+      policyStore: MCPPolicyStore(fileURL: root.appendingPathComponent("policy.json")),
+      receiptStore: HarnessReceiptStore(fileURL: root.appendingPathComponent("receipts.json")),
+      identityStore: identity, cloudClient: MockCloudBridgeClient(),
+      tccChecker: StaticTCCAuthorizationChecker(), userDefaults: defaults,
+      mailStore: try AssistantMailStore(directory: root.appendingPathComponent("mail")))
+    model.cloudState = try identity.updateSnapshot {
+      $0.deviceId = "example"
+      $0.selectedSlot = 1
+    }
+    var settings = AssistantMailSettings()
+    let assigned = settings.setRole("Research", for: cloud.id)
+    #expect(assigned)
+    let saved = await model.saveMail(settings, original: model.mailSettings)
+    #expect(saved)
+    #expect(model.remoteStatus == nil && model.grants.isEmpty)
+    #expect(!model.isTunnelConnected && !model.mailSettings.needsCloud)
+    #expect(model.mailSettings.roles[cloud.id] == "Research")
+
+    let status = CloudRemoteStatus(
+      licenseId: "fixture", plan: .standardYearly, state: .active,
+      periodEnd: Date().addingTimeInterval(300), graceEnd: nil, serverEpoch: 1,
+      entitlementJWT: nil, devices: [], grants: [])
+    try model.applyRemoteStatus(status, deviceID: "example")
+    await model.mailUpdate?.value
+    #expect(model.mailSettings.roles.isEmpty)
+    let data = try #require(defaults.data(forKey: "assistantMessaging.v1"))
+    let stored = try JSONDecoder().decode(AssistantMailSettings.self, from: data)
+    #expect(stored == AssistantMailSettings())
+  }
+
   @Test func staleOrAmbiguousConnectionsCannotInheritRoles() throws {
     var settings = AssistantMailSettings()
     let connections = [local, cloud, .drafts]

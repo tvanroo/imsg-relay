@@ -227,6 +227,11 @@ extension RelayMCPViewModel {
 
   // Independent of the poll loop so a slow, stalled or busy service cannot extend a grant.
   func confirmMailGrants() {
+    // At launch the first confirmed list can match the initial empty list, so
+    // grants.didSet skips reconciliation. Roles can exist without a live flow.
+    if remoteStatus != nil, grants.isEmpty, mailSettings.roles.keys.contains(where: \.isRemote) {
+      reconcileAssistantMail()
+    }
     guard mailReady, isTunnelConnected, shouldRunCloudTunnel, mailSettings.needsCloud else {
       return
     }

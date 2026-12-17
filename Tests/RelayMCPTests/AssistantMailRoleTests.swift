@@ -15,7 +15,7 @@ struct AssistantMailRoleTests {
     #expect(AssistantMailRole.normalized(" " + limit) == limit)
     for invalid in [
       "", " \n", limit + "x", "A\nB", "A\rB", "A\tB", "A\0B", "A\u{2028}B",
-      "A\u{2029}B", "A\u{202e}B", "A\u{2066}B",
+      "A\u{2029}B", "A\u{202e}B", "A\u{2066}B", "A\u{200b}B", "A\u{ad}B", "A\u{feff}B",
     ] {
       #expect(AssistantMailRole.normalized(invalid) == nil)
     }

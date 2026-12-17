@@ -16,11 +16,17 @@ Switching screens or leaving home doesn’t determine which connection you need.
 You can let one connected assistant leave a short note for another on the same Mac. For example, a planning assistant can pass a project summary to your coding assistant. Ask the coding assistant to check its inbox the next time you use it. A note does not start an app or run a task.
 
 1. Connect each assistant separately. A shared local connection cannot identify a sender or recipient. A cloud connection needs explicit messaging permission when you pair it. If the option is missing, check that the app, service and client support messaging.
-2. In **Connections**, open **Messaging** for the sender and allow sending. Allow receiving for the other assistant. Leave any direction you don't need off.
+2. In **AI Assistants**, review each connection and choose **Customize**. Under **Assistant notes**, turn on **Share notes with assistants or prepare drafts** for the sender and **Allow receiving and marking notes read** for the recipient. Leave any direction you don't need off.
 3. In **Flows**, choose **New flow → Assistant messages**, choose the sender and recipient, enable that direction and save. To allow replies, set up the reverse direction too.
 4. For a first test, ask the sender to leave this note for the recipient. “The project name is Juniper. The next step is to review the draft.” Ask the recipient to check its Mac Relay inbox, read back the note and acknowledge it.
 
 A receipt means this Mac accepted the note. The recipient may still need to open its client or refresh its tools. If the Mac is offline, try again when it reconnects. Reuse the same request ID for a retry.
+
+### Optional roles
+
+In **AI Assistants**, choose **Add role** beside an individual connection. For example, call one assistant “Trip planner” and another “Fare checker”. Choose **Edit role** to update it, or clear the field and save to remove it. A role does not change permissions, start a flow or wake an assistant.
+
+On an enabled flow, an assistant sees its own role when it checks its routes or inbox. The sender can see the recipient’s role in the route list. The recipient can see the sender’s role beside a note. Treat roles as descriptions only. Leave private details out.
 
 ### What gets shared
 
@@ -44,7 +50,7 @@ Call `assistant_inbox` to collect up to ten notes. Acknowledge each one with `as
 
 ## Check what an assistant can read
 
-Open **Connections → Local access**, expand the source and choose **Check Setup**. **Check all setup** checks several sources without changing permissions. It skips Immich unless you select **Include a check of my Immich server**. Check that the item you want has synced to the Mac.
+Open **AI Assistants → Local access**, expand the source and choose **Check Setup**. **Check all setup** checks several sources without changing permissions. It skips Immich unless you select **Include a check of my Immich server**. Check that the item you want has synced to the Mac.
 
 ### Connect an assistant
 
@@ -66,16 +72,16 @@ A code issued by an older version may still work for a previously paired direct 
 
 | To change access for | Open |
 | --- | --- |
-| A local assistant | **Connections → Local access → Local AI clients → Review access…** |
-| A paired remote assistant | Open the assistant in **Connections** or **Cloud Bridge → Connected assistants**. Choose **Review access…** for a request or **Edit access…** to change current permissions. |
+| A local assistant | **AI Assistants → Local access → Local AI clients → Review access…** |
+| A paired remote assistant | Open the assistant in **AI Assistants** or **Cloud Bridge → Connected assistants**. Choose **Review access…** for a request or **Edit access…** to change current permissions. |
 
 **Local assistants.** New setups use separate permissions for each assistant. Older setups may still share Messages, Photos, Notes, Voice Memos, Contacts and Immich across local clients. To give one assistant different access, open **Review access**, choose **Separate access by assistant**, review the selections and save. This change is one way. Older clients that Mac Relay cannot identify need their own setup.
 
 **Remote assistants.** Review each assistant under **Cloud Bridge**. A source must be allowed on this Mac, in Cloud permissions and for that assistant. Photo previews require separate permission.
 
-Search for **Needs review** in Connections or Flows to find requests. An assistant can already read Messages while waiting for your decision about Mail. Open its row to check each source. **Pending** means the assistant asked for access. **Review selection** means you need to choose the items again. You can leave either source off.
+Search for **Needs review** in AI Assistants or Flows to find requests. An assistant can already read Messages while waiting for your decision about Mail. Open its row to check each source. **Pending** means the assistant asked for access. **Review selection** means you need to choose the items again. You can leave either source off.
 
-**No access** means no sources are shared with that assistant. **Offline** means the connection cannot currently reach your Mac. If a connection expires while you are viewing it, choose **Connect again…** in Connected assistants or open its row in Connections and choose **Copy AI Prompt**. If the entry has disappeared, use **Connect an assistant** in Cloud Bridge. Check which sources are listed before sharing the prompt.
+**No access** means no sources are shared with that assistant. **Offline** means the connection cannot currently reach your Mac. If a connection expires while you are viewing it, choose **Connect again…** in Connected assistants or open its row in AI Assistants and choose **Copy AI Prompt**. If the entry has disappeared, use **Connect an assistant** in Cloud Bridge. Check which sources are listed before sharing the prompt.
 
 **If a result changes.** Mac Relay checks the items in a reply again before sending it. If you lock a note, delete a recording, edit a contact or exclude a conversation while a reply is waiting, the assistant may need to search again. This does not recall results already delivered.
 

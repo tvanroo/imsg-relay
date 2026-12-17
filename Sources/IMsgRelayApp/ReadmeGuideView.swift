@@ -54,8 +54,9 @@ struct ReadmeGuideView: View {
         guideSection(
           title: "1. What Mac Relay Does",
           body: """
-            Open Connections to manage sources, accounts, storage, local assistants and cloud \
-            authorizations. Open Flows to see what gets copied or read on demand. Close the window to keep \
+            Open Connections for sources, accounts and storage. In AI Assistants, choose Add role to \
+            describe a connection. Assistants see roles when they check an enabled route or inbox. \
+            Open Flows to see what gets copied or read on demand. Close the window to keep \
             Mac Relay running in the menu bar.
 
             • Messages → Gmail saves copies of the conversations you choose. An assistant needs its \

@@ -71,8 +71,8 @@ struct AssistantRoleEditor: View {
       TextField("Optional role", text: $value, prompt: Text("For example, travel planner"))
         .textFieldStyle(.roundedBorder)
       Text(
-        "Assistants you allow to exchange messages with this assistant can see its role. "
-          + "It doesn’t change access or start a flow."
+        "With a flow on, this assistant sees its role when it checks its destinations or inbox. "
+          + "Assistants on that flow can see it too. A role doesn’t change access or start a task."
       ).foregroundStyle(.secondary)
       if target.role != nil {
         Text("Clear the field and save to remove the role.").foregroundStyle(.secondary)

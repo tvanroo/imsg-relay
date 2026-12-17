@@ -13,7 +13,7 @@ extension SourceSetupGuide {
     """
   static let step8 =
     """
-    Open Connections → Local access. Expand the source and choose Check Setup. For several sources, choose Check \
+    Open AI Assistants → Local access. Expand the source and choose Check Setup. For several sources, choose Check \
     all setup. After a change, choose Check Again. A readable library doesn’t confirm that a particular item has \
     synced.
     """
@@ -73,8 +73,9 @@ extension SourceSetupGuide {
     """
   static let step20 =
     """
-    For a remote assistant, open Cloud Bridge → Cloud permissions. Under Connected assistants, choose Review \
-    access for a request or Edit access for an existing connection. Allow this source and select Save access.
+    For a remote assistant, open AI Assistants → Cloud Bridge → Cloud permissions. Under Connected assistants, \
+    choose Review access for a request or Edit access for an existing connection. Allow this source and select \
+    Save access.
     """
   static let step21 =
     """
@@ -131,7 +132,7 @@ extension SourceSetupGuide {
   static let step65 =
     """
     In a new setup, each local assistant starts with access off. In step 3 of setup or under Local AI clients, \
-    choose Review access for the connected assistant. For a remote assistant, open Connections → Cloud Bridge → \
+    choose Review access for the connected assistant. For a remote assistant, open AI Assistants → Cloud Bridge → \
     Connected assistants and choose Review access for a request or Edit access for an existing connection.
     """
   static let step66 =

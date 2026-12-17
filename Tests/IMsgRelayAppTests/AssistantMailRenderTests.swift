@@ -112,6 +112,27 @@ struct AssistantMailRenderTests {
     }
   }
 
+  @Test func roleSearchPreservesIdentityAndGuidanceAcrossOneHundredConnections() throws {
+    let rows = (0..<100).map { index in
+      HubRow(
+        id: "cloud/\(index)", scope: .cloud, icon: "lock.icloud", tint: .teal,
+        title: "Assistant", detail: "Read only", status: "Connected",
+        target: EditorTarget(.cloudBridge, String(index)), guidance: "Check access")
+    }
+    let target = AssistantRoleTarget(
+      connection: MessageConnection(
+        id: .remote(deviceID: "example", grantID: "97"), hubID: "cloud/97", name: "Assistant",
+        supportsSend: false, supportsReceive: true),
+      role: "Fare checker")
+    let roles = [target.connection.hubID: target]
+    let result = AssistantDirectory.filtered(rows, scope: .all, query: " FARE ", roles: roles)
+    #expect(result.map(\.id) == ["cloud/97"])
+    #expect(result.first?.guidance == "Role · Fare checker\nCheck access")
+    #expect(AssistantDirectory.filtered(rows, scope: .local, query: "fare", roles: roles).isEmpty)
+    #expect(AssistantDirectory.filtered(rows, scope: .all, query: "fare").isEmpty)
+    #expect(AssistantDirectory.filtered(rows, scope: .cloud, query: "", roles: roles).count == 100)
+  }
+
   @Test func assistantDirectory() throws {
     let rows: [HubRow] = [
       .localAssistant(
@@ -133,6 +154,10 @@ struct AssistantMailRenderTests {
           id: .remote(deviceID: "example", grantID: "test"), hubID: "cloud/test",
           name: "Cloud assistant", supportsSend: true, supportsReceive: true),
         role: "Travel planner")
+      try render(
+        AssistantRoleEditor(target: target, save: { _, _ in true }), dark: dark,
+        to: URL(fileURLWithPath: path)
+          .appendingPathComponent(dark ? "role-dark.png" : "role-light.png"))
       let directory = AssistantDirectory(
         rows: rows, messaging: ["cloud/test": "Off"],
         roles: ["cloud/test": target], saveRole: { _, _ in true },

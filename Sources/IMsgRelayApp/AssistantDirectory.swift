@@ -64,18 +64,22 @@ struct AssistantDirectory: View {
   @Binding var position: String?
   let open: (EditorTarget) -> Void
 
-  static func filtered(_ rows: [HubRow], scope: HubScope, query: String) -> [HubRow] {
-    rows.filter { (scope == .all || $0.scope == scope) && $0.matches(query) }
+  static func filtered(
+    _ rows: [HubRow], scope: HubScope, query: String, roles: [String: AssistantRoleTarget] = [:]
+  ) -> [HubRow] {
+    rows.compactMap { row in
+      guard scope == .all || row.scope == scope else { return nil }
+      var labeled = row
+      if let role = roles[row.id]?.role {
+        labeled.guidance = ["Role · " + role, row.guidance].compactMap { $0 }.joined(
+          separator: "\n")
+      }
+      return labeled.matches(query) ? labeled : nil
+    }
   }
 
   var body: some View {
-    let labeled = rows.map { row in
-      guard let role = roles[row.id]?.role else { return row }
-      var labeled = row
-      labeled.guidance = ["Role · " + role, row.guidance].compactMap { $0 }.joined(separator: "\n")
-      return labeled
-    }
-    let visible = Self.filtered(labeled, scope: scope, query: query)
+    let visible = Self.filtered(rows, scope: scope, query: query, roles: roles)
     VStack(alignment: .leading, spacing: 14) {
       RelayPageHeader(
         title: "AI Assistants",
@@ -134,7 +138,8 @@ struct AssistantDirectory: View {
               VStack(alignment: .trailing, spacing: 5) {
                 if let target = roles[row.id], saveRole != nil {
                   Button(target.role == nil ? "Add role…" : "Edit role…") { editingRole = target }
-                    .accessibilityLabel("Edit role for " + row.title)
+                    .accessibilityLabel(
+                      (target.role == nil ? "Add role for " : "Edit role for ") + row.title)
                 }
                 if let label = messaging[row.id] {
                   Button {
