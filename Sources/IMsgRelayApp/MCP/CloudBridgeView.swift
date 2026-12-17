@@ -139,7 +139,7 @@ struct CloudBridgeView: View {
   }
 }
 
-private struct CloudGetStartedCard: View {
+struct CloudGetStartedCard: View {
   @ObservedObject var mcpVM: RelayMCPViewModel
 
   var body: some View {
@@ -283,7 +283,7 @@ private struct CloudPreviewBanner: View {
   }
 }
 
-private struct CloudActivationCard: View {
+struct CloudActivationCard: View {
   @ObservedObject var mcpVM: RelayMCPViewModel
 
   var body: some View {

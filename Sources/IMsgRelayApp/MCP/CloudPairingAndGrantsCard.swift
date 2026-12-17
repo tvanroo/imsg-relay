@@ -10,6 +10,9 @@ struct CloudPairingAndGrantsCard: View {
   @State private var direct = DirectPairingDraft()
   @State private var expanded = false
   @State private var preparing = false
+  @State private var link: BrowserSetup?
+  @State private var copiedURL = false
+  @State private var instructionsOnly = false
   @State private var copyIssue: String?
   @State private var copyTask: Task<Void, Never>?
 
@@ -54,71 +57,139 @@ struct CloudPairingAndGrantsCard: View {
     availability.isConnected && mcpVM.policy.supportedRemoteSources.isEmpty && !direct.allowsMail
   }
 
-  private func generateAndCopyPrompt() {
+  private func copySetup(urlOnly: Bool) {
     guard !preparing, !mcpVM.isTornDown else { return }
     let board = NSPasteboard.general
     let expected = board.changeCount
-    copiedSummary = nil
     copyIssue = nil
-    guard availability.isConnected && !needsPermission else {
-      let help = AssistantSetupPrompt.instructions(
-        for: availability, needsPermission: needsPermission)
-      let ok = PairingClipboard.copy(
+    instructionsOnly = false
+    let current = availability
+    let endpoint = mcpEndpointURLString
+    let live = current.isConnected && !needsPermission
+    guard current != .preview, BrowserSetup.supports(endpoint) else {
+      let help = AssistantSetupPrompt.instructions(for: current, needsPermission: needsPermission)
+      instructionsOnly = PairingClipboard.copy(
         help, into: board, expected: expected, expires: Date().addingTimeInterval(600))
-      copyIssue =
-        ok ? "Setup instructions copied without a code." : "Clipboard changed. Copy again."
+      if urlOnly && live {
+        _ = direct.finishCopy()
+        copiedSummary = "Review the request on this Mac, then choose what to share in your browser."
+        expanded = false
+      } else if !instructionsOnly {
+        copyIssue = "Clipboard changed. Copy again."
+      }
       return
     }
-    guard !mcpVM.isCloudBusy, !mcpVM.cloudAccessSync.busy else { return }
     let selection = direct
     let session = pairingSession
     let policy = mcpVM.policy
     preparing = true
     copyTask = Task { @MainActor in
       defer { preparing = false }
-      guard !Task.isCancelled, !mcpVM.isTornDown, session == pairingSession,
-        selection == direct, availability.isConnected, policy == mcpVM.policy
-      else { return }
-      let request = await mcpVM.issuePairingCode(directAccess: selection.access)
+      guard !Task.isCancelled else { return }
+      let access =
+        urlOnly
+        ? CloudDirectAccess(
+          sources: [], preview: false,
+          assistantSend: selection.access.assistantSend,
+          assistantReceive: selection.access.assistantReceive)
+        : selection.access
+      let request = live ? await mcpVM.issuePairingCode(directAccess: access) : nil
       guard !Task.isCancelled, !mcpVM.isTornDown else { return }
-      guard session == pairingSession, availability.isConnected, !mcpVM.cloudAccessSync.busy,
-        selection == direct, policy == mcpVM.policy
+      guard !live || request != nil else {
+        copyIssue = "Check Cloud Bridge and try copying again."
+        return
+      }
+      let setup = try? await BrowserSetup.create(endpoint: endpoint, request: request)
+      guard !Task.isCancelled, !mcpVM.isTornDown else { return }
+      guard session == pairingSession, current == availability, !mcpVM.cloudAccessSync.busy,
+        selection == direct, policy == mcpVM.policy, !live || mcpVM.activePairingRequest == request
       else {
         copyIssue = "The connection or permissions changed. Review them and copy again."
         return
       }
-      guard let request, mcpVM.activePairingRequest == request,
-        let prompt = AssistantSetupPrompt.make(
-          endpoint: mcpEndpointURLString, docs: docsURLString, request: request,
-          trialEndsAt: mcpVM.activeTrialExpiresAt)
-      else {
-        copyIssue = "No code was copied. Check your connection, then choose Copy AI Prompt again."
+      if setup == nil && urlOnly {
+        copyIssue = "Couldn’t create a setup URL. Check your connection or use Copy AI Prompt."
         return
       }
-      let copied = PairingClipboard.copy(
-        prompt, into: board, expected: expected,
-        expires: AssistantSetupPrompt.setupDeadline(
-          request, trialEndsAt: mcpVM.activeTrialExpiresAt))
-      if copied {
-        copiedSummary = direct.finishCopy()
-        expanded = false
+      let text: String?
+      if urlOnly {
+        text = setup?.address
+      } else if let request {
+        text = AssistantSetupPrompt.make(
+          endpoint: endpoint, docs: docsURLString, request: request,
+          trialEndsAt: mcpVM.activeTrialExpiresAt, link: setup)
+      } else if let setup {
+        text = AssistantSetupPrompt.waiting(
+          for: setup, availability: current, needsPermission: needsPermission)
       } else {
-        copyIssue = "Clipboard changed. Copy the prompt again."
+        text = AssistantSetupPrompt.instructions(for: current, needsPermission: needsPermission)
+      }
+      let limit =
+        request.map {
+          AssistantSetupPrompt.setupDeadline($0, trialEndsAt: mcpVM.activeTrialExpiresAt)
+        }
+        ?? Date().addingTimeInterval(600)
+      guard let text,
+        PairingClipboard.copy(
+          text, into: board, expected: expected, expires: min(limit, setup?.expires ?? limit))
+      else {
+        copyIssue = "Nothing copied. Try again."
+        return
+      }
+      mcpVM.setupWatcher.cancel()
+      if let setup { mcpVM.setupWatcher.start(setup, model: mcpVM) }
+      link = setup
+      copiedURL = urlOnly
+      instructionsOnly = !live && setup == nil
+      if urlOnly && live {
+        _ = direct.finishCopy()
+        copiedSummary = "Review the request on this Mac, then choose what to share in your browser."
+        expanded = false
+      } else if !instructionsOnly {
+        copiedSummary =
+          live ? direct.finishCopy() : "Check this Mac to finish connecting. Nothing is shared yet."
+        expanded = false
       }
     }
   }
 
+  private func copyAddress() {
+    guard let link else { return }
+    let board = NSPasteboard.general
+    guard
+      PairingClipboard.copy(
+        link.address, into: board, expected: board.changeCount, expires: link.expires)
+    else {
+      copyIssue = "Copy a fresh setup URL."
+      return
+    }
+    copiedURL = true
+    copyIssue = nil
+  }
+
   private func resetDraft() {
     copyTask?.cancel()
+    link = nil
+    copiedURL = false
+    instructionsOnly = false
     direct = DirectPairingDraft()
     expanded = false
     copiedSummary = nil
     copyIssue = nil
   }
 
-  var body: some View {
-    CloudPromptCard(
-      availability: availability, policy: mcpVM.policy, endpoint: mcpEndpointURLString,
+  private func card(at date: Date) -> some View {
+    let pending = link?.requiresActivation == true
+    let remaining = link.map { max(0, Int(ceil($0.expires.timeIntervalSince(date)))) }
+    let seconds = pending ? (remaining ?? 0) : min(secondsRemaining, remaining ?? secondsRemaining)
+    var copyLink: (() -> Void)?
+    if availability != .preview && BrowserSetup.supports(mcpEndpointURLString) {
+      copyLink = { copySetup(urlOnly: true) }
+    }
+    var recopy: (() -> Void)?
+    if link != nil { recopy = { copyAddress() } }
+    return CloudPromptCard(
+      availability: availability, policy: mcpVM.policy,
       direct: Binding(
         get: { direct },
         set: { value in
@@ -128,11 +199,23 @@ struct CloudPairingAndGrantsCard: View {
         }),
       expanded: $expanded,
       preparing: preparing, busy: mcpVM.isCloudBusy || mcpVM.cloudAccessSync.busy,
-      secondsRemaining: secondsRemaining, copiedSummary: copiedSummary,
-      copyIssue: copyIssue, generateAndCopyPrompt: generateAndCopyPrompt,
-      startAnother: resetDraft
+      secondsRemaining: seconds, copiedSummary: copiedSummary,
+      copyIssue: copyIssue, copiedURL: copiedURL, instructionsOnly: instructionsOnly,
+      copyURL: copyLink,
+      copyExistingURL: recopy,
+      generateAndCopyPrompt: { copySetup(urlOnly: false) },
+      startAnother: {
+        if link == mcpVM.setupWatcher.link { mcpVM.setupWatcher.cancel() }
+        resetDraft()
+      }
     ) {
       history
+    }
+  }
+
+  var body: some View {
+    TimelineView(.periodic(from: .now, by: 1)) { context in
+      card(at: context.date)
     }
     .onChange(of: mcpVM.policy) { old, policy in
       direct.reconcile(policy)
@@ -145,7 +228,10 @@ struct CloudPairingAndGrantsCard: View {
       if !active && copiedSummary != nil { resetDraft() }
     }
     .onChange(of: mcpVM.cloudState.deviceId) { _, _ in resetDraft() }
-    .onChange(of: mcpVM.activeEndpointResolution.apiOrigin) { _, _ in resetDraft() }
+    .onChange(of: mcpVM.activeEndpointResolution.apiOrigin) { _, _ in
+      mcpVM.setupWatcher.cancel()
+      resetDraft()
+    }
     .onChange(of: mcpVM.remoteStatus?.licenseId) { _, _ in resetDraft() }
     .onChange(of: availability) { _, _ in resetDraft() }
     .onDisappear { resetDraft() }
@@ -207,7 +293,6 @@ struct CloudPairingAndGrantsCard: View {
 struct CloudPromptCard<History: View>: View {
   let availability: CloudPromptAvailability
   let policy: MCPPolicySnapshot
-  let endpoint: String
   @Binding var direct: DirectPairingDraft
   @Binding var expanded: Bool
   let preparing: Bool
@@ -215,6 +300,10 @@ struct CloudPromptCard<History: View>: View {
   let secondsRemaining: Int
   let copiedSummary: String?
   let copyIssue: String?
+  var copiedURL = false
+  var instructionsOnly = false
+  var copyURL: (() -> Void)?
+  var copyExistingURL: (() -> Void)?
   let generateAndCopyPrompt: () -> Void
   let startAnother: () -> Void
   @ViewBuilder let history: () -> History
@@ -225,19 +314,21 @@ struct CloudPromptCard<History: View>: View {
 
   private var subtitle: String {
     if copiedSummary != nil && secondsRemaining > 0 {
-      return "Paste into the assistant you want to connect. Its secure sign-in keeps it connected."
+      return copiedURL
+        ? "Paste into your assistant’s Server URL field. Keep Mac Relay open."
+        : "Paste into the assistant you want to connect. Keep Mac Relay open."
     }
     if needsPermission {
       return
-        "To include a code, choose a source in Cloud permissions or allow assistant messaging below."
+        "Copy a setup link now. Choose what to share on this Mac when your assistant connects."
     }
     switch availability {
     case .connected:
       return "Paste the prompt into one assistant. It includes a one-time code to connect this Mac."
     case .disconnected:
-      return "Cloud Bridge is offline. Copy setup help now or reconnect for a one-time code."
+      return "You can start setup now. Reconnect Cloud Bridge when prompted on this Mac."
     case .inactive:
-      return "Copy setup help for free Local MCP or optional Cloud Bridge. No code is needed yet."
+      return "Start setup now. Choose a 90-minute test drive or activate Cloud Bridge on this Mac."
     case .preview:
       return "Preview mode provides setup help without a live pairing code."
     }
@@ -251,32 +342,62 @@ struct CloudPromptCard<History: View>: View {
       VStack(alignment: .leading, spacing: 12) {
         if let copiedSummary, secondsRemaining > 0 {
           let remaining = secondsRemaining
-          Label(
-            "Prompt copied · Use once within \(remaining / 60):\(String(format: "%02d", remaining % 60))",
-            systemImage: "checkmark.circle"
-          ).monospacedDigit()
+          ClipboardNotice(
+            message: copiedURL
+              ? "MCP URL copied to the clipboard" : "AI prompt copied to the clipboard")
+          Text("Start setup within \(remaining / 60):\(String(format: "%02d", remaining % 60))")
+            .monospacedDigit().foregroundStyle(.secondary)
+          if let copyIssue { Text(copyIssue).foregroundStyle(.orange) }
           Text(copiedSummary).font(.callout).foregroundStyle(.secondary)
-          Button("Set up another assistant", action: startAnother)
+          HStack {
+            if let copyExistingURL { Button("Copy MCP URL", action: copyExistingURL) }
+            Button("Start over", action: startAnother)
+          }
         } else {
           if availability.isConnected {
             DirectPairingPicker(policy: policy, draft: $direct, expanded: $expanded)
               .disabled(preparing || busy)
           }
-          Button(action: generateAndCopyPrompt) {
-            Label(preparing ? "Preparing…" : "Copy AI Prompt", systemImage: "sparkles")
+          HStack {
+            Button(action: generateAndCopyPrompt) {
+              Label(preparing ? "Preparing…" : "Copy AI Prompt", systemImage: "sparkles")
+            }
+            .buttonStyle(.borderedProminent)
+            if let copyURL { Button("Copy MCP URL", action: copyURL) }
           }
-          .buttonStyle(.borderedProminent)
-          .disabled(preparing || (availability.isConnected && !needsPermission && busy))
+          .disabled(preparing || busy)
+          if instructionsOnly {
+            ClipboardNotice(message: "Setup instructions copied to the clipboard without a code")
+          }
           if let copyIssue {
             Text(copyIssue).foregroundStyle(.secondary)
           }
-          if availability.isConnected {
-            Text(endpoint).font(.caption.monospaced()).textSelection(.enabled)
-              .foregroundStyle(.secondary)
+          if copyURL != nil {
+            Text(
+              "Use the URL for custom connectors. In Gemini, choose Connectors → + Custom → Cloud MCP."
+            )
+            .font(.callout).foregroundStyle(.secondary)
           }
         }
         history()
       }
+    }
+  }
+}
+
+struct ClipboardNotice: View {
+  let message: String
+  var body: some View {
+    Label {
+      Text(message).foregroundStyle(.primary)
+    } icon: {
+      Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+    }
+    .font(.headline)
+    .padding(.horizontal, 12).padding(.vertical, 8)
+    .background(.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+    .onChange(of: message, initial: true) { _, value in
+      AccessibilityNotification.Announcement(value).post()
     }
   }
 }

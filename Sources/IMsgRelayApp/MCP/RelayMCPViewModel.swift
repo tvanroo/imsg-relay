@@ -113,6 +113,7 @@ final class RelayMCPViewModel: ObservableObject {
   @Published var activePairingRequest: CloudPairingRequest? = nil
   @Published var pairingSecondsRemaining: Int = 0
   let pairingPanel: PairingReviewPanel?
+  let setupWatcher = SetupWatcher()
   @Published var incomingReview: PairingReview?
   var browserHandoff: PairingReview?
   var initialPairingGrants: Set<String> = []

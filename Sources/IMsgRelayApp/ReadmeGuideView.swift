@@ -14,12 +14,13 @@ struct ReadmeGuideView: View {
         guideSection(
           title: "Choose how your assistant reads",
           body: """
-            For free Local MCP, open Connections → Local access. Under Local AI clients, choose \
+            For free Local MCP, open AI Assistants → Local access. Under Local AI clients, choose \
             your assistant, review its access and choose Copy AI Prompt.
 
-            For remote access, open Connections → Cloud Bridge. Review Cloud permissions and \
+            For remote access, open AI Assistants → Cloud Bridge. Review Cloud permissions and \
             Connection permissions, then choose Copy AI Prompt. Paste it into one assistant. \
-            An active connection includes a one-time setup code. The assistant can save its \
+            For custom connectors, paste Copy MCP URL into the Server URL field. Keep the browser open, \
+            review the request on your Mac and finish in the browser. The assistant can save its \
             sign-in securely. Review access under Connected assistants.
 
             Mac data stays read-only, even with Full content. Assistant messages require a separate \
@@ -115,7 +116,7 @@ struct ReadmeGuideView: View {
             Choose Open Settings to review an existing permission. If Messages needs Full Disk Access, \
             use Reveal App to locate Mac Relay and Relaunch App if macOS asks you to restart it.
 
-            Choose Recheck access after a change. In Connections → Local access, expand a source and \
+            Choose Recheck access after a change. In AI Assistants → Local access, expand a source and \
             choose Check Setup. Previously enabled flows can resume after the last block clears. If you \
             paused a flow yourself, resume it in Flows.
             """

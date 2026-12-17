@@ -206,6 +206,7 @@ extension RelayMCPViewModel {
 
   func teardownKeepAwake() {
     isTornDown = true
+    setupWatcher.cancel()
     mailGrantCheck?.cancel()
     mailGrantExpiry?.cancel()
     Task { [assistantMail] in await assistantMail?.suspend() }

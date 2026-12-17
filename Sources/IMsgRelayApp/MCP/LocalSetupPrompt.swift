@@ -79,7 +79,7 @@ extension RelayMCPViewModel {
       Call local_pair on that local server once with code \(ticket.code) before \(ticket.expires.ISO8601Format()).
       Never repeat, save or forward this code. Leave configuration, permissions and credentials unchanged.
       Call sources_list to confirm access. Don’t open personal items or exchange messages during setup.
-      If no sources are available, tell me to choose Connections → Local access → \(harness.displayName) → Review access.
+      If no sources are available, tell me to choose AI Assistants → Local access → \(harness.displayName) → Review access.
       If local_pair is missing, ask me to keep Mac Relay open and reload this client's MCP tools.
       \(cloudPromptAvailability.assistantGuidance) Don’t start a test drive or make a purchase.
       Reply with only the confirmed connection and sources or one useful next step.

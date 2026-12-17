@@ -72,11 +72,12 @@ struct AssistantMailRenderTests {
       _ availability: CloudPromptAvailability, copied: Bool = false, expanded: Bool = false
     ) -> some View {
       CloudPromptCard(
-        availability: availability, policy: policy, endpoint: "https://mcp.mac-relay.com/mcp",
+        availability: availability, policy: policy,
         direct: .constant(expanded ? draft : empty), expanded: .constant(expanded),
         preparing: false, busy: false, secondsRemaining: copied ? 418 : 0,
         copiedSummary: copied ? draft.summary : nil,
-        copyIssue: nil, generateAndCopyPrompt: {}, startAnother: {}, history: { EmptyView() }
+        copyIssue: nil, copyURL: {}, copyExistingURL: {}, generateAndCopyPrompt: {},
+        startAnother: {}, history: { EmptyView() }
       )
     }
     for dark in [false, true] {
@@ -94,6 +95,32 @@ struct AssistantMailRenderTests {
       }.padding(20)
       try render(
         copied, dark: dark, to: directory.appendingPathComponent("cloud-copied-" + style + ".png"))
+    }
+  }
+
+  @Test func assistantDirectory() throws {
+    let rows: [HubRow] = [
+      .localAssistant(
+        id: "local-test", name: "Local assistant", installed: true, sources: "Messages, Mail",
+        flows: false),
+      HubRow(
+        id: "cloud/test", scope: .cloud, icon: "lock.icloud", tint: .teal,
+        title: "Cloud assistant", detail: "Notes · Read only", status: "Connected",
+        target: EditorTarget(.cloudBridge, "test")),
+    ]
+    #expect(
+      AssistantDirectory.filtered(rows, scope: .cloud, query: "notEs").map(\.id) == ["cloud/test"])
+    #expect(AssistantDirectory.filtered(rows, scope: .local, query: "Notes").isEmpty)
+    #expect(AssistantDirectory.filtered(rows, scope: .all, query: " ").count == 2)
+    guard let path = ProcessInfo.processInfo.environment["MR_ASSISTANT_MAIL_UI"] else { return }
+    for dark in [false, true] {
+      let directory = AssistantDirectory(
+        rows: rows, messaging: ["cloud/test": "Off"],
+        query: .constant(""), scope: .constant(.all), position: .constant(nil), open: { _ in })
+      try render(
+        directory, dark: dark,
+        to: URL(fileURLWithPath: path)
+          .appendingPathComponent(dark ? "assistants-dark.png" : "assistants-light.png"))
     }
   }
 

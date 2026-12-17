@@ -40,7 +40,7 @@ struct ConnectionHub: View {
         title: flows ? "Flows" : "Connections",
         subtitle: flows
           ? "Review copies, source access and messages between assistants."
-          : "Manage your Mac sources, accounts, storage and assistants."
+          : "Manage sources, accounts, storage and shared access settings."
       ) {
         Menu {
           Button("Google account…") { open(EditorTarget(.messagesGmail)) }
@@ -116,15 +116,6 @@ struct ConnectionHub: View {
               }
               .buttonStyle(.plain)
               .accessibilityHint("Open settings")
-              if !flows,
-                let connection = mcpVM.messageConnections.first(where: { $0.hubID == row.id })
-              {
-                Button("Messaging · " + mcpVM.mailSettings.summary(connection.id) + "…") {
-                  open(EditorTarget(.assistantMail, row.id))
-                }
-                .help("Assistant messages · " + mcpVM.mailSettings.summary(connection.id))
-                .accessibilityLabel("Messaging for " + connection.name)
-              }
               if let endpoint = row.endpoint {
                 Button {
                   selectedRoutes = RouteEditorSelection(endpoint: endpoint, route: row.route)
@@ -203,8 +194,22 @@ extension ConnectionHub {
         destination: account)
     }
     rows += archiveRows()
-    rows += assistantRows()
-    if flows { rows += mcpVM.assistantMailRows() }
+    if flows {
+      rows += mcpVM.assistantRows(
+        immich: vm.multiConfig.assistantImmichDestination?.name, flows: true)
+      rows += mcpVM.assistantMailRows()
+    } else {
+      rows.append(
+        HubRow(
+          id: "local", scope: .local, icon: "server.rack", tint: .indigo,
+          title: "Local access", detail: "Set up local assistants and choose shared permissions.",
+          status: "Settings", target: EditorTarget(.localMCP)))
+      rows.append(
+        HubRow(
+          id: "cloud", scope: .cloud, icon: "lock.icloud", tint: .teal,
+          title: "Cloud Bridge", detail: "Manage remote access, pairing and your plan.",
+          status: mcpVM.cloudStatus, target: EditorTarget(.cloudBridge)))
+    }
     return rows
   }
 
@@ -413,61 +418,4 @@ extension ConnectionHub {
     return vm.multiConfig.photos.liveWatchEnabled ? "Watch enabled" : "Manual"
   }
 
-  private func assistantRows() -> [HubRow] {
-    var rows: [HubRow] = []
-    let policy = mcpVM.policy
-    func names(_ sources: Set<MCPSource>) -> String {
-      guard !sources.isEmpty else { return "No sources" }
-      return MCPSource.allCases.filter { sources.contains($0) }.map { source in
-        if source == .immich {
-          return vm.multiConfig.assistantImmichDestination?.name ?? "Immich (unavailable)"
-        }
-        return source.displayName
-      }.joined(separator: ", ")
-    }
-    if !flows {
-      rows.append(
-        HubRow(
-          id: "local", scope: .local, icon: "server.rack", tint: .indigo,
-          title: "Local access", detail: "Local limits · " + names(policy.supportedLocalSources),
-          status: "Settings", target: EditorTarget(.localMCP)))
-    }
-    for detection in mcpVM.harnessDetections {
-      let harness = detection.harness
-      let installed = detection.status == .configured
-      guard installed || mcpVM.receiptsByHarness[harness] != nil else { continue }
-      let effective = mcpVM.effectiveLocalSources(for: harness)
-      let messaging =
-        mcpVM.localIdentity(for: harness).map {
-          mcpVM.mailSettings.send.contains($0) || mcpVM.mailSettings.receive.contains($0)
-        } ?? false
-      rows.append(
-        .localAssistant(
-          id: harness.rawValue, name: harness.displayName, installed: installed,
-          sources: effective.isEmpty ? nil : names(effective), flows: flows, messaging: messaging))
-    }
-    if !flows {
-      rows.append(
-        HubRow(
-          id: "cloud", scope: .cloud, icon: "lock.icloud", tint: .teal,
-          title: "Cloud Bridge", detail: "Remote limits · " + names(policy.supportedRemoteSources),
-          status: cloudStatus, target: EditorTarget(.cloudBridge)))
-    }
-    let now = Date()
-    for grant in mcpVM.grants {
-      let access = mcpVM.assistantAccess(for: grant, at: now)
-      guard access.state != .unavailable else { continue }
-      rows.append(
-        .cloudAssistant(
-          access, sources: names(access.allowed), bridge: cloudStatus, flows: flows))
-    }
-    return rows
-  }
-
-  private var cloudStatus: String {
-    if mcpVM.isUsingMockCloudClient { return "Preview" }
-    if !mcpVM.isCloudDeviceBound { return "Set up" }
-    if !mcpVM.cloudState.cloudBridgeEnabled { return "Off" }
-    return mcpVM.shouldRunCloudTunnel && mcpVM.isTunnelConnected ? "Connected" : "Offline"
-  }
 }

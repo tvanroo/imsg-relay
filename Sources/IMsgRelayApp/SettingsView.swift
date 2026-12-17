@@ -39,6 +39,7 @@ struct EditorTarget: Hashable {
 private enum SidebarSection: String, CaseIterable, Identifiable {
   case overview = "Overview"
   case connections = "Connections"
+  case assistants = "AI Assistants"
   case flows = "Flows"
   case activityReports = "Activity & Reports"
   case readme = "README & Guide"
@@ -48,6 +49,7 @@ private enum SidebarSection: String, CaseIterable, Identifiable {
     switch self {
     case .overview: "gauge.with.dots.needle.33percent"
     case .connections: "point.3.connected.trianglepath.dotted"
+    case .assistants: "sparkles"
     case .flows: "arrow.triangle.branch"
     case .activityReports: "doc.text.magnifyingglass"
     case .readme: "book.pages"
@@ -62,6 +64,9 @@ struct SettingsView: View {
   @State private var selection: SidebarSection? = .overview
   @State private var path: [EditorTarget] = []
   @State private var connectionSearch = ""
+  @State private var assistantSearch = ""
+  @State private var assistantScope = HubScope.all
+  @State private var assistantPosition: String?
   @State private var flowSearch = ""
   @State private var connectionPosition: String?
   @State private var flowPosition: String?
@@ -160,8 +165,25 @@ struct SettingsView: View {
             switch selection ?? .overview {
             case .overview:
               OverviewDashboardView(vm: vm) { editor in
-                selection = .connections
+                selection =
+                  [.localMCP, .cloudBridge, .assistantMail].contains(editor)
+                  ? .assistants : .connections
                 path = [EditorTarget(editor)]
+              }
+            case .assistants:
+              GeometryReader { size in
+                AssistantDirectory(
+                  rows: mcpVM.assistantRows(
+                    immich: vm.multiConfig.assistantImmichDestination?.name),
+                  messaging: mcpVM.messagingLabels,
+                  query: $assistantSearch, scope: $assistantScope, position: $assistantPosition,
+                  open: { path.append($0) }
+                )
+                .frame(width: size.size.width, height: size.size.height)
+                .task {
+                  await mcpVM.refreshHarnesses()
+                  if mcpVM.isCloudDeviceBound { await mcpVM.refreshCloudStatus() }
+                }
               }
             case .connections, .flows:
               let flows = selection == .flows

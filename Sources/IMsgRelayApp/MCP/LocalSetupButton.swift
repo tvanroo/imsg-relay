@@ -18,9 +18,12 @@ struct LocalSetupButton: View {
             if let pending = mcpVM.pendingLocalSetup[harness] {
               TimelineView(.periodic(from: .now, by: 1)) { update in
                 if update.date < pending.expires {
-                  Text(
-                    "Prompt copied. Reload \(harness.displayName) and paste it there by \(pending.expires, style: .time)."
-                  )
+                  VStack(alignment: .leading, spacing: 4) {
+                    ClipboardNotice(message: "AI prompt copied to the clipboard")
+                    Text(
+                      "Reload \(harness.displayName) and paste it there by \(pending.expires, style: .time)."
+                    )
+                  }
                 } else {
                   Text("The setup code expired. Copy a new prompt to try again.")
                 }
