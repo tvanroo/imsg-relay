@@ -60,14 +60,16 @@ final class VoicemailGmailController: ObservableObject {
         return { check in
           IMAPGmailClient(
             email: email, credentialStore: IMAPCredentialStore(namespace: account.keychainService),
-            markAsRead: config.markAsRead, beforeInsert: check)
+            markAsRead: config.markAsRead, beforeMetadata: check.beforeMetadata,
+            beforeInsert: check.beforeInsert)
         }
       }
       let oauth = account.map { vm.googleClient(for: $0) } ?? GoogleOAuthClient()
       return { check in
         LiveGmailClient(
           oauth: oauth, session: URLSession(configuration: .ephemeral),
-          expectedMailbox: email, beforeInsert: check)
+          expectedMailbox: email, beforeMetadata: check.beforeMetadata,
+          beforeInsert: check.beforeInsert)
       }
     }
   }
@@ -165,6 +167,9 @@ final class VoicemailGmailController: ObservableObject {
 
   static func recovery(_ error: Error, preparing: Bool) -> String {
     if let error = error as? VoicemailKeyError { return error.localizedDescription }
+    if case VoicemailGmailArchive.Failure.expired = error {
+      return "Voicemail or its permissions changed. Mac Relay will check again."
+    }
     if error is VoicemailGmailArchive.Failure {
       return "Couldn’t verify voicemail delivery history. Retrying safely."
     }

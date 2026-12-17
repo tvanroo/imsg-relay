@@ -41,15 +41,18 @@ public actor LiveGmailClient: GmailAPIClient {
   private let oauth: GoogleOAuthClient
   private let session: URLSession
   private let expectedMailbox: String?
+  private let beforeMetadata: (@Sendable () async throws -> Void)?
   private let beforeInsert: (@Sendable () async throws -> Void)?
   private var labelCache: [String: String] = [:]
 
   public init(
     oauth: GoogleOAuthClient, session: URLSession = .shared,
     expectedMailbox: String? = nil,
+    beforeMetadata: (@Sendable () async throws -> Void)? = nil,
     beforeInsert: (@Sendable () async throws -> Void)? = nil
   ) {
     self.expectedMailbox = expectedMailbox
+    self.beforeMetadata = beforeMetadata
     self.beforeInsert = beforeInsert
     self.oauth = oauth
     self.session = session
@@ -192,7 +195,7 @@ public actor LiveGmailClient: GmailAPIClient {
       "messageListVisibility": "show",
     ]
     request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
-    let data = try await sendWithRetry(request: request)
+    let data = try await sendWithRetry(request: request, beforeAttempt: beforeMetadata)
     struct Created: Decodable { let id: String }
     do {
       return try JSONDecoder().decode(Created.self, from: data).id
@@ -205,11 +208,16 @@ public actor LiveGmailClient: GmailAPIClient {
     }
   }
 
-  private func sendWithRetry(request: URLRequest, maxAttempts: Int = 4) async throws -> Data {
+  private func sendWithRetry(
+    request: URLRequest, maxAttempts: Int = 4,
+    beforeAttempt: (@Sendable () async throws -> Void)? = nil
+  ) async throws -> Data {
     var attempt = 0
     var delaySeconds: UInt64 = 1
     while true {
       attempt += 1
+      try Task.checkCancellation()
+      try await beforeAttempt?()
       let (data, response) = try await session.data(for: request)
       guard let http = response as? HTTPURLResponse else {
         throw GmailClientError.invalidResponse

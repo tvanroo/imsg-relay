@@ -38,7 +38,11 @@
   public actor VoicemailGmailArchive {
     public typealias Recheck = @Sendable () async -> Bool
     public typealias Authorize = @Sendable () async throws -> Void
-    public typealias Transport = @Sendable (@escaping Authorize) -> any GmailAPIClient
+    public struct WriteChecks: Sendable {
+      public let beforeMetadata: Authorize
+      public let beforeInsert: Authorize
+    }
+    public typealias Transport = @Sendable (WriteChecks) -> any GmailAPIClient
     typealias Lookup =
       @Sendable (LocalVoicemail) -> (whisper: String?, pending: Bool, withholdAudio: Bool)
 
@@ -272,13 +276,15 @@
             progress.pending += 1
             continue
           }
+          // Keep the original stamp across lookup, review, encoding and network waits.
+          let stamp = item.fingerprint
           let cached = lookup(item)
           guard let content = VoicemailArchiveContent(item, cached: cached) else {
             progress.pending += 1
             continue
           }
           var audio: Data?
-          if consent.reviewAudio, content.canReviewAudio, let stamp = item.fingerprint {
+          if consent.reviewAudio, content.canReviewAudio, let stamp {
             let review = VoicemailAudioReview(
               id: item.id, revision: consent.revision, reference: ref,
               fingerprint: stamp, date: item.date)
@@ -298,14 +304,23 @@
             }
           }
           let mime = try content.message(reference: ref, audio: audio)
-          let stamp = item.fingerprint
-          let client = transport {
-            try await self.reserve(
+          // Label changes and IMAP envelope writes must never reserve the message.
+          let check: Authorize = {
+            try await self.validateWrite(
               item, stamp: stamp, reference: ref, cached: cached,
-              consent: consent, allowed: allowed)
+              consent: consent, allowed: allowed, reserve: false)
           }
-          guard await allowed() else { throw Failure.expired }
+          let client = transport(
+            WriteChecks(
+              beforeMetadata: check,
+              beforeInsert: {
+                try await self.validateWrite(
+                  item, stamp: stamp, reference: ref, cached: cached,
+                  consent: consent, allowed: allowed, reserve: true)
+              }))
+          try await check()
           let labels = try await client.ensureLabels(names: [labelName], clientID: clientID)
+          try await check()
           guard let label = labels[labelName], !label.isEmpty else { throw Failure.unavailable }
           do {
             let result = try await client.importMessage(
@@ -371,10 +386,10 @@
       if next == nil { unseen = nil }
     }
 
-    private func reserve(
+    private func validateWrite(
       _ item: LocalVoicemail, stamp: String?, reference: String,
       cached: (whisper: String?, pending: Bool, withholdAudio: Bool), consent: VoicemailCopyConsent,
-      allowed: Recheck
+      allowed: Recheck, reserve: Bool
     ) async throws {
       guard await allowed(), !Task.isCancelled, ledger.receipts[reference] == nil,
         item.date >= consent.since || ledger.history[reference] == consent.historyRevision,
@@ -382,7 +397,7 @@
         current.duration == item.duration, current.caller == item.caller,
         current.fingerprint == stamp, current.appleText == item.appleText, lookup(current) == cached
       else { throw Failure.expired }
-      try update { $0.receipts[reference] = .uncertain }
+      if reserve { try update { $0.receipts[reference] = .uncertain } }
     }
 
     private func summary(_ result: VoicemailCopyProgress) -> VoicemailCopyProgress {

@@ -63,7 +63,9 @@
     ) async throws -> VoicemailCopyProgress {
       try await archive.reconcile(
         consent: consent, clientID: "synthetic", labelName: label,
-        transport: { SyntheticMailbox.Client(check: $0, mailbox: mailbox, scenario: scenario) },
+        transport: {
+          SyntheticMailbox.Client(check: $0.beforeInsert, mailbox: mailbox, scenario: scenario)
+        },
         allowed: { true })
     }
 
@@ -233,7 +235,9 @@
       await #expect(throws: (any Error).self) {
         _ = try await first.reconcile(
           consent: consent, clientID: "test",
-          transport: { SyntheticMailbox.Client(check: $0, mailbox: client, scenario: .normal) },
+          transport: {
+            SyntheticMailbox.Client(check: $0.beforeInsert, mailbox: client, scenario: .normal)
+          },
           allowed: { false })
       }
       await #expect(throws: (any Error).self) {

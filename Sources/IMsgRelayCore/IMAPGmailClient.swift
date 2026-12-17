@@ -126,6 +126,7 @@ public actor IMAPGmailClient: GmailAPIClient {
   private let email: String
   private let credentialStore: IMAPCredentialStore
   private let markAsRead: Bool
+  private let beforeMetadata: (@Sendable () async throws -> Void)?
   private let beforeInsert: (@Sendable () async throws -> Void)?
   private var createdLabels: Set<String> = []
 
@@ -135,8 +136,10 @@ public actor IMAPGmailClient: GmailAPIClient {
     email: String,
     credentialStore: IMAPCredentialStore,
     markAsRead: Bool = true,
+    beforeMetadata: (@Sendable () async throws -> Void)? = nil,
     beforeInsert: (@Sendable () async throws -> Void)? = nil
   ) {
+    self.beforeMetadata = beforeMetadata
     self.beforeInsert = beforeInsert
     let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
     self.host = trimmedHost.isEmpty ? Self.defaultGmailHost : trimmedHost
@@ -174,7 +177,7 @@ public actor IMAPGmailClient: GmailAPIClient {
       try await withAuthenticatedSession(password: password) { session in
         for name in missing {
           let cmd = "CREATE \(Self.quotedMailbox(name))"
-          let resp = try await session.sendCommand(cmd, allowFailureTokens: ["ALREADYEXISTS"])
+          let resp = try await session.sendCommand(cmd)
           if !resp.ok && !resp.fullText.uppercased().contains("ALREADYEXISTS") {
             throw IMAPRelayError.commandFailed(command: "CREATE \(name)", response: resp.statusLine)
           }
@@ -212,8 +215,7 @@ public actor IMAPGmailClient: GmailAPIClient {
       // Ensure target mailbox exists before APPEND if not yet cached.
       if !createdLabels.contains(primaryMailbox) {
         let createResp = try await session.sendCommand(
-          "CREATE \(Self.quotedMailbox(primaryMailbox))",
-          allowFailureTokens: ["ALREADYEXISTS"]
+          "CREATE \(Self.quotedMailbox(primaryMailbox))"
         )
         if createResp.ok || createResp.fullText.uppercased().contains("ALREADYEXISTS") {
           createdLabels.insert(primaryMailbox)
@@ -233,15 +235,18 @@ public actor IMAPGmailClient: GmailAPIClient {
       // Apply any additional labels (e.g. iMessage/SMS, iMessage/Group) via UID COPY
       // so Gmail attaches all labels to the single message without duplicating it.
       if !extraLabels.isEmpty, let numericUID = Self.parseAppendUID(from: appendResp.fullText) {
-        let selResp = try await session.sendCommand(
+        // APPEND already succeeded. A cancellation or failure while adding secondary
+        // labels must not discard its receipt and cause a duplicate on resume.
+        let selResp = try? await session.sendCommand(
           "SELECT \(Self.quotedMailbox(primaryMailbox))")
-        if selResp.ok {
+        if selResp?.ok == true {
           for sublabel in extraLabels {
             if !createdLabels.contains(sublabel) {
-              _ = try? await session.sendCommand(
-                "CREATE \(Self.quotedMailbox(sublabel))",
-                allowFailureTokens: ["ALREADYEXISTS"]
-              )
+              guard
+                let result = try? await session.sendCommand(
+                  "CREATE \(Self.quotedMailbox(sublabel))"
+                ), result.ok || result.fullText.uppercased().contains("ALREADYEXISTS")
+              else { continue }
               createdLabels.insert(sublabel)
             }
             _ = try? await session.sendCommand(
@@ -270,7 +275,8 @@ public actor IMAPGmailClient: GmailAPIClient {
         "Check the address and app password for invalid characters.")
     }
     #if canImport(Network)
-      let session = try await IMAPTLSSession.connect(host: host, port: port)
+      let session = try await IMAPTLSSession.connect(
+        host: host, port: port, beforeMetadata: beforeMetadata)
       defer { Task { await session.close() } }
       let loginCmd =
         "LOGIN \(Self.quoteIMAPString(email)) \(Self.quoteIMAPString(password))"
@@ -288,30 +294,41 @@ public actor IMAPGmailClient: GmailAPIClient {
 }
 
 #if canImport(Network)
-  private struct IMAPResponse: Sendable {
+  struct IMAPResponse: Sendable {
     let ok: Bool
     let statusLine: String
     let fullText: String
   }
 
-  private actor IMAPTLSSession {
+  protocol IMAPCommandChannel: Actor {
+    var beforeMetadata: (@Sendable () async throws -> Void)? { get }
+    var tagCounter: Int { get set }
+    func sendRaw(_ data: Data) async throws
+    func readLine() async throws -> String
+  }
+
+  private actor IMAPTLSSession: IMAPCommandChannel {
+    let beforeMetadata: (@Sendable () async throws -> Void)?
     private let connection: NWConnection
     private let queue = DispatchQueue(label: "com.mac-relay.imap-tls")
     private var buffer = Data()
-    private var tagCounter = 0
+    var tagCounter = 0
 
-    private init(connection: NWConnection) {
+    private init(connection: NWConnection, beforeMetadata: (@Sendable () async throws -> Void)?) {
+      self.beforeMetadata = beforeMetadata
       self.connection = connection
     }
 
-    static func connect(host: String, port: Int) async throws -> IMAPTLSSession {
+    static func connect(
+      host: String, port: Int, beforeMetadata: (@Sendable () async throws -> Void)?
+    ) async throws -> IMAPTLSSession {
       guard let raw = UInt16(exactly: port), raw > 0, let nwPort = NWEndpoint.Port(rawValue: raw)
       else {
         throw IMAPRelayError.invalidConfiguration("Invalid port \(port).")
       }
       let params = NWParameters.tls
       let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
-      let session = IMAPTLSSession(connection: conn)
+      let session = IMAPTLSSession(connection: conn, beforeMetadata: beforeMetadata)
       try await session.waitUntilReady()
       let greeting = try await session.readLine()
       guard greeting.uppercased().hasPrefix("* OK") else {
@@ -323,36 +340,6 @@ public actor IMAPGmailClient: GmailAPIClient {
 
     func close() {
       connection.cancel()
-    }
-
-    func sendCommand(_ command: String, allowFailureTokens: [String] = []) async throws
-      -> IMAPResponse
-    {
-      tagCounter += 1
-      let tag = String(format: "A%04d", tagCounter)
-      try await sendRaw(Data("\(tag) \(command)\r\n".utf8))
-      return try await readTaggedResponse(tag: tag)
-    }
-
-    func sendAppendCommand(
-      _ command: String, literal: Data, beforeInsert: (@Sendable () async throws -> Void)?
-    ) async throws -> IMAPResponse {
-      tagCounter += 1
-      let tag = String(format: "A%04d", tagCounter)
-      try await sendRaw(Data("\(tag) \(command)\r\n".utf8))
-      // Expect server continuation `+ ...` before sending literal bytes.
-      let cont = try await readLine()
-      guard cont.hasPrefix("+") else {
-        if cont.hasPrefix("\(tag) ") {
-          return parseTaggedLine(cont, tag: tag, allLines: [cont])
-        }
-        throw IMAPRelayError.commandFailed(command: "APPEND", response: cont)
-      }
-      var payload = literal
-      payload.append(contentsOf: [0x0D, 0x0A])
-      try await beforeInsert?()
-      try await sendRaw(payload)
-      return try await readTaggedResponse(tag: tag)
     }
 
     private final class OnceResume<Value: Sendable>: @unchecked Sendable {
@@ -394,7 +381,7 @@ public actor IMAPGmailClient: GmailAPIClient {
       }
     }
 
-    private func sendRaw(_ data: Data) async throws {
+    func sendRaw(_ data: Data) async throws {
       try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
         connection.send(
           content: data,
@@ -409,24 +396,7 @@ public actor IMAPGmailClient: GmailAPIClient {
       }
     }
 
-    private func readTaggedResponse(tag: String) async throws -> IMAPResponse {
-      var lines: [String] = []
-      while true {
-        let line = try await readLine()
-        lines.append(line)
-        if line.hasPrefix("\(tag) ") {
-          return parseTaggedLine(line, tag: tag, allLines: lines)
-        }
-      }
-    }
-
-    private func parseTaggedLine(_ line: String, tag: String, allLines: [String]) -> IMAPResponse {
-      let rest = String(line.dropFirst(tag.count + 1))
-      let ok = rest.uppercased().hasPrefix("OK")
-      return IMAPResponse(ok: ok, statusLine: rest, fullText: allLines.joined(separator: "\n"))
-    }
-
-    private func readLine() async throws -> String {
+    func readLine() async throws -> String {
       while true {
         if let nlIndex = buffer.firstIndex(of: 0x0A) {
           var lineData = buffer.subdata(in: buffer.startIndex..<nlIndex)
@@ -464,5 +434,62 @@ public actor IMAPGmailClient: GmailAPIClient {
         }
       }
     }
+  }
+
+  extension IMAPCommandChannel {
+    func sendCommand(_ command: String) async throws
+      -> IMAPResponse
+    {
+      tagCounter += 1
+      let tag = String(format: "A%04d", tagCounter)
+      try Task.checkCancellation()
+      if command != "LOGOUT" && command != "NOOP" && !command.hasPrefix("LOGIN ") {
+        try await beforeMetadata?()
+      }
+      try await sendRaw(Data("\(tag) \(command)\r\n".utf8))
+      return try await readTaggedResponse(tag: tag)
+    }
+
+    func sendAppendCommand(
+      _ command: String, literal: Data, beforeInsert: (@Sendable () async throws -> Void)?
+    ) async throws -> IMAPResponse {
+      tagCounter += 1
+      let tag = String(format: "A%04d", tagCounter)
+      try Task.checkCancellation()
+      try await beforeMetadata?()
+      try await sendRaw(Data("\(tag) \(command)\r\n".utf8))
+      // Expect server continuation `+ ...` before sending literal bytes.
+      let cont = try await readLine()
+      guard cont.hasPrefix("+") else {
+        if cont.hasPrefix("\(tag) ") {
+          return parseTaggedLine(cont, tag: tag, allLines: [cont])
+        }
+        throw IMAPRelayError.commandFailed(command: "APPEND", response: cont)
+      }
+      var payload = literal
+      payload.append(contentsOf: [0x0D, 0x0A])
+      try Task.checkCancellation()
+      try await beforeInsert?()
+      try await sendRaw(payload)
+      return try await readTaggedResponse(tag: tag)
+    }
+
+    private func readTaggedResponse(tag: String) async throws -> IMAPResponse {
+      var lines: [String] = []
+      while true {
+        let line = try await readLine()
+        lines.append(line)
+        if line.hasPrefix("\(tag) ") {
+          return parseTaggedLine(line, tag: tag, allLines: lines)
+        }
+      }
+    }
+
+    private func parseTaggedLine(_ line: String, tag: String, allLines: [String]) -> IMAPResponse {
+      let rest = String(line.dropFirst(tag.count + 1))
+      let ok = rest.uppercased().hasPrefix("OK")
+      return IMAPResponse(ok: ok, statusLine: rest, fullText: allLines.joined(separator: "\n"))
+    }
+
   }
 #endif

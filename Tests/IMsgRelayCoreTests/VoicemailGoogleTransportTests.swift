@@ -12,6 +12,8 @@ private final class VoicemailInsertProtocol: URLProtocol, @unchecked Sendable {
     func increment() { lock.withLock { value += 1 } }
   }
   private static let counter = Counter()
+  private static let creations = Counter()
+  static var labelAttempts: Int { creations.count() }
   static var attempts: Int { counter.count() }
 
   override class func canInit(with request: URLRequest) -> Bool { true }
@@ -30,6 +32,10 @@ private final class VoicemailInsertProtocol: URLProtocol, @unchecked Sendable {
     case ("GET", "/gmail/v1/users/me/labels"):
       body =
         #"{"labels":[{"id":"voice","name":"Voicemail"},{"id":"custom","name":"Calls/Personal"}]}"#
+    case ("POST", "/gmail/v1/users/me/labels"):
+      Self.creations.increment()
+      status = 503
+      body = #"{"error":"Try again"}"#
     case ("POST", "/upload/gmail/v1/users/me/messages"):
       Self.counter.increment()
       status = 503
@@ -70,6 +76,21 @@ struct VoicemailGoogleTransportTests {
     await #expect(throws: GoogleOAuthError.self) {
       _ = try await other.ensureLabels(names: ["Voicemail"], clientID: "fixture")
     }
+    // Listing succeeds. Permission to create a missing label has since changed.
+    for permittedAttempts in 0...1 {
+      let labels = LiveGmailClient(
+        oauth: oauth, session: session, expectedMailbox: "synthetic@example.test",
+        beforeMetadata: {
+          guard VoicemailInsertProtocol.labelAttempts < permittedAttempts else {
+            throw CancellationError()
+          }
+        },
+        beforeInsert: { Issue.record("A label request must never reserve a delivery") })
+      await #expect(throws: CancellationError.self) {
+        _ = try await labels.ensureLabels(names: ["Missing"], clientID: "fixture")
+      }
+      #expect(VoicemailInsertProtocol.labelAttempts == permittedAttempts)
+    }
     let cancelled = LiveGmailClient(
       oauth: oauth, session: session, expectedMailbox: "synthetic@example.test",
       beforeInsert: { throw CancellationError() })
@@ -91,3 +112,44 @@ struct VoicemailGoogleTransportTests {
     #expect(VoicemailInsertProtocol.attempts == 1)
   }
 }
+
+#if canImport(Network)
+  private actor SyntheticIMAPChannel: IMAPCommandChannel {
+    var tagCounter = 0
+    var sent = [Data]()
+    var replies = ["A0001 OK", "A0002 OK", "+"]
+    var beforeMetadata: (@Sendable () async throws -> Void)?
+    func revoke() { beforeMetadata = { throw CancellationError() } }
+    func sendRaw(_ data: Data) { sent.append(data) }
+    func readLine() throws -> String {
+      guard !replies.isEmpty else { throw URLError(.badServerResponse) }
+      return replies.removeFirst()
+    }
+  }
+
+  extension VoicemailGoogleTransportTests {
+    @Test func imapRechecksAfterLoginBeforeEnvelopeAndAfterContinuation() async throws {
+      let command = "APPEND Voicemail {3}"
+      for stage in 1...3 {
+        let channel = SyntheticIMAPChannel()
+        _ = try await channel.sendCommand("LOGIN synthetic fixture")
+        if stage == 1 {
+          await channel.revoke()
+          await #expect(throws: CancellationError.self) {
+            _ = try await channel.sendCommand("CREATE Voicemail")
+          }
+        } else {
+          _ = try await channel.sendCommand("CREATE Voicemail")
+          if stage == 2 { await channel.revoke() }
+          await #expect(throws: CancellationError.self) {
+            _ = try await channel.sendAppendCommand(command, literal: Data("abc".utf8)) {
+              #expect(stage == 3)
+              throw CancellationError()
+            }
+          }
+        }
+        #expect(await channel.sent.count == stage)
+      }
+    }
+  }
+#endif
