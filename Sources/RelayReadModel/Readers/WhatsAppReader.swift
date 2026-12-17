@@ -32,6 +32,7 @@ struct WhatsAppReader: SQLiteAccessProbing {
 
   func probeAccess(for selection: MCPResourceSelection?) async throws -> TCCAuthorizationStatus {
     try requireLayoutSupport()
+    if selection?.exceedsLimit(for: .whatsapp) == true { return .restricted }
     let status = ReaderPrivacy.status([url])
     guard status == .authorized else { return status }
     _ = try open()
@@ -47,10 +48,14 @@ struct WhatsAppReader: SQLiteAccessProbing {
 
   func resources() async throws -> [MCPReaderResource] {
     try requireLayoutSupport()
+    let deadline = ContinuousClock.now.advanced(by: .milliseconds(900))
     let before = try ReaderPrivacy.snapshot([url, appInfo])
-    let store = try open()
-    let resources = try store.chats().map { MCPReaderResource(id: $0.id, title: $0.title) }
+    let store = try open(deadline: deadline)
+    let resources = try store.chats(deadline: deadline).map {
+      MCPReaderResource(id: $0.id, title: $0.title)
+    }
     try checkSnapshot(before)
+    guard ContinuousClock.now < deadline else { throw ReaderError.busy }
     return resources
   }
 
@@ -59,17 +64,21 @@ struct WhatsAppReader: SQLiteAccessProbing {
     guard try ReaderPrivacy.snapshot([url, appInfo]) == before else { throw ReaderError.busy }
   }
 
+  private func checkScope(_ request: MCPScopedReadRequest) throws {
+    guard request.source == .whatsapp, !request.selection.resourceIDs.isEmpty else {
+      throw ReaderError.denied
+    }
+    guard !request.selection.exceedsLimit(for: .whatsapp) else { throw ReaderError.tooLarge }
+  }
+
   private func selected(_ request: MCPScopedReadRequest) throws -> (
     WhatsAppStore, [Int64: WhatsAppChat]
   ) {
     try request.checkDeadline()
     let ids = request.selection.resourceIDs
-    guard request.source == .whatsapp, !ids.isEmpty, ids.count <= 250 else {
-      throw ReaderError.denied
-    }
     let store = try open(deadline: request.deadline)
     var selected = [Int64: WhatsAppChat]()
-    for chat in try store.chats(ids) where ids.contains(chat.id) {
+    for chat in try store.chats(ids, deadline: request.deadline) where ids.contains(chat.id) {
       selected[chat.key] = chat
     }
     return (store, selected)
@@ -78,6 +87,7 @@ struct WhatsAppReader: SQLiteAccessProbing {
   func page(_ request: MCPScopedReadRequest) async throws -> MCPScopedPage {
     try request.checkDeadline()
     try requireLayoutSupport()
+    try checkScope(request)
     let snapshot = try ReaderPrivacy.snapshot([url, appInfo])
     if let expected = request.snapshot, expected != snapshot {
       throw MCPErrorPayload.cursorInvalid()
@@ -131,6 +141,7 @@ struct WhatsAppReader: SQLiteAccessProbing {
     guard request.source == .whatsapp, request.selection.canReadContent,
       let key = WhatsAppStore.localKey(rawRecordKey)
     else { return nil }
+    try checkScope(request)
     let before = try ReaderPrivacy.snapshot([url, appInfo])
     let (store, chats) = try selected(request)
     let rows = try store.messages(
@@ -257,7 +268,11 @@ private struct WhatsAppStore {
         "ZMESSAGETYPE", "ZMEDIAITEM", "ZMESSAGESTATUS", "ZFLAGS", "ZPARENTMESSAGE",
       ])
     let metadata = try db.rows("SELECT Z_UUID FROM Z_METADATA LIMIT 2")
-    guard metadata.count == 1, let id = metadata.first?.string("Z_UUID"),
+    let primary = try db.rows(
+      "SELECT name,type FROM pragma_table_info('ZWACHATSESSION') WHERE pk>0 LIMIT 2")
+    guard primary.count == 1, primary.first?.string("name") == "Z_PK",
+      primary.first?.string("type")?.uppercased() == "INTEGER",
+      metadata.count == 1, let id = metadata.first?.string("Z_UUID"),
       let uuid = UUID(uuidString: id),
       try db.hasIndex("ZWAMESSAGE", prefix: ["ZCHATSESSION", "ZMESSAGEDATE"])
     else { throw ReaderError.unsupported }
@@ -292,22 +307,53 @@ private struct WhatsAppStore {
     Array(repeating: "?", count: count).joined(separator: ",")
   }
 
-  func chats(_ selected: Set<String>? = nil) throws -> [WhatsAppChat] {
-    let keys = selected?.compactMap(Self.localKey) ?? []
-    if selected != nil && keys.isEmpty { return [] }
-    let scope = selected == nil ? "" : "AND c.Z_PK IN (\(Self.placeholders(keys.count)))"
-    let rows = try db.rows(
+  private func chatRows(_ selected: Set<String>?) throws -> [ReaderRow] {
+    // Assistant reads only look up approved keys, even when discovery would overflow.
+    if let selected {
+      let keys = selected.compactMap(Self.localKey)
+      guard !keys.isEmpty else { return [] }
+      return try queryChats(
+        scope: "c.Z_PK IN (\(Self.placeholders(keys.count)))", bindings: keys.map(ReaderValue.int))
+    }
+
+    // For the local picker, advance by the last SQL row before discarding unsafe labels.
+    // Fail the whole refresh if more than 4,000 candidates survive the SQL filters.
+    var rows = [ReaderRow]()
+    var after: Int64 = 0
+    for _ in 0..<16 {
+      let batch = try queryChats(scope: "c.Z_PK > ?", bindings: [.int(after)])
+      rows += batch
+      if batch.count < 250 { return rows }
+      guard let key = batch.last?.int("Z_PK"), key > after else { throw ReaderError.invalid }
+      after = key
+    }
+    guard try queryChats(scope: "c.Z_PK > ?", bindings: [.int(after)], limit: 1).isEmpty
+    else { throw ReaderError.tooLarge }
+    return rows
+  }
+
+  private func queryChats(scope: String, bindings: [ReaderValue], limit: Int = 250) throws
+    -> [ReaderRow]
+  {
+    try db.rows(
       """
       SELECT c.Z_PK, c.ZSESSIONTYPE, c.ZCONTACTJID, c.ZPARTNERNAME
       FROM ZWACHATSESSION c
-      WHERE c.Z_PK > 0 \(scope) AND c.ZREMOVED = 0 AND c.ZHIDDEN = 0
+      WHERE \(scope) AND c.ZREMOVED = 0 AND c.ZHIDDEN = 0
         AND ((c.ZSESSIONTYPE = 0 AND c.ZFLAGS = 272) OR (c.ZSESSIONTYPE = 1 AND c.ZFLAGS = 256))
         AND length(CAST(c.ZCONTACTJID AS BLOB)) BETWEEN 1 AND 256
         AND length(CAST(c.ZPARTNERNAME AS BLOB)) BETWEEN 1 AND 1024
         AND EXISTS (SELECT 1 FROM ZWAMESSAGE m WHERE m.ZCHATSESSION = c.Z_PK AND \(eligibleMessage))
-      ORDER BY c.Z_PK LIMIT 250
-      """, keys.map(ReaderValue.int))
-    return rows.compactMap { row in
+      ORDER BY c.Z_PK LIMIT \(limit)
+      """, bindings)
+  }
+
+  func chats(_ selected: Set<String>? = nil, deadline: ContinuousClock.Instant) throws
+    -> [WhatsAppChat]
+  {
+    try chatRows(selected).compactMap { row in
+      try Task.checkCancellation()
+      guard ContinuousClock.now < deadline else { throw ReaderError.busy }
       guard let key = row.int("Z_PK"), let jid = row.string("ZCONTACTJID"),
         let name = row.string("ZPARTNERNAME"), let type = row.int("ZSESSIONTYPE")
       else { return nil }

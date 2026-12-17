@@ -252,7 +252,7 @@ extension AssistantEditorTests {
 extension AssistantEditorTests {
   @Test func resourceLimitsAllowRemovingOldSelectionsOrTurningOff() throws {
     let ids = Set((1...250).map { "id-\($0)" })
-    for source in [MCPSource.books, .podcasts, .mail] {
+    for source in [MCPSource.books, .podcasts, .mail, .whatsapp] {
       var draft = AssistantDraft()
       let fields: Set<String> =
         source == .books ? ["library"] : source == .podcasts ? ["saved"] : []

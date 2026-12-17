@@ -279,3 +279,86 @@ struct WhatsAppReaderTests {
     await #expect(throws: ReaderError.unsupported) { try await reader.resources() }
   }
 }
+
+extension WhatsAppReaderTests {
+  private func replaceChats(_ file: URL, count: Int) throws {
+    try ReaderFixture.database(
+      file,
+      """
+      DELETE FROM ZWAMESSAGE;
+      DELETE FROM ZWACHATSESSION;
+      WITH RECURSIVE chats(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM chats WHERE n<\(count))
+      INSERT INTO ZWACHATSESSION (Z_PK,ZSESSIONTYPE,ZCONTACTJID,ZPARTNERNAME)
+        SELECT n,0,'chat-'||n||'@lid','Chat '||n FROM chats;
+      INSERT INTO ZWAMESSAGE (Z_PK,ZCHATSESSION,ZSTANZAID,ZTEXT)
+        SELECT Z_PK,Z_PK,'message-'||Z_PK,'Message '||Z_PK FROM ZWACHATSESSION;
+      """)
+  }
+
+  @Test func discoverySeeksBeyondUnsafeLabelWithoutExpandingAccess() async throws {
+    let (file, reader) = try fixture()
+    defer {
+      try? FileManager.default.removeItem(at: file)
+      try? FileManager.default.removeItem(at: file.appendingPathExtension("plist"))
+    }
+    try replaceChats(file, count: 254)
+    try ReaderFixture.database(
+      file,
+      """
+      UPDATE ZWACHATSESSION SET ZPARTNERNAME='unsafe@lid' WHERE Z_PK=250;
+      UPDATE ZWACHATSESSION SET ZFLAGS=273 WHERE Z_PK=251;
+      UPDATE ZWAMESSAGE SET ZFLAGS=16777217 WHERE Z_PK=252;
+      UPDATE ZWAMESSAGE SET ZTEXT='Late marker' WHERE Z_PK=254;
+      """)
+    let choices = try await reader.resources()
+    let ids = Set(choices.map(\.id))
+    try #require(choices.count == 251 && ids.count == 251)
+    #expect(choices.prefix(249).map(\.title) == (1...249).map { "Chat \($0)" })
+    #expect(choices.suffix(2).map(\.title) == ["Chat 253", "Chat 254"])
+    let last = choices[250]
+    let late = ReaderFixture.request(.whatsapp, ids: [last.id], full: true, query: "Late marker")
+    let page = try await reader.page(late)
+    let record = try #require(page.records.first)
+    #expect(record.title == "Chat 254")
+    let detail = try await reader.read(rawRecordKey: record.rawRecordKey, request: late)
+    #expect(detail?.resourceID == last.id)
+    let early = ReaderFixture.request(
+      .whatsapp, ids: ids.subtracting([last.id]), full: true, query: "Late marker")
+    #expect(try await reader.page(early).records.isEmpty)
+    #expect(try await reader.read(rawRecordKey: record.rawRecordKey, request: early) == nil)
+    let first = ReaderFixture.request(.whatsapp, ids: [choices[0].id], full: true)
+    let firstPage = try await reader.page(first)
+    let firstKey = try #require(firstPage.records.first?.rawRecordKey)
+    #expect(try await reader.read(rawRecordKey: firstKey, request: late) == nil)
+    let oversized = ReaderFixture.request(.whatsapp, ids: ids, full: true)
+    #expect(await reader.status(for: oversized.selection) == .restricted)
+    await #expect(throws: ReaderError.tooLarge) { try await reader.page(oversized) }
+    await #expect(throws: ReaderError.tooLarge) {
+      try await reader.read(rawRecordKey: firstKey, request: oversized)
+    }
+  }
+
+  @Test func overflowingPickerRetainsBoundedAccessToSavedChoices() async throws {
+    let (file, reader) = try fixture(quoted: false)
+    defer {
+      try? FileManager.default.removeItem(at: file)
+      try? FileManager.default.removeItem(at: file.appendingPathExtension("plist"))
+    }
+    try replaceChats(file, count: 4000)
+    let choices = try await reader.resources()
+    try #require(choices.count == 4000)
+    let saved = ReaderFixture.request(.whatsapp, ids: [choices[3999].id])
+    try ReaderFixture.database(
+      file,
+      """
+      INSERT INTO ZWACHATSESSION (Z_PK,ZSESSIONTYPE,ZCONTACTJID,ZPARTNERNAME)
+        VALUES (9000,0,'extra@lid','Unapproved');
+      INSERT INTO ZWAMESSAGE (Z_PK,ZCHATSESSION,ZSTANZAID,ZTEXT)
+        VALUES (9000,9000,'extra','Unapproved');
+      """)
+    await #expect(throws: ReaderError.tooLarge) { try await reader.resources() }
+    let page = try await reader.page(saved)
+    #expect(page.records.map(\.title) == ["Chat 4000"])
+    #expect(page.nextCursor == nil)
+  }
+}

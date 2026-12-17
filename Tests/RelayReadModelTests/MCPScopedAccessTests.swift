@@ -375,13 +375,14 @@ extension MCPScopedAccessTests {
 extension MCPScopedAccessTests {
   @Test("Limits apply to each selected collection independently on both transports")
   func selectionLimits() throws {
-    let store = try store([.mail, .books, .podcasts])
+    let store = try store([.mail, .books, .podcasts, .whatsapp])
     defer { try? FileManager.default.removeItem(at: store.fileURL) }
     let ids = Set((1...250).map { "id-\($0)" })
     let selections: [MCPSource: MCPResourceSelection] = [
       .books: .init(resourceIDs: ids, fields: ["library"]),
       .podcasts: .init(resourceIDs: ids, fields: ["saved"]),
       .mail: .init(resourceIDs: ids),
+      .whatsapp: .init(resourceIDs: ids),
     ]
     for assistant in [identity, MCPAssistantIdentity.remote(deviceID: "mac", grantID: "grant")] {
       let accepted = try store.setSelections(selections, for: assistant)

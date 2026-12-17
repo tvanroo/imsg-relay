@@ -41,7 +41,8 @@ final class RelayViewModel: ObservableObject {
   var googleStoreAvailable = false
   var googleStopping = false
   @Published var changingGoogleSwitch = false
-  var startingPrimary = false
+  @Published var startingPrimary = false
+  var primarySourceWait = PrimarySourceWait()
   private(set) var configReadable = true
   private(set) var multiConfigReadable = true
   let primaryPauseKey = "MacRelayPrimaryGooglePaused"

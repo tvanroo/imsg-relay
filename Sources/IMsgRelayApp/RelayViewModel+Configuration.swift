@@ -11,6 +11,29 @@ import SwiftUI
   import Photos
 #endif
 
+/// Only an attempted start with no permitted sources can be resumed by a settings edit.
+/// The caller supplies the primary configuration after applying the current route rules.
+struct PrimarySourceWait {
+  private(set) var pending = false
+
+  private func hasSource(_ delivery: RelayConfig) -> Bool {
+    delivery.relayIMessages || delivery.relaySMS || delivery.enableContactEnrichmentSync
+  }
+
+  mutating func check(_ delivery: RelayConfig) -> Bool {
+    pending = !hasSource(delivery)
+    return !pending
+  }
+
+  func shouldRetry(_ delivery: RelayConfig, signedIn: Bool, authenticating: Bool, paused: Bool)
+    -> Bool
+  {
+    pending && signedIn && !authenticating && !paused && hasSource(delivery)
+  }
+
+  mutating func cancel() { pending = false }
+}
+
 extension RelayViewModel {
   // Capture the original primary IDs before saving any routing edits. If the
   // inventory is locked, allow unrelated accounts to run and retry on save.
@@ -45,6 +68,17 @@ extension RelayViewModel {
         Task {
           guard self.config == updated else { return }
           await relayService.updateConfig(self.primaryDeliveryConfig)
+        }
+      } else if primarySourceWait.pending {
+        let generation = primaryGeneration
+        Task {
+          // Re-evaluate the latest filters and route policy after rapid edits.
+          guard generation == primaryGeneration,
+            primarySourceWait.shouldRetry(
+              primaryDeliveryConfig, signedIn: isSignedIn, authenticating: isAuthenticating,
+              paused: isPaused)
+          else { return }
+          await startRelayIfPossible()
         }
       }
       appendEvent(.info, "Messages relay settings saved")

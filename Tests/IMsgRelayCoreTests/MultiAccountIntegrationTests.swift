@@ -1,8 +1,10 @@
 import Foundation
 import IMsgCore
+import RelayCore
 import SQLite
 import SQLite3
 import Testing
+import os
 
 @testable import IMsgRelayCore
 
@@ -310,5 +312,110 @@ struct MultiAccountIntegrationTests {
     ) async throws -> GooglePersonRecord {
       try unexpected()
     }
+  }
+}
+
+extension MultiAccountIntegrationTests {
+  @Test(
+    "Dry run keeps the first-enable baseline through a skipped row and replays under current filters",
+    arguments: [false, true])
+  func dryRunCursor(changeFilter: Bool) async throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanUp() }
+    let ledger = try RelayStore(path: ":memory:")
+    let gmail = Mailbox(name: "home", failing: nil)
+    var settings = GoogleDestination.defaultConfig
+    settings.userEmail = "home@example.com"
+    settings.oauthClientID = "home"
+    settings.rootLabel = "home"
+    settings.setMessagesEnabled(true)
+    settings.sameSenderBatchWindowSeconds = 0
+    settings.includedChatIdentifiers = ["selected"]
+    settings.dryRun = true
+    let observed = OSAllocatedUnfairLock(initialState: [RelayActivityEvent.Level]())
+    let service = RelayService(
+      messageStore: try MessageStore(
+        path: fixture.directory.appendingPathComponent("chat.db").path),
+      relayStore: ledger, gmailClient: gmail, peopleClient: NoContacts(),
+      contactsDirectory: InMemoryContactsDirectory(cards: []), config: settings
+    ) { event in
+      if event.level == .relayed || event.level == .skipped {
+        observed.withLock { $0.append(event.level) }
+      }
+    }
+    await service.start()
+    do {
+      // Row 1 predates activation. The first start must still establish that baseline.
+      try await eventually { try ledger.lastProcessedRowID() == 1 }
+      try fixture.insert(2)
+      try fixture.insert(3, chat: 2)
+      try await eventually { observed.withLock { $0 == [.relayed, .skipped] } }
+      // Synchronize with the actor after the skip notification and its checkpoint.
+      if changeFilter { await service.setPaused(true) }
+      let before = await service.runningState()
+      #expect(before.paused == changeFilter)
+      #expect(try ledger.lastProcessedRowID() == 1)
+      #expect(await gmail.deliveries.isEmpty)
+      #expect(try ledger.statsSnapshot().totalRelayedMessages == 0)
+
+      settings.dryRun = false
+      if changeFilter { settings.includedChatIdentifiers = ["other"] }
+      await service.updateConfig(settings)
+      if changeFilter {
+        await service.handleSystemWake()
+        let paused = await service.runningState()
+        #expect(paused.paused)
+        #expect(try ledger.lastProcessedRowID() == 1)
+        #expect(await gmail.deliveries.isEmpty)
+        await service.setPaused(false)
+      }
+      try await eventually { try ledger.lastProcessedRowID() == 3 }
+    } catch {
+      await service.stop()
+      throw error
+    }
+    await service.stop()
+    let delivered = await gmail.deliveries
+    #expect(delivered.map(\.guid) == [changeFilter ? "test-3" : "test-2"])
+  }
+
+  @Test("The last route restriction must clear and manual pause must be resumed before replay")
+  func routeReopenRespectsPause() async throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanUp() }
+    let account = try fixture.account("home", wholeChat: true)
+    let service = account.service
+    var settings = await service.config
+    let route = CopyRoute(from: .messages, to: .google("home"))
+    var routes = MultiRelayConfig(messagesGmailEnabled: true)
+    try await service.startFromNow()
+    do {
+      await service.setPaused(true)
+      routes.routePolicy.sourceRefusals.insert(route)
+      routes.routePolicy.destinationRefusals.insert(route)
+      await service.updateConfig(settings.limitedByRoutes(routes, accountID: "home"))
+      try fixture.insert(2)
+      try fixture.insert(3, chat: 2)
+      settings.includedChatIdentifiers = ["other"]
+      routes.routePolicy.sourceRefusals.remove(route)
+      await service.updateConfig(settings.limitedByRoutes(routes, accountID: "home"))
+      let stillBlocked = await service.config
+      #expect(!stillBlocked.hasMessageSource)
+      routes.routePolicy.destinationRefusals.remove(route)
+      await service.updateConfig(settings.limitedByRoutes(routes, accountID: "home"))
+      await service.handleSystemWake()
+      let state = await service.runningState()
+      #expect(state.paused)
+      #expect(try account.state.lastProcessedRowID() == 1)
+      #expect(await account.gmail.deliveries.isEmpty)
+      await service.setPaused(false)
+      try await eventually { try account.state.lastProcessedRowID() == 3 }
+    } catch {
+      await service.stop()
+      throw error
+    }
+    await service.stop()
+    let delivered = await account.gmail.deliveries
+    #expect(delivered.map(\.guid) == ["test-3"])
   }
 }

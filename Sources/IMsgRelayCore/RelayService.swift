@@ -224,6 +224,9 @@ extension RelayService {
   }
 
   private func checkpoint(through row: Int64) {
+    // After first activation, a preview must leave the durable cursor untouched.
+    // A later filtered or duplicate row would otherwise skip earlier previewed mail.
+    guard !config.dryRun else { return }
     failedRows.remove(row)
     if failedRows.isEmpty { resetRecovery() }
     highestProcessedRow = max(row, highestProcessedRow)
@@ -382,7 +385,7 @@ extension RelayService {
       if ok { failedRows.remove(message.rowID) } else { failedRows.insert(message.rowID) }
     }
     if !ok { scheduleRecovery() }
-    if ok && !config.dryRun, let last = messages.map(\.rowID).max() {
+    if ok, let last = messages.map(\.rowID).max() {
       checkpoint(through: last)
     }
   }

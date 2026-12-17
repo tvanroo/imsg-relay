@@ -27,7 +27,7 @@ public struct MCPResourceSelection: Codable, Equatable, Sendable {
 
   public static func limit(for source: MCPSource) -> Int? {
     switch source {
-    case .books, .mail, .podcasts: maximumSelectedResources
+    case .books, .mail, .podcasts, .whatsapp: maximumSelectedResources
     default: nil
     }
   }

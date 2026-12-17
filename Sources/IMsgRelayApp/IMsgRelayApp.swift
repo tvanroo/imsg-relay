@@ -150,7 +150,7 @@ struct IMsgRelayApp: App {
         ) {
           vm.togglePause()
         }
-        .disabled(!vm.isSignedIn || !vm.multiConfig.messagesGmailEnabled)
+        .disabled(vm.startingPrimary || !vm.isSignedIn || !vm.multiConfig.messagesGmailEnabled)
 
         Button("Sync Primary Contacts Now") {
           vm.runContactsSync(dryRun: false)

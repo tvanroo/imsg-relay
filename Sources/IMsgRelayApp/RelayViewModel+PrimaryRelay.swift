@@ -99,9 +99,7 @@ extension RelayViewModel {
     guard configReadable, multiConfigReadable, !isRelayRunning, !startingPrimary, !googleStopping,
       multiConfig.messagesGmailEnabled
     else { return }
-    let effective = primaryDeliveryConfig
-    guard effective.relayIMessages || effective.relaySMS || effective.enableContactEnrichmentSync
-    else {
+    guard primarySourceWait.check(primaryDeliveryConfig) else {
       statusMessage = "No permitted flows"
       return
     }
@@ -125,7 +123,14 @@ extension RelayViewModel {
       }
     #endif
     do {
-      guard generation == primaryGeneration, multiConfig.messagesGmailEnabled else { return }
+      guard generation == primaryGeneration, multiConfig.messagesGmailEnabled, !isPaused,
+        !googleStopping
+      else { return }
+      // The source may have been turned back off while checking sign-in.
+      guard primarySourceWait.check(primaryDeliveryConfig) else {
+        statusMessage = "No permitted flows"
+        return
+      }
       let dbPath = config.messagesDBPath ?? MessageStore.defaultPath
       let msgStore = try MessageStore(path: dbPath)
       let rStore = try RelayStore()
@@ -175,6 +180,7 @@ extension RelayViewModel {
   }
 
   func stopRelay() async {
+    primarySourceWait.cancel()
     primaryGeneration = UUID()
     backfillTask?.cancel()
     let service = relayService
@@ -187,7 +193,9 @@ extension RelayViewModel {
   }
 
   func togglePause() {
-    guard multiConfig.messagesGmailEnabled else { return }
+    // A worker may already exist while its start is still awaiting registration.
+    // A second Start click must not persist a pause for the next launch.
+    guard multiConfig.messagesGmailEnabled, !startingPrimary else { return }
     guard let service = relayService else {
       isPaused = false
       UserDefaults.standard.set(false, forKey: primaryPauseKey)

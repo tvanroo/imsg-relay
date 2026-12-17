@@ -176,7 +176,7 @@ extension MessagesRelaySectionView {
               vm.togglePause()
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!vm.isSignedIn || !vm.multiConfig.messagesGmailEnabled)
+            .disabled(vm.startingPrimary || !vm.isSignedIn || !vm.multiConfig.messagesGmailEnabled)
 
             if vm.isRelayRunning {
               Button("Stop") {
