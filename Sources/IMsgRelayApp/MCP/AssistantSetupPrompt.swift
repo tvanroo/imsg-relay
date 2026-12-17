@@ -158,6 +158,7 @@ enum AssistantSetupPrompt {
         with OAuth and PKCE. Keep the full Server URL for OAuth. Never browse it.
         \(link.address)
         If chat can’t add it, give one verified step for this app’s custom MCP settings and show the URL alone.
+        Don’t switch apps or guess menus. If unsure, ask which app and device I use.
         I’ll choose Confirm Mac and finish in the browser. No manual code entry for OAuth.
         Built-in private exchange only (before \(deadline.ISO8601Format())): \(request.pairCode)
         After private exchange, use only \(endpoint) for MCP. Never repeat the code, use it as a token or exchange it manually.

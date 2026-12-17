@@ -60,6 +60,7 @@ struct BrowserSetupTests {
     #expect(prompt.contains("Keep the full Server URL for OAuth"))
     #expect(prompt.contains("/docs → setupInfo.connection"))
     #expect(prompt.contains("this app’s custom MCP settings"))
+    #expect(prompt.contains("Don’t switch apps or guess menus"))
     #expect(prompt.utf8.count < 1100)
     #expect(prompt.contains("After private exchange, use only \(server) for MCP"))
     #expect(!setup.address.contains(request.pairCode))
