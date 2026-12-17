@@ -2,7 +2,7 @@ import Foundation
 
 /// Local snapshot of played and saved episodes. No network lookups or media playback.
 /// The saved flag and auto-suggested episodes are not evidence of Playing Next membership.
-struct PodcastsReader: MCPScopedSourceReading {
+struct PodcastsReader: SQLiteAccessProbing {
   private static let windowSize = 250
   private let library: URL
   private let cache: URL
@@ -16,8 +16,26 @@ struct PodcastsReader: MCPScopedSourceReading {
     cache = group.appendingPathComponent("Library/Cache/Assets/TTML", isDirectory: true)
   }
 
-  func status() async -> TCCAuthorizationStatus {
-    ReaderPrivacy.status([library])
+  func probeAccess(for selection: MCPResourceSelection?) async throws -> TCCAuthorizationStatus {
+    if let selection {
+      guard !selection.resourceIDs.isEmpty, !selection.exceedsLimit(for: .podcasts),
+        selection.fields.isSubset(of: LiveScopedReaders.fields(for: .podcasts))
+      else { return .restricted }
+    }
+    let status = ReaderPrivacy.status([library])
+    guard status == .authorized else { return status }
+    let deadline = min(MCPReadBudget.cutoff, .now.advanced(by: .milliseconds(200)))
+    let snapshot = try ReaderPrivacy.snapshot([library])
+    let db = try ReadOnlyStore(library, deadline: deadline)
+    let schema = try Schema(db)
+    if let selection {
+      // Discovery must not read episodes or open the optional transcript cache.
+      try schema.requireActivity(db, fields: selection.fields)
+      let shows = try schema.shows(db, selected: selection.resourceIDs, deadline: deadline)
+      guard !shows.isEmpty else { return .restricted }
+    }
+    guard try ReaderPrivacy.snapshot([library]) == snapshot else { throw ReaderError.busy }
+    return .authorized
   }
 
   func resources() async throws -> [MCPReaderResource] {
@@ -87,8 +105,8 @@ struct PodcastsReader: MCPScopedSourceReading {
       selection.fields.isSubset(of: LiveScopedReaders.fields(for: .podcasts))
     else { throw ReaderError.denied }
     let snapshot = try ReaderPrivacy.snapshot([library])
-    if let supplied = request.snapshot, supplied != snapshot {
-      throw MCPErrorPayload.cursorInvalid()
+    if request.cursor != nil || request.snapshot != nil {
+      guard request.snapshot == snapshot else { throw MCPErrorPayload.cursorInvalid() }
     }
     let db = try ReadOnlyStore(library, deadline: request.deadline)
     let schema = try Schema(db)
@@ -170,12 +188,14 @@ struct PodcastsReader: MCPScopedSourceReading {
     guard try db.hasIndex("ZMTEPISODE", prefix: ["ZSTORETRACKID"]) else { return nil }
     try db.require("ZMTEPISODE", columns: ["ZCURRENTMEDIAENCLOSURE"])
     try db.require("ZMTMEDIAENCLOSURE", columns: ["Z_PK", "ZTRANSCRIPTIDENTIFIER"])
+    try Schema.requireIdentity(db, table: "ZMTMEDIAENCLOSURE")
     let visibility = try Schema.visibility(db, table: "ZMTMEDIAENCLOSURE", alias: "m")
     let rows = try db.rows(
       """
       SELECT e.Z_PK AS episode, m.ZTRANSCRIPTIDENTIFIER AS token
       FROM ZMTEPISODE e LEFT JOIN ZMTMEDIAENCLOSURE m
       ON m.Z_PK = e.ZCURRENTMEDIAENCLOSURE AND \(visibility)
+        AND typeof(e.ZCURRENTMEDIAENCLOSURE) = 'integer' AND e.ZCURRENTMEDIAENCLOSURE > 0
       WHERE e.ZSTORETRACKID = ? LIMIT 2
       """, [.int(track)])
     guard rows.count == 1, rows[0].int("episode") == id, let token = rows[0].string("token"),
@@ -215,15 +235,20 @@ extension PodcastsReader {
       try db.require("ZMTPODCAST", columns: ["Z_PK", "ZUUID", "ZTITLE", "ZSTORECOLLECTIONID"])
       try db.require(
         "ZMTEPISODE", columns: ["Z_PK", "ZTITLE", "ZPODCASTUUID", "ZGUID", "ZSTORETRACKID"])
-      let primary = try db.rows(
-        "SELECT name,type FROM pragma_table_info('ZMTPODCAST') WHERE pk>0 LIMIT 2")
-      guard primary.count == 1, primary.first?.string("name") == "Z_PK",
-        primary.first?.string("type")?.uppercased() == "INTEGER",
-        try db.hasIndex("ZMTPODCAST", prefix: ["ZUUID"])
-      else { throw ReaderError.unsupported }
+      try Self.requireIdentity(db, table: "ZMTPODCAST")
+      try Self.requireIdentity(db, table: "ZMTEPISODE")
+      guard try db.hasIndex("ZMTPODCAST", prefix: ["ZUUID"]) else { throw ReaderError.unsupported }
       episodeColumns = try db.columns("ZMTEPISODE")
       episodeVisibility = try Self.visibility(db, table: "ZMTEPISODE", alias: "e")
       showVisibility = try Self.visibility(db, table: "ZMTPODCAST", alias: "p")
+    }
+
+    static func requireIdentity(_ db: ReadOnlyStore, table: String) throws {
+      let primary = try db.rows(
+        "SELECT name,type FROM pragma_table_info(?) WHERE pk>0 LIMIT 2", [.text(table)])
+      guard primary.count == 1, primary.first?.string("name") == "Z_PK",
+        primary.first?.string("type")?.uppercased() == "INTEGER"
+      else { throw ReaderError.unsupported }
     }
 
     static func visibility(_ db: ReadOnlyStore, table: String, alias: String) throws -> String {
@@ -306,13 +331,10 @@ extension PodcastsReader {
       return result
     }
 
-    func episodes(
-      _ db: ReadOnlyStore, shows: [String], fields: Set<String>, seek: Seek, detailID: Int64?
-    ) throws -> [ReaderRow] {
+    func requireActivity(_ db: ReadOnlyStore, fields: Set<String>) throws {
       let playback = fields.contains("playback")
       let saved = fields.contains("saved")
       guard playback || saved else { throw ReaderError.unsupported }
-      guard !shows.isEmpty else { return [] }
       if playback {
         guard episodeColumns.isSuperset(of: ["ZLASTDATEPLAYED", "ZPLAYHEAD"]),
           try db.hasIndex("ZMTEPISODE", prefix: ["ZLASTDATEPLAYED"])
@@ -323,6 +345,15 @@ extension PodcastsReader {
           try db.hasIndex("ZMTEPISODE", prefix: ["ZLASTBOOKMARKEDDATE"])
         else { throw ReaderError.unsupported }
       }
+    }
+
+    func episodes(
+      _ db: ReadOnlyStore, shows: [String], fields: Set<String>, seek: Seek, detailID: Int64?
+    ) throws -> [ReaderRow] {
+      try requireActivity(db, fields: fields)
+      guard !shows.isEmpty else { return [] }
+      let playback = fields.contains("playback")
+      let saved = fields.contains("saved")
       let playedDate = "e.ZLASTDATEPLAYED"
       let savedDate = "e.ZLASTBOOKMARKEDDATE"
       let validDate = { (date: String) in

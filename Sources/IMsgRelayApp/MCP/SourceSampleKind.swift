@@ -24,6 +24,7 @@ enum SourceSampleKind: String, Sendable, Hashable {
     switch source {
     case .books:
       if fields.contains("library") { choices.append(.library) }
+      if resource.requiredField == "library" { return choices }
       if fields.contains("highlights") { choices.append(.highlights) }
       if fields.contains("notes") { choices.append(.notes) }
     case .podcasts:

@@ -312,3 +312,93 @@ extension BooksReaderTests {
     }
   }
 }
+
+extension BooksReaderTests {
+  @Test(
+    "Discovery requires a current eligible selection, even when another book has the same title")
+  func scopedDiscovery() async throws {
+    let fixture = try Fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.documents) }
+    let reader = fixture.reader
+    let ids = try await fixture.resources().map(\.id)
+    let first = MCPResourceSelection(resourceIDs: [ids[0]], fields: ["library"])
+    let both = MCPResourceSelection(resourceIDs: Set(ids), fields: ["notes"])
+    #expect(await reader.status(for: first) == .authorized)
+    #expect(await reader.status(for: both) == .authorized)
+    let oversized = MCPResourceSelection(
+      resourceIDs: Set((1...251).map { "\($0)-unavailable-none" }), fields: ["library"])
+    #expect(await reader.status(for: oversized) == .restricted)
+    try ReaderFixture.database(
+      fixture.library, "UPDATE ZBKLIBRARYASSET SET ZISLOCKED=1 WHERE Z_PK=1;")
+    #expect(await reader.status(for: first) == .restricted)
+    #expect(await reader.status(for: both) == .authorized)
+    try ReaderFixture.database(
+      fixture.library, "UPDATE ZBKLIBRARYASSET SET ZASSETID='new' WHERE Z_PK=2;")
+    #expect(await reader.status(for: both) == .restricted)
+    try ReaderFixture.database(fixture.library, "PRAGMA user_version=7;")
+    #expect(await reader.status() == .restricted)
+  }
+
+  @Test(
+    "Annotation access requires a matching store, while approved library titles remain readable")
+  func partialStoreAccess() async throws {
+    let fixture = try Fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.documents) }
+    let reader = fixture.reader
+    let ids = Set(try await fixture.resources().map(\.id))
+    let annotations = ReaderFixture.request(.books, ids: ids, fields: ["notes"], full: true)
+    let mixed = ReaderFixture.request(.books, ids: ids, fields: ["library", "notes"], full: true)
+    let note = try #require(try await reader.page(annotations).records.first)
+    try ReaderFixture.database(
+      fixture.annotations, "UPDATE Z_METADATA SET Z_UUID='00000000-0000-4000-8000-000000000003';")
+    for missing in [false, true] {
+      if missing { try FileManager.default.removeItem(at: fixture.annotations) }
+      #expect(await reader.status(for: annotations.selection) == .restricted)
+      #expect(await reader.status(for: mixed.selection) == .authorized)
+      let titles = try await reader.page(mixed)
+      #expect(titles.records.count == 2)
+      #expect(titles.records.allSatisfy { $0.rawRecordKey.hasPrefix("0.") })
+      if !missing {
+        #expect(try await reader.read(rawRecordKey: note.rawRecordKey, request: mixed) == nil)
+      }
+    }
+  }
+
+  @Test(
+    "A second annotation database invalidates a queued reply without changing the original file")
+  func verifyActiveAnnotationStore() async throws {
+    let fixture = try Fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.documents) }
+    let ids = Set(try await fixture.resources().map(\.id))
+    let mixed = ReaderFixture.request(.books, ids: ids, fields: ["library", "notes"], full: true)
+    let checks = MCPAuthorizationChecks()
+    let page = try await MCPReadBudget.$checks.withValue(checks) {
+      try await fixture.reader.page(mixed)
+    }
+    #expect(page.records.count == 4)
+    try await checks.verifyInputs()
+    let duplicate = fixture.annotations.deletingLastPathComponent().appendingPathComponent(
+      "AEAnnotation_v2.sqlite")
+    try FileManager.default.copyItem(at: fixture.annotations, to: duplicate)
+    await #expect(throws: MCPErrorPayload.serviceUnavailable()) { try await checks.verifyInputs() }
+    #expect(try await fixture.reader.page(mixed).records.count == 2)
+  }
+}
+
+extension BooksReaderTests {
+  @Test func reusedRowRequiresANewSelectionAndDoesNotBlockOtherBooks() async throws {
+    let fixture = try Fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.documents) }
+    let old = try await fixture.resources().map(\.id)
+    try ReaderFixture.database(
+      fixture.library, "UPDATE ZBKLIBRARYASSET SET ZASSETID='new' WHERE Z_PK=1;")
+    let current = try await fixture.resources().map(\.id)
+    let titles = ReaderFixture.request(.books, ids: Set(old), fields: ["library"])
+    let stillApproved = try await fixture.reader.page(titles)
+    #expect(stillApproved.records.map(\.resourceID) == [old[1]])
+    let added = ReaderFixture.request(.books, ids: Set(old + current), fields: ["library"])
+    #expect(await fixture.reader.status(for: added.selection) == .authorized)
+    let result = try await fixture.reader.page(added)
+    #expect(Set(result.records.compactMap(\.resourceID)) == Set(current))
+  }
+}

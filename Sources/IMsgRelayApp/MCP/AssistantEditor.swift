@@ -337,6 +337,8 @@ private struct AssistantSourcePicker: View {
       if let hint = draft.selectionHint(for: source) {
         Text(hint).font(.caption).foregroundStyle(.secondary)
       }
+      let books = BookAccessChoices(source: source, catalog: catalog ?? [], selection: selection)
+      let choices = books.items
       let missing = selection.map { !$0.resourceIDs.isSubset(of: choices.map(\.id)) } ?? false
       if loading {
         ProgressView("Checking available choices…")
@@ -368,10 +370,23 @@ private struct AssistantSourcePicker: View {
                   || (source == .safari && missing
                     && selection?.fields.contains(item.requiredField ?? "") != true)
               )
+            if source == .books, item.requiredField == "library", let selection,
+              selection.resourceIDs.contains(item.id),
+              !selection.fields.isDisjoint(with: ["notes", "highlights"])
+            {
+              BookAccessNotice(
+                title: item.title, canUpdate: books.replacements[item.id] != nil,
+                fields: selection.fields
+              ) {
+                guard var current = draft.selections[.books] else { return }
+                books.replace(item.id, in: &current)
+                draft.selections[.books] = current
+              }
+            }
           }
         }
       }
-      if let catalog, !loading, error == nil, missing {
+      if catalog != nil, !loading, error == nil, missing {
         Text(
           source == .safari
             ? "Some Safari choices are unavailable. Refresh or remove them before adding a new category."
@@ -379,12 +394,15 @@ private struct AssistantSourcePicker: View {
         )
         .foregroundStyle(.orange)
         Button("Remove unavailable selections") {
-          draft.removeUnavailableResources(for: source, catalog: catalog)
+          draft.removeUnavailableResources(for: source, catalog: choices)
         }
       }
       if let saved, catalog != nil, error == nil, !saved.exceedsLimit(for: source) {
         SourceReadinessSelectionCheck(
-          source: source, selection: saved, choices: choices, contactsAllowed: contactsAllowed)
+          source: source, selection: saved,
+          choices: BookAccessChoices(source: source, catalog: catalog ?? [], selection: saved)
+            .items,
+          contactsAllowed: contactsAllowed)
       }
     }
     .font(.callout).padding(.vertical, 8)

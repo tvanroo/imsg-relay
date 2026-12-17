@@ -31,6 +31,10 @@ For a new remote assistant, open **Connections → Cloud Bridge** and choose **C
 
 For each assistant, you can share up to 250 Mail mailboxes, 250 Books titles and 250 Podcasts shows. Filter a long list by name or choose **Selected only** to review what’s shared. At the limit, deselect an item before adding another. If the list fails to load, your saved choices stay in place. Choose **Off** to stop sharing a source.
 
+**Books.** If Books replaces its notes library, previously approved book details stay available. Open **Customize Books** and review the affected title. Choose whether to allow the current notes or highlights, then **Save access**. If the notes are still syncing, open Books and refresh the list when it finishes.
+
+**Podcasts.** If none of the selected shows are available, the assistant stops listing Podcasts. Refresh the show list and review your choices. Missing or ambiguous transcripts do not prevent access to approved episode details.
+
 Restart a local assistant if prompted. For remote changes, wait for Cloud Bridge to confirm the save. To test a selection, reopen the editor and expand **Customize** for that source. Under **Check saved access**, test one approved item on this Mac. The check sends nothing to the assistant.
 
 ## Source availability

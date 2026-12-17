@@ -5,7 +5,7 @@ import Testing
 
 @Suite("Podcasts source")
 struct PodcastsReaderTests {
-  private final class Library {
+  final class Library {
     let group: URL
     let db: URL
     let file: URL
@@ -178,6 +178,10 @@ extension PodcastsReaderTests {
     let cursor = try #require(page.nextCursor)
     let more = ReaderFixture.request(
       .podcasts, ids: ids, fields: fields, cursor: cursor, snapshot: page.snapshot)
+    await #expect(throws: MCPErrorPayload.cursorInvalid()) {
+      try await reader.page(
+        ReaderFixture.request(.podcasts, ids: ids, fields: fields, cursor: cursor))
+    }
     let next = try await reader.page(more)
     #expect(next.records.map(\.title) == ["Waves"])
     #expect(next.nextCursor == nil)
@@ -223,6 +227,16 @@ extension PodcastsReaderTests {
     #expect(try await transcript(noTranscript) == nil)
     let search = ReaderFixture.request(.podcasts, ids: ids, fields: fields, query: "Ocean")
     #expect(try await reader.page(search).records.isEmpty)
+    for id in [0, -1, 1] {
+      try ReaderFixture.database(
+        library.db,
+        """
+        UPDATE ZMTEPISODE SET ZCURRENTMEDIAENCLOSURE=\(id) WHERE Z_PK=1;
+        UPDATE ZMTMEDIAENCLOSURE SET Z_PK=\(id);
+        """)
+      let text = try await transcript(full)
+      #expect(text == (id == 1 ? "Ocean currents" : nil))
+    }
     try ReaderFixture.database(library.db, "UPDATE ZMTEPISODE SET ZSTORETRACKID=23 WHERE Z_PK=6;")
     #expect(try await transcript(full) == nil)
   }
@@ -338,7 +352,7 @@ extension PodcastsReaderTests {
     await #expect(throws: ReaderError.unsupported) { try await reader.resources() }
   }
 
-  private static func xml(_ cues: String) -> Data {
+  static func xml(_ cues: String) -> Data {
     Data(
       """
       <?xml version="1.0" encoding="UTF-8"?>
