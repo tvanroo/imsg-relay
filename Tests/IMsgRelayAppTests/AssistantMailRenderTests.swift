@@ -41,6 +41,20 @@ struct AssistantMailRenderTests {
     let routes = try await store.routes()
     #expect(routes.map(\.sender) == [sender])
     #expect(model.assistantMailRows().first?.status == "On")
+    let target = try #require(model.assistantRoleTargets["local/" + HarnessID.codexCLI.rawValue])
+    let changed = await model.saveAssistantRole(target, "Travel planner")
+    #expect(changed)
+    let current = try #require(try await store.routes().first)
+    #expect(current.id == routes.first?.id)
+    #expect(current.recipientRole == "Travel planner")
+    #expect(model.mailSettings.flows == selected.flows)
+    #expect(
+      model.mailSettings.send == selected.send && model.mailSettings.receive == selected.receive)
+    let stale = await model.saveAssistantRole(target, "Stale role")
+    #expect(!stale)
+    let updatedTarget = try #require(model.assistantRoleTargets[target.connection.hubID])
+    let cleared = await model.saveAssistantRole(updatedTarget, "")
+    #expect(cleared && model.mailSettings == selected)
     if let path = ProcessInfo.processInfo.environment["MR_ASSISTANT_MAIL_UI"] {
       let directory = URL(fileURLWithPath: path, isDirectory: true)
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -114,8 +128,14 @@ struct AssistantMailRenderTests {
     #expect(AssistantDirectory.filtered(rows, scope: .all, query: " ").count == 2)
     guard let path = ProcessInfo.processInfo.environment["MR_ASSISTANT_MAIL_UI"] else { return }
     for dark in [false, true] {
+      let target = AssistantRoleTarget(
+        connection: MessageConnection(
+          id: .remote(deviceID: "example", grantID: "test"), hubID: "cloud/test",
+          name: "Cloud assistant", supportsSend: true, supportsReceive: true),
+        role: "Travel planner")
       let directory = AssistantDirectory(
         rows: rows, messaging: ["cloud/test": "Off"],
+        roles: ["cloud/test": target], saveRole: { _, _ in true },
         query: .constant(""), scope: .constant(.all), position: .constant(nil), open: { _ in })
       try render(
         directory, dark: dark,

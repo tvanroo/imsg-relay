@@ -68,6 +68,7 @@ struct MCPAssistantMailToolTests {
     #expect(try await tools(from) == ["assistant_routes", "assistant_send"])
     #expect(try await tools(to) == ["assistant_inbox", "assistant_ack"])
     let destinations = try await call(from, "assistant_routes")
+    #expect(destinations?["myRole"] == nil)
     #expect(
       destinations?["routes"]
         == .array([
@@ -77,6 +78,7 @@ struct MCPAssistantMailToolTests {
         ]))
     #expect(try await call(to, "assistant_send", args) == nil)
     for (key, value) in [
+      ("senderRole", "Override"), ("myRole", "Override"), ("recipientRole", "Override"),
       ("sender", a), ("requestID", "invalid"), ("routeID", UUID().uuidString.lowercased()),
       ("text", String(repeating: "🪐", count: 513)), ("text", " \t\n"),
     ] {
@@ -86,6 +88,7 @@ struct MCPAssistantMailToolTests {
     }
     let empty = try await call(to, "assistant_inbox")
     #expect(empty?["messages"] == .array([]))
+    #expect(empty?["myRole"] == nil)
     let sent = try await call(from, "assistant_send", args)
     let id = try #require(sent?["messageID"])
     #expect(try await call(from, "assistant_send", args) == sent)
@@ -122,7 +125,8 @@ struct MCPAssistantMailToolTests {
       try $0.enableIndividualLocalAccess()
     }
     let route = try await store.enable(
-      sender: sender, senderName: "A", recipient: recipient, recipientName: "B")
+      sender: sender, senderName: "A", recipient: recipient, recipientName: "B",
+      senderRole: "Research", recipientRole: "Review")
     let reader = MCPServer(
       service: env.service, policyStore: env.policyStore,
       caller: .localAssistant(id: token, catalogRevision: .expanded), assistantMail: store)
@@ -133,11 +137,44 @@ struct MCPAssistantMailToolTests {
     let result = try await MCPTestFixtures.callServer(reader, request: request("assistant_inbox"))
     #expect(try result.serializedByteCount() <= MCPServer.maxNonMediaResponseBytes)
     let messages = try #require(result["result"]?["structuredContent"]?["messages"]?.arrayValue)
+    #expect(result["result"]?["structuredContent"]?["myRole"] == .string("Review"))
+    #expect(messages.allSatisfy { $0["senderRole"] == .string("Research") })
     #expect((1..<10).contains(messages.count))
     #expect(messages.allSatisfy { $0["text"] == .string(text) })
     let pending = try await store.inbox(for: recipient)
     #expect(pending.count == 10)
     #expect(pending.allSatisfy { $0.text == text })
+  }
+
+  @Test("Large escaped reminders never hide approved routes")
+  func escapedRoutes() async throws {
+    let env = try MCPTestFixtures.makeFixtureEnvironment(sources: [], previewAllowed: false)
+    defer { try? FileManager.default.removeItem(at: env.dir) }
+    let store = try AssistantMailStore(directory: env.dir.appendingPathComponent("mail"))
+    let token = UUID().uuidString.lowercased()
+    let sender = MCPAssistantIdentity.local(token: token)
+    try env.policyStore.update {
+      $0.localAssistants = ["a": sender]
+      try $0.enableIndividualLocalAccess()
+    }
+    let routes = (0..<AssistantMailStore.maximumRoutes).map { index in
+      AssistantMailRoute(
+        sender: sender, senderName: "A",
+        recipient: .remote(deviceID: "mac", grantID: String(index)),
+        recipientName: String(repeating: "B", count: 160),
+        senderRole: "Research", recipientRole: String(repeating: "\"", count: 160))
+    }
+    let saved = try await store.reconcile(routes)
+    let server = MCPServer(
+      service: env.service, policyStore: env.policyStore,
+      caller: .localAssistant(id: token, catalogRevision: .expanded), assistantMail: store)
+    let result = try await call(server, "assistant_routes")
+    let peers = try #require(result?["routes"]?.arrayValue)
+    #expect(result?["myRole"] == .string("Research"))
+    #expect(
+      peers.compactMap { $0["routeID"]?.stringValue } == saved.map { $0.id.uuidString.lowercased() }
+    )
+    #expect(peers.allSatisfy { $0["recipientRole"] == nil })
   }
 
   @Test("Authenticated cloud scope and live routes both apply, including at final output")
@@ -155,9 +192,11 @@ struct MCPAssistantMailToolTests {
       try $0.enableIndividualLocalAccess()
     }
     let route = try await store.enable(
-      sender: local, senderName: "A", recipient: remote, recipientName: "B")
+      sender: local, senderName: "A", recipient: remote, recipientName: "B",
+      senderRole: "Research", recipientRole: "Review")
     let reverse = try await store.enable(
-      sender: remote, senderName: "B", recipient: local, recipientName: "A")
+      sender: remote, senderName: "B", recipient: local, recipientName: "A",
+      senderRole: "Review", recipientRole: "Research")
     let server = MCPServer(
       service: env.service, policyStore: env.policyStore,
       caller: .localAssistant(id: token, catalogRevision: .expanded), assistantMail: store)
@@ -184,6 +223,12 @@ struct MCPAssistantMailToolTests {
       assistantMail: store)
     #expect(try await tools(send) == ["assistant_routes", "assistant_send"])
     #expect(try await tools(inbox) == ["assistant_inbox", "assistant_ack"])
+    let destinations = try await call(send, "assistant_routes")
+    #expect(destinations?["myRole"] == .string("Review"))
+    #expect(destinations?["routes"]?.arrayValue?.first?["recipientRole"] == .string("Research"))
+    #expect(try await call(inbox, "assistant_routes") == nil)
+    let empty = try await call(inbox, "assistant_inbox")
+    #expect(empty == .object(["myRole": .string("Review"), "messages": .array([])]))
     #expect(try await tools(unverified).isEmpty)
     #expect(try await tools(read).isEmpty)
     #expect(try await call(inbox, "assistant_send", sendArguments(reverse)) == nil)
@@ -194,13 +239,25 @@ struct MCPAssistantMailToolTests {
     }
     let received = try await call(inbox, "assistant_inbox")
     #expect(received?["messages"]?.arrayValue?.count == 1)
+    #expect(received?["myRole"] == .string("Review"))
+    #expect(received?["messages"]?.arrayValue?.first?["senderRole"] == .string("Research"))
     let input = try MCPJSONValue.object(request("assistant_inbox")).serializedData()
     let pending = try #require(await inbox.prepareLine(input))
+    _ = try await store.enable(
+      sender: local, senderName: "A", recipient: remote, recipientName: "B",
+      senderRole: "Updated context", recipientRole: "Review")
+    let staleBytes = try #require(await pending.resolve())
+    let stale = try MCPJSONValue.parse(staleBytes)
+    #expect(stale["result"]?["structuredContent"] == nil)
+    let refreshed = try await call(inbox, "assistant_inbox")
+    #expect(refreshed?["messages"]?.arrayValue?.first?["senderRole"] == .string("Updated context"))
+    let revoked = try #require(await inbox.prepareLine(input))
     try await store.disable(routeID: route.id)
-    let bytes = try #require(await pending.resolve())
+    let bytes = try #require(await revoked.resolve())
     let reply = try MCPJSONValue.parse(bytes)
     #expect(reply["result"]?["structuredContent"] == nil)
     #expect(!String(decoding: bytes, as: UTF8.self).contains("Synthetic note"))
+    #expect(!String(decoding: bytes, as: UTF8.self).contains("Updated context"))
     #expect(try await tools(inbox).isEmpty)
     #expect(try await call(inbox, "assistant_inbox") == nil)
     session.invalidate()

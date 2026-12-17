@@ -38,6 +38,20 @@ struct AssistantMailSettings: Equatable, Codable {
   var send: Set<MCPAssistantIdentity> = []
   var receive: Set<MCPAssistantIdentity> = []
   var flows: [MessageDirection] = []
+  private(set) var roles: [MCPAssistantIdentity: String] = [:]
+
+  /// Clearing is intentional. A malformed edit must never erase a valid role.
+  mutating func setRole(_ value: String, for id: MCPAssistantIdentity) -> Bool {
+    guard id != .draftInbox else { return false }
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty {
+      roles.removeValue(forKey: id)
+    } else {
+      guard let role = AssistantMailRole.normalized(trimmed) else { return false }
+      roles[id] = role
+    }
+    return true
+  }
 
   func summary(_ id: MCPAssistantIdentity) -> String {
     switch (send.contains(id), receive.contains(id)) {
@@ -59,6 +73,7 @@ struct AssistantMailSettings: Equatable, Codable {
   }
 
   mutating func prune(keeping known: Set<MCPAssistantIdentity>) {
+    roles = roles.filter { known.contains($0.key) && $0.key != .draftInbox }
     send.formIntersection(known)
     receive.formIntersection(known)
     flows.removeAll { !known.contains($0.sender) || !known.contains($0.recipient) }
@@ -80,6 +95,8 @@ struct AssistantMailSettings: Equatable, Codable {
     var known = local.union(connections.map(\.id))
     if awaitingCloud {
       known.formUnion(send.union(receive).filter(\.isRemote))
+      // A role can be assigned before any messaging permissions or flows exist.
+      known.formUnion(roles.keys.filter(\.isRemote))
       // Disabled directions can outlive both permission switches.
       for flow in flows {
         if flow.sender.isRemote { known.insert(flow.sender) }
@@ -111,7 +128,22 @@ struct AssistantMailSettings: Equatable, Codable {
         let to = connections.first(where: { $0.id == flow.recipient })
       else { return nil }
       return AssistantMailRoute(
-        sender: from.id, senderName: from.name, recipient: to.id, recipientName: to.name)
+        sender: from.id, senderName: from.name, recipient: to.id, recipientName: to.name,
+        senderRole: roles[from.id], recipientRole: roles[to.id])
+    }
+  }
+}
+
+extension AssistantMailSettings {
+  init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    send = try values.decode(Set<MCPAssistantIdentity>.self, forKey: .send)
+    receive = try values.decode(Set<MCPAssistantIdentity>.self, forKey: .receive)
+    flows = try values.decode([MessageDirection].self, forKey: .flows)
+    // Older configurations have no role metadata. Keep the separately validated
+    // permission switches even if optional metadata is absent or damaged.
+    if let stored = try? values.decode([MCPAssistantIdentity: String].self, forKey: .roles) {
+      for (id, value) in stored { _ = setRole(value, for: id) }
     }
   }
 }

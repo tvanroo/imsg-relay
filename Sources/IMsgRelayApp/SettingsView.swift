@@ -176,6 +176,7 @@ struct SettingsView: View {
                   rows: mcpVM.assistantRows(
                     immich: vm.multiConfig.assistantImmichDestination?.name),
                   messaging: mcpVM.messagingLabels,
+                  roles: mcpVM.assistantRoleTargets, saveRole: mcpVM.saveAssistantRole,
                   query: $assistantSearch, scope: $assistantScope, position: $assistantPosition,
                   open: { path.append($0) }
                 )

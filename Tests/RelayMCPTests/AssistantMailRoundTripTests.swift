@@ -161,13 +161,16 @@ struct AssistantMailRoundTripTests {
       try #require(grant.allowsAssistantSend && grant.allowsAssistantReceive)
       let cloud = MCPAssistantIdentity.remote(deviceID: deviceId, grantID: grant.grantId)
       let route = try await store.enable(
-        sender: cloud, senderName: "Remote", recipient: local, recipientName: "Local")
+        sender: cloud, senderName: "Remote", recipient: local, recipientName: "Local",
+        senderRole: "Plan trips", recipientRole: "Review itineraries")
       let localMCP = localServer(token)
       let stranger = localServer(outsider)
       let incomingID = try await remote.deliver(route: route)
       let inbox = try await call(localMCP, "assistant_inbox")
       let notes = try #require(inbox?["messages"]?.arrayValue)
       try #require(notes.count == 1)
+      #expect(inbox?["myRole"] == .string("Review itineraries"))
+      #expect(notes[0]["senderRole"] == .string("Plan trips"))
       #expect(notes[0]["senderName"] == .string("Remote"))
       #expect(notes[0]["text"] == .string("Synthetic draft ready"))
       #expect(notes[0]["messageID"] == .string(incomingID))
@@ -179,7 +182,8 @@ struct AssistantMailRoundTripTests {
 
       // Receiving a note never creates a return path.
       let reverse = try await store.enable(
-        sender: local, senderName: "Local", recipient: cloud, recipientName: "Remote")
+        sender: local, senderName: "Local", recipient: cloud, recipientName: "Remote",
+        senderRole: "Review itineraries", recipientRole: "Plan trips")
       let reply: [String: MCPJSONValue] = [
         "routeID": .string(reverse.id.uuidString.lowercased()),
         "requestID": .string(UUID().uuidString.lowercased()),
@@ -276,6 +280,9 @@ struct AssistantMailRoundTripTests {
     return response["result"]?["structuredContent"]
   }
 
+}
+
+extension AssistantMailRoundTripTests {
   private struct Remote {
     let http: NoRedirectHTTPSession
     let endpoint: URL
@@ -314,6 +321,8 @@ struct AssistantMailRoundTripTests {
       let target = try #require(routes["routes"]?.arrayValue?.first)
       let id = try #require(target["routeID"]?.stringValue)
       #expect(id == route.id.uuidString.lowercased())
+      #expect(routes["myRole"] == .string("Plan trips"))
+      #expect(target["recipientRole"] == .string("Review itineraries"))
       #expect(target["recipientName"] == .string("Local"))
       let payload = [
         "routeID": id, "requestID": UUID().uuidString.lowercased(), "text": "Synthetic draft ready",
@@ -329,6 +338,8 @@ struct AssistantMailRoundTripTests {
       let messages = try #require(inbox["messages"]?.arrayValue)
       try #require(messages.count == 1)
       #expect(messages[0]["messageID"] == .string(id))
+      #expect(inbox["myRole"] == .string("Plan trips"))
+      #expect(messages[0]["senderRole"] == .string("Review itineraries"))
       #expect(messages[0]["senderName"] == .string("Local"))
       #expect(messages[0]["text"] == .string("Synthetic review complete"))
       let ack = try await call("assistant_ack", ["messageID": id])

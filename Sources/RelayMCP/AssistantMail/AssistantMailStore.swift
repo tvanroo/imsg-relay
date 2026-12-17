@@ -6,6 +6,19 @@ public enum AssistantMailError: Error, Equatable, Sendable {
   case denied, invalidInput, conflict, full, unavailable
 }
 
+/// Optional, owner-written context for an assistant. A role grants no authority.
+public enum AssistantMailRole {
+  public static func normalized(_ value: String) -> String? {
+    let role = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    // Foundation controlCharacters includes Unicode format controls, including
+    // bidi overrides and isolates. newlines also covers line/paragraph separators.
+    guard !role.isEmpty, role.utf8.count <= 160,
+      role.rangeOfCharacter(from: CharacterSet.controlCharacters.union(.newlines)) == nil
+    else { return nil }
+    return role
+  }
+}
+
 /// A credential identifies an endpoint. Labels are display-only and can repeat.
 /// Route IDs are minted here, never taken from a client or a restored UI draft.
 public struct AssistantMailRoute: Identifiable, Equatable, Sendable, Codable {
@@ -14,25 +27,44 @@ public struct AssistantMailRoute: Identifiable, Equatable, Sendable, Codable {
   public let senderName: String
   public let recipient: MCPAssistantIdentity
   public let recipientName: String
+  public let senderRole: String?
+  public let recipientRole: String?
 
   public init(
     sender: MCPAssistantIdentity, senderName: String,
-    recipient: MCPAssistantIdentity, recipientName: String
+    recipient: MCPAssistantIdentity, recipientName: String,
+    senderRole: String? = nil, recipientRole: String? = nil
   ) {
     self.init(
       id: UUID(), sender: sender, senderName: senderName, recipient: recipient,
-      recipientName: recipientName)
+      recipientName: recipientName, senderRole: senderRole, recipientRole: recipientRole)
   }
 
   fileprivate init(
     id: UUID, sender: MCPAssistantIdentity, senderName: String,
-    recipient: MCPAssistantIdentity, recipientName: String
+    recipient: MCPAssistantIdentity, recipientName: String,
+    senderRole: String? = nil, recipientRole: String? = nil
   ) {
     self.id = id
     self.sender = sender
     self.senderName = senderName
     self.recipient = recipient
     self.recipientName = recipientName
+    self.senderRole = senderRole.flatMap(AssistantMailRole.normalized)
+    self.recipientRole =
+      recipient == .draftInbox ? nil : recipientRole.flatMap(AssistantMailRole.normalized)
+  }
+
+  public init(from decoder: Decoder) throws {
+    let fields = try decoder.container(keyedBy: CodingKeys.self)
+    try self.init(
+      id: fields.decode(UUID.self, forKey: .id),
+      sender: fields.decode(MCPAssistantIdentity.self, forKey: .sender),
+      senderName: fields.decode(String.self, forKey: .senderName),
+      recipient: fields.decode(MCPAssistantIdentity.self, forKey: .recipient),
+      recipientName: fields.decode(String.self, forKey: .recipientName),
+      senderRole: fields.decodeIfPresent(String.self, forKey: .senderRole),
+      recipientRole: fields.decodeIfPresent(String.self, forKey: .recipientRole))
   }
 
   fileprivate func matches(_ other: AssistantMailRoute) -> Bool {
@@ -44,6 +76,7 @@ public struct AssistantMailMessage: Identifiable, Equatable, Sendable, Codable {
   public let id: UUID
   public let routeID: UUID
   public let senderName: String
+  public let senderRole: String?
   public let text: String
   public let createdAt: Date
   public let expiresAt: Date
@@ -99,7 +132,8 @@ public actor AssistantMailStore {
         })
       else { return nil }
       return AssistantMailMessage(
-        id: delivery.id, routeID: route.id, senderName: route.senderName, text: text,
+        id: delivery.id, routeID: route.id, senderName: route.senderName,
+        senderRole: route.senderRole, text: text,
         createdAt: delivery.createdAt, expiresAt: delivery.expiresAt)
     }
   }
@@ -214,7 +248,8 @@ public actor AssistantMailStore {
     let id = existing.first(where: { $0.matches(route) })?.id ?? UUID()
     return try AssistantMailRoute(
       id: id, sender: route.sender, senderName: label(route.senderName),
-      recipient: route.recipient, recipientName: label(route.recipientName))
+      recipient: route.recipient, recipientName: label(route.recipientName),
+      senderRole: route.senderRole, recipientRole: route.recipientRole)
   }
 
   /// Replace the active set atomically. A failed reconciliation keeps MCP access closed.
@@ -246,10 +281,11 @@ public actor AssistantMailStore {
   @discardableResult
   public func enable(
     sender: MCPAssistantIdentity, senderName: String, recipient: MCPAssistantIdentity,
-    recipientName: String
+    recipientName: String, senderRole: String? = nil, recipientRole: String? = nil
   ) throws -> AssistantMailRoute {
     let draft = AssistantMailRoute(
-      sender: sender, senderName: senderName, recipient: recipient, recipientName: recipientName)
+      sender: sender, senderName: senderName, recipient: recipient, recipientName: recipientName,
+      senderRole: senderRole, recipientRole: recipientRole)
     return try update { state, _ in
       let route = try Self.validated(draft, existing: state.routes)
       if let index = state.routes.firstIndex(where: { $0.id == route.id }) {

@@ -56,6 +56,9 @@ extension RelayMCPViewModel {
 struct AssistantDirectory: View {
   let rows: [HubRow]
   let messaging: [String: String]
+  var roles: [String: AssistantRoleTarget] = [:]
+  var saveRole: ((AssistantRoleTarget, String) async -> Bool)?
+  @State private var editingRole: AssistantRoleTarget?
   @Binding var query: String
   @Binding var scope: HubScope
   @Binding var position: String?
@@ -66,7 +69,13 @@ struct AssistantDirectory: View {
   }
 
   var body: some View {
-    let visible = Self.filtered(rows, scope: scope, query: query)
+    let labeled = rows.map { row in
+      guard let role = roles[row.id]?.role else { return row }
+      var labeled = row
+      labeled.guidance = ["Role · " + role, row.guidance].compactMap { $0 }.joined(separator: "\n")
+      return labeled
+    }
+    let visible = Self.filtered(labeled, scope: scope, query: query)
     VStack(alignment: .leading, spacing: 14) {
       RelayPageHeader(
         title: "AI Assistants",
@@ -122,12 +131,18 @@ struct AssistantDirectory: View {
                 HubRowView(row: row)
               }
               .buttonStyle(.plain).accessibilityHint("Review access for this assistant")
-              if let label = messaging[row.id] {
-                Button {
-                  open(EditorTarget(.assistantMail, row.id))
-                } label: {
-                  Label("Messaging", systemImage: "bubble.left.and.bubble.right")
-                }.help(label).accessibilityLabel("Messaging for " + row.title + ", " + label)
+              VStack(alignment: .trailing, spacing: 5) {
+                if let target = roles[row.id], saveRole != nil {
+                  Button(target.role == nil ? "Add role…" : "Edit role…") { editingRole = target }
+                    .accessibilityLabel("Edit role for " + row.title)
+                }
+                if let label = messaging[row.id] {
+                  Button {
+                    open(EditorTarget(.assistantMail, row.id))
+                  } label: {
+                    Label("Messaging", systemImage: "bubble.left.and.bubble.right")
+                  }.help(label).accessibilityLabel("Messaging for " + row.title + ", " + label)
+                }
               }
             }
           }
@@ -140,5 +155,10 @@ struct AssistantDirectory: View {
       }
     }.padding(22).frame(maxWidth: 1024, maxHeight: .infinity, alignment: .topLeading)
       .background(Color(nsColor: .windowBackgroundColor))
+      .sheet(item: $editingRole) { target in
+        if let saveRole {
+          AssistantRoleEditor(target: target, save: saveRole)
+        }
+      }
   }
 }

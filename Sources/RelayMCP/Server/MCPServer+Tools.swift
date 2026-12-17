@@ -250,8 +250,24 @@ extension MCPServer {
   private static func reducingText(in structured: MCPJSONValue) -> MCPJSONValue? {
     // The inbox has no cursor. Deliver a shorter batch of whole notes if
     // escaping exceeds the budget. The tail stays pending for the next poll.
-    if let messages = structured["messages"]?.arrayValue, messages.count > 1 {
-      return .object(["messages": .array(Array(messages.dropLast()))])
+    if var inbox = structured.objectValue, let messages = inbox["messages"]?.arrayValue,
+      messages.count > 1
+    {
+      inbox["messages"] = .array(Array(messages.dropLast()))
+      return .object(inbox)
+    }
+    // Discovery has no cursor. Prefer a complete list of approved peers over
+    // optional reminders if heavily escaped labels and roles exceed the budget.
+    if var result = structured.objectValue, let routes = result["routes"]?.arrayValue,
+      routes.contains(where: { $0["recipientRole"] != nil })
+    {
+      result["routes"] = .array(
+        routes.map { route in
+          guard var row = route.objectValue else { return route }
+          row.removeValue(forKey: "recipientRole")
+          return .object(row)
+        })
+      return .object(result)
     }
     // Keep every row and the exact continuation. Dropping rows here would skip records.
     if var page = structured.objectValue, let items = page["items"]?.arrayValue,

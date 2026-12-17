@@ -100,15 +100,9 @@ struct MCPMailAccess: Sendable {
           throw MCPErrorPayload.consentChanged()
         }
       }
-      return .object([
-        "routes": .array(
-          access.outgoing.map {
-            .object([
-              "routeID": .string($0.id.uuidString.lowercased()),
-              "recipientName": .string($0.recipientName),
-            ])
-          })
-      ])
+      return Self.response(
+        key: "routes", items: access.outgoing.map(Self.route),
+        roles: access.outgoing.compactMap(\.senderRole))
     case .send(let route, let requestID, let text):
       guard access.outgoing.contains(where: { $0.id == route }) else {
         throw AssistantMailError.denied
@@ -134,7 +128,9 @@ struct MCPMailAccess: Sendable {
         }
         try await store.verifyInbox(for: access.identity, messages: messages)
       }
-      return .object(["messages": .array(messages.map(Self.message))])
+      return Self.response(
+        key: "messages", items: messages.map(Self.message),
+        roles: access.incoming.compactMap(\.recipientRole))
     case .ack(let id):
       guard !access.incoming.isEmpty else { throw AssistantMailError.denied }
       try await store.acknowledge(for: access.identity, messageID: id) {
@@ -144,13 +140,35 @@ struct MCPMailAccess: Sendable {
     }
   }
 
+  // Only derive reminders from the caller's current, permitted directions.
+  // Inconsistent settings should not pick one role arbitrarily.
+  private static func response(key: String, items: [MCPJSONValue], roles: [String]) -> MCPJSONValue
+  {
+    var output: [String: MCPJSONValue] = [key: .array(items)]
+    if let role = roles.first, roles.allSatisfy({ $0 == role }) {
+      output["myRole"] = .string(role)
+    }
+    return .object(output)
+  }
+
+  private static func route(_ route: AssistantMailRoute) -> MCPJSONValue {
+    var fields: [String: MCPJSONValue] = [
+      "routeID": .string(route.id.uuidString.lowercased()),
+      "recipientName": .string(route.recipientName),
+    ]
+    fields["recipientRole"] = route.recipientRole.map(MCPJSONValue.string)
+    return .object(fields)
+  }
+
   private static func message(_ message: AssistantMailMessage) -> MCPJSONValue {
-    .object([
+    var fields: [String: MCPJSONValue] = [
       "messageID": .string(message.id.uuidString.lowercased()),
       "senderName": .string(message.senderName),
       "text": .string(message.text),
       "createdAt": .int(Int64(message.createdAt.timeIntervalSince1970)),
       "expiresAt": .int(Int64(message.expiresAt.timeIntervalSince1970)),
-    ])
+    ]
+    fields["senderRole"] = message.senderRole.map(MCPJSONValue.string)
+    return .object(fields)
   }
 }
