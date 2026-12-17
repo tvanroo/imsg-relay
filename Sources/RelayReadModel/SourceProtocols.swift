@@ -123,9 +123,7 @@ public struct LiveTCCAuthorizationChecker: TCCAuthorizationChecking {
       return await scopedReaders[source]?.status() ?? .notDetermined
     case .immich:
       if let cfg = try? MultiRelayConfigStore().load(),
-        let dest = cfg.destinations.first(where: {
-          $0.kind == .immich && $0.enabled && !$0.immichEndpoints.isEmpty
-        }),
+        let dest = cfg.assistantImmichDestination,
         DestinationSecretStore().hasSecret(account: dest.keychainAccount)
       {
         return .authorized

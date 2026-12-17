@@ -75,6 +75,7 @@ final class RelayViewModel: ObservableObject {
 
   // MARK: - Multi-Relay State (Photos, Destinations, Additional Sources)
   @Published var multiConfig: MultiRelayConfig
+  var savedAssistantLibrary: AssistantLibraryState?
   @Published var migrationReport: LegacyMigrationReport? = nil
   @Published var pipelineSnapshots: [PipelineHealthSnapshot] = []
   @Published var unifiedEvents: [PipelineEvent] = []
@@ -159,6 +160,7 @@ final class RelayViewModel: ObservableObject {
         throw DestinationError.invalidConfiguration("Check duplicate storage identifiers.")
       }
       multiConfig.pinAssistantLibrary()
+      savedAssistantLibrary = multiConfig.assistantLibraryState
       pendingInventoryBinding = multiConfig
       do {
         try prepareInventoryUpgrade()

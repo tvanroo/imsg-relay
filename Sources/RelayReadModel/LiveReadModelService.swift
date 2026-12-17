@@ -132,37 +132,7 @@ extension LiveReadModelService {
     cursor: String?,
     caller: MCPCallerKind
   ) async throws -> MCPItemsPage {
-    if source.isExpanded {
-      return try await expanded.page(
-        source: source, query: nil, limit: limit, cursor: cursor, caller: caller)
-    }
-    let policy = try await enforceSourceAccess(source: source, caller: caller)
-    let clampedLimit = min(max(1, limit), Self.maxLimit)
-    let decodedCursor = try decodeCursorIfPresent(
-      cursor, source: source, query: nil, caller: caller, policy: policy)
-
-    let snapshotTime = decodedCursor?.snapshotTime ?? now()
-    let snapshotMicros =
-      decodedCursor?.snapshotTimeMicros ?? MCPTokenCodec.timestampMicros(snapshotTime)
-    let limitHint = decodedCursor == nil ? clampedLimit * 2 : 250
-
-    let records = try await fetchRecords(
-      source: source, query: nil, limitHint: limitHint, policy: policy, caller: caller)
-    let page = try buildPage(
-      from: records,
-      source: source,
-      query: nil,
-      limit: clampedLimit,
-      snapshotTime: snapshotTime,
-      snapshotMicros: snapshotMicros,
-      cursor: decodedCursor,
-      caller: caller,
-      policy: policy
-    )
-
-    try await reverifyAccess(
-      source: source, caller: caller, expectedPolicy: policy, requirePreview: false)
-    return page
+    try await itemsPage(source: source, query: nil, limit: limit, cursor: cursor, caller: caller)
   }
 
   public func searchItems(
@@ -177,29 +147,38 @@ extension LiveReadModelService {
       throw MCPErrorPayload.cursorInvalid()
     }
 
+    return try await itemsPage(
+      source: source, query: query, limit: limit, cursor: cursor, caller: caller)
+  }
+
+  private func itemsPage(
+    source: MCPSource, query: String?, limit: Int, cursor: String?, caller: MCPCallerKind
+  ) async throws -> MCPItemsPage {
     if source.isExpanded {
       return try await expanded.page(
         source: source, query: query, limit: limit, cursor: cursor, caller: caller)
     }
     let policy = try await enforceSourceAccess(source: source, caller: caller)
     let clampedLimit = min(max(1, limit), Self.maxLimit)
+    let scope = try source == .immich ? (immich as? LiveImmichSourceAdapter)?.libraryScope() : nil
+    let cursorQuery = ImmichReadConnection.cursorQuery(query, scope: scope)
     let decodedCursor = try decodeCursorIfPresent(
-      cursor, source: source, query: query, caller: caller, policy: policy)
+      cursor, source: source, query: cursorQuery, caller: caller, policy: policy)
 
     let snapshotTime = decodedCursor?.snapshotTime ?? now()
     let snapshotMicros =
       decodedCursor?.snapshotTimeMicros ?? MCPTokenCodec.timestampMicros(snapshotTime)
     let limitHint = decodedCursor == nil ? clampedLimit * 2 : 250
 
-    let records = try await fetchRecords(
-      source: source, query: query, limitHint: limitHint, policy: policy, caller: caller)
-    let normalizedQuery = query.precomposedStringWithCanonicalMapping
-    var matched: [NormalizedSourceRecord]
-    if source == .immich {
-      // Immich CLIP Smart Search returns semantically matched photos even when the query words
-      // do not appear literally in the filename/EXIF.
-      matched = records
-    } else {
+    let records = try await ImmichReadConnection.$pageScope.withValue(scope) {
+      try await fetchRecords(
+        source: source, query: query, limitHint: limitHint, policy: policy, caller: caller)
+    }
+    // Immich can match photos semantically even if the search terms
+    // aren't literal filename or EXIF substrings.
+    var matched = records
+    if let query, source != .immich {
+      let normalizedQuery = query.precomposedStringWithCanonicalMapping
       matched = records.filter { $0.matchesLiteralQuery(normalizedQuery) }
       if source == .photos, matched.isEmpty {
         let words =
@@ -220,7 +199,7 @@ extension LiveReadModelService {
     let page = try buildPage(
       from: matched,
       source: source,
-      query: query,
+      query: cursorQuery,
       limit: clampedLimit,
       snapshotTime: snapshotTime,
       snapshotMicros: snapshotMicros,

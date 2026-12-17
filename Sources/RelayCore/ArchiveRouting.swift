@@ -1,3 +1,5 @@
+import Foundation
+
 public enum ArchiveSource: String, CaseIterable, Sendable {
   case photos = "Apple Photos"
   case notes = "Notes"
@@ -17,21 +19,52 @@ public enum AssistantLibrarySelection: Codable, Equatable, Sendable {
   case immich(String)
 }
 
+public struct AssistantLibraryState: Equatable, Sendable {
+  fileprivate let selection: AssistantLibrarySelection?
+  fileprivate let generation: UUID?
+  // Include candidate libraries so confirming a switch cannot restore a stale target.
+  fileprivate let libraries: [DestinationConfig]
+}
+
+extension DestinationConfig {
+  /// Cosmetic and archive settings do not change which server an assistant can reach.
+  public func isSameAssistantLibrary(as other: DestinationConfig?) -> Bool {
+    guard let other, kind == .immich, other.kind == .immich, enabled, other.enabled,
+      id == other.id, keychainAccount == other.keychainAccount,
+      immichAllowSelfSignedTLS == other.immichAllowSelfSignedTLS
+    else { return false }
+    return immichEndpoints.map { ImmichDestination.normalizeServerURL($0.shareURL) }
+      == other.immichEndpoints.map { ImmichDestination.normalizeServerURL($0.shareURL) }
+  }
+}
+
 extension MultiRelayConfig {
+  public var assistantLibraryState: AssistantLibraryState {
+    AssistantLibraryState(
+      selection: assistantLibrary, generation: assistantLibraryGeneration,
+      libraries: destinations.filter { $0.kind == .immich })
+  }
+
   public mutating func pinAssistantLibrary() {
     guard assistantLibrary == nil else { return }
+    let generation = assistantLibraryGeneration
     assistantLibrary = assistantImmichDestination.map { .immich($0.id) } ?? .disabled
+    // Reading pre-selection files repeatedly must not create a new grant per read.
+    assistantLibraryGeneration = generation
   }
 
   /// Match the library resolved by the read-only Immich adapter.
   public var assistantImmichDestination: DestinationConfig? {
+    guard !hasAmbiguousStorageIDs else { return nil }
     let libraries = destinations.filter {
       $0.kind == .immich && $0.enabled && !$0.immichEndpoints.isEmpty
     }
     switch assistantLibrary {
     case .disabled: return nil
     case .immich(let id): return libraries.first { $0.id == id }
-    case nil: return libraries.first { $0.id == photos.primaryDestinationID } ?? libraries.first
+    case nil:
+      guard assistantLibraryGeneration == nil else { return nil }
+      return libraries.first { $0.id == photos.primaryDestinationID } ?? libraries.first
     }
   }
 

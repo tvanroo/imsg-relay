@@ -184,22 +184,26 @@ struct DestinationEditorSheet: View {
       }
       .background(Color(nsColor: .windowBackgroundColor))
 
+      if let shared = vm.multiConfig.assistantImmichDestination, shared.id == destinationID,
+        !immichAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          || !shared.isSameAssistantLibrary(as: buildDraftConfig(absorbingPendingEndpoint: true))
+      {
+        Text(
+          "Saving stops assistant access to this library. Choose “Use as assistant library” to share it again."
+        )
+        .font(.callout)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(10)
+      }
+
+      if transferActive {
+        Text("You can save when the current transfer finishes.")
+          .font(.callout).foregroundStyle(.secondary)
+          .padding(.horizontal, 20).padding(.vertical, 6)
+      }
+
       if let msg = testStatusMessage {
-        HStack(spacing: 8) {
-          Image(
-            systemName: testSucceeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
-          )
-          .foregroundStyle(testSucceeded ? .green : .red)
-          Text(msg)
-            .font(.caption)
-            .foregroundStyle(testSucceeded ? Color.primary : Color.red)
-            .textSelection(.enabled)
-            .lineLimit(3)
-          Spacer()
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 10)
-        .background((testSucceeded ? Color.green : Color.red).opacity(0.08))
+        DestinationTestResult(msg: msg, testSucceeded: testSucceeded)
       }
 
       Divider()
@@ -349,8 +353,12 @@ extension DestinationEditorSheet {
     }
   }
 
+  private var transferActive: Bool {
+    vm.isRunningPhotosTask || vm.livePhotoTransfers > 0 || vm.isRunningAdditionalSources
+  }
+
   private var canSave: Bool {
-    !vm.isRunningPhotosTask && !vm.isRunningAdditionalSources
+    !transferActive
       && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && canBuildDraft
   }
 

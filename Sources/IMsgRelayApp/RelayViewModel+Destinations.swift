@@ -175,12 +175,28 @@ extension RelayViewModel {
         summary: "Set Photos primary destination to \(destinationID)"))
   }
 
+  private func saveDestinationSecret(_ data: Data, account: String) throws {
+    guard multiConfigReadable, let savedAssistantLibrary,
+      !isRunningPhotosTask, livePhotoTransfers == 0, !isRunningAdditionalSources
+    else {
+      throw DestinationError.invalidConfiguration(
+        "Finish any active transfers before saving credentials.")
+    }
+    if let stopped = try multiConfigStore.prepareForCredentialChange(
+      account: account, in: multiConfig, checking: savedAssistantLibrary)
+    {
+      self.savedAssistantLibrary = stopped.assistantLibraryState
+      multiConfig = stopped
+    }
+    try DestinationSecretStore().saveSecret(data, account: account)
+  }
+
   @discardableResult
   func saveImmichAPIKey(account: String, apiKey: String) -> Bool {
     let clean = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !clean.isEmpty else { return true }
     do {
-      try DestinationSecretStore().saveSecret(Data(clean.utf8), account: account)
+      try saveDestinationSecret(Data(clean.utf8), account: account)
       appendUnifiedEvent(
         PipelineEvent(
           pipelineID: "destinations", level: .info,
@@ -214,7 +230,7 @@ extension RelayViewModel {
     do {
       let creds = S3Credentials(accessKeyID: accessKeyID, secretAccessKey: secretKey)
       let data = try JSONEncoder().encode(creds)
-      try DestinationSecretStore().saveSecret(data, account: account)
+      try saveDestinationSecret(data, account: account)
       appendUnifiedEvent(
         PipelineEvent(
           pipelineID: "destinations", level: .info,
@@ -229,7 +245,7 @@ extension RelayViewModel {
   @discardableResult
   func saveResticPassword(account: String, password: String) -> Bool {
     do {
-      try DestinationSecretStore().saveSecret(Data(password.utf8), account: account)
+      try saveDestinationSecret(Data(password.utf8), account: account)
       appendUnifiedEvent(
         PipelineEvent(
           pipelineID: "destinations", level: .info,

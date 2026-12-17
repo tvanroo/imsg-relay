@@ -98,7 +98,7 @@ extension RelayViewModel {
       return
     }
     do {
-      try multiConfigStore.save(multiConfig)
+      try persistMultiConfig(multiConfig)
     } catch {
       multiConfig.messagesGmailEnabled = false
       lastError =
@@ -117,15 +117,34 @@ extension RelayViewModel {
     }
   }
 
-  func setAssistantLibrary(_ selection: AssistantLibrarySelection) {
-    guard multiConfigReadable else { return }
+  private func persistMultiConfig(_ updated: MultiRelayConfig) throws {
+    guard let savedAssistantLibrary else {
+      throw DestinationError.invalidConfiguration("Reopen Mac Relay to review your connections.")
+    }
+    try multiConfigStore.save(updated, checking: savedAssistantLibrary)
+    self.savedAssistantLibrary = updated.assistantLibraryState
+  }
+
+  @discardableResult
+  func setAssistantLibrary(
+    _ selection: AssistantLibrarySelection, confirmed: DestinationConfig? = nil
+  ) -> Bool {
+    guard multiConfigReadable else { return false }
     var updated = multiConfig
     updated.assistantLibrary = selection
+    if case .immich = selection {
+      guard let confirmed, updated.assistantImmichDestination == confirmed else {
+        lastError = "This connection changed. Review the library and try again."
+        return false
+      }
+    }
     do {
-      try multiConfigStore.save(updated)
+      try persistMultiConfig(updated)
       multiConfig = updated
+      return true
     } catch {
       lastError = error.localizedDescription
+      return false
     }
   }
 
@@ -143,7 +162,7 @@ extension RelayViewModel {
     do {
       let previous = multiConfig
       try prepareInventoryUpgrade()
-      try multiConfigStore.save(updated)
+      try persistMultiConfig(updated)
       multiConfig = updated
       refreshSavedPipelines(
         catchUpPhotos: updated.photoCatchUpIDs(
@@ -194,7 +213,7 @@ extension RelayViewModel {
       }
       do {
         if routingChanged { try prepareInventoryUpgrade() }
-        try multiConfigStore.save(multiConfig)
+        try persistMultiConfig(multiConfig)
       } catch {
         multiConfig = previous
         throw error

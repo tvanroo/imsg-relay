@@ -117,7 +117,7 @@ struct DestinationsManagerView: View {
         get: { pendingLibrary != nil }, set: { if !$0 { pendingLibrary = nil } }),
       presenting: pendingLibrary
     ) { dest in
-      Button("Use this library") { vm.setAssistantLibrary(.immich(dest.id)) }
+      Button("Use this library") { vm.setAssistantLibrary(.immich(dest.id), confirmed: dest) }
       Button("Cancel", role: .cancel) {}
     } message: { dest in
       Text(

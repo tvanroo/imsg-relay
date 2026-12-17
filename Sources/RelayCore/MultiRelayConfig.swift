@@ -205,10 +205,23 @@ public struct MultiRelayConfig: Codable, Sendable, Equatable {
   public var legacyStateDatabasePath: String
   public var legacyMigratedAt: Date?
   public var photos: PhotosPipelineConfig
-  public var destinations: [DestinationConfig]
-  /// nil preserves pre-selection files. An explicit selection never falls
-  /// through to another library, even when the selected server disappears.
-  public var assistantLibrary: AssistantLibrarySelection?
+  public var destinations: [DestinationConfig] {
+    didSet {
+      guard case .immich(let id) = assistantLibrary else { return }
+      let previous = oldValue.first { $0.id == id }
+      if previous?.isSameAssistantLibrary(as: assistantImmichDestination) != true {
+        assistantLibrary = .disabled
+      }
+    }
+  }
+  /// Only files predating library selection may use the legacy default.
+  public var assistantLibrary: AssistantLibrarySelection? {
+    didSet {
+      if assistantLibrary != oldValue { assistantLibraryGeneration = UUID() }
+    }
+  }
+  /// Unchanged legacy grants have a stable nil generation until the first transition.
+  public internal(set) var assistantLibraryGeneration: UUID?
   public var routePolicy = CopyRoutePolicy()
   public var additionalSources: AdditionalSourcesConfig
   public var throttle: RelayThrottleConfig
@@ -262,11 +275,19 @@ public struct MultiRelayConfig: Codable, Sendable, Equatable {
     }
     self.assistantLibrary = try c.decodeIfPresent(
       AssistantLibrarySelection.self, forKey: .assistantLibrary)
+    self.assistantLibraryGeneration = try c.decodeIfPresent(
+      UUID.self, forKey: .assistantLibraryGeneration)
+    if assistantLibrary == nil
+      && (c.contains(.assistantLibrary) || c.contains(.assistantLibraryGeneration))
+    {
+      self.assistantLibrary = .disabled
+    }
     self.additionalSources =
       try c.decodeIfPresent(AdditionalSourcesConfig.self, forKey: .additionalSources)
       ?? AdditionalSourcesConfig()
     self.throttle =
       try c.decodeIfPresent(RelayThrottleConfig.self, forKey: .throttle) ?? RelayThrottleConfig()
+    pinAssistantLibrary()
   }
 }
 
@@ -310,6 +331,37 @@ public struct MultiRelayConfigStore: Sendable {
       initial.messagesGmailEnabled = true
     }
     return initial
+  }
+
+  /// Reject a stale window before an unrelated settings edit can restore sharing.
+  private func verifyAssistantLibrary(_ expected: AssistantLibraryState) throws {
+    var current = try load()
+    current.pinAssistantLibrary()
+    guard current.assistantLibraryState == expected else {
+      throw DestinationError.invalidConfiguration(
+        "Immich access changed. Reopen Mac Relay to review this connection.")
+    }
+  }
+
+  /// Persist revocation before the caller touches Keychain. A later credential or
+  /// destination save failure must leave the library unshared.
+  public func prepareForCredentialChange(
+    account: String, in config: MultiRelayConfig, checking expected: AssistantLibraryState
+  ) throws -> MultiRelayConfig? {
+    guard config.assistantLibraryState == expected else {
+      throw DestinationError.invalidConfiguration("Review the changed connection before saving.")
+    }
+    try verifyAssistantLibrary(expected)
+    guard config.assistantImmichDestination?.keychainAccount == account else { return nil }
+    var stopped = config
+    stopped.assistantLibrary = .disabled
+    try save(stopped)
+    return stopped
+  }
+
+  public func save(_ config: MultiRelayConfig, checking expected: AssistantLibraryState) throws {
+    try verifyAssistantLibrary(expected)
+    try save(config)
   }
 
   public func save(_ config: MultiRelayConfig) throws {

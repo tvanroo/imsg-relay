@@ -29,6 +29,8 @@ For a new remote assistant, open **Connections → Cloud Bridge** and choose **C
 
 **Read and write.** Even with full content, an assistant cannot send messages, edit contacts or delete items through Mac Relay. **Allow reading** and **Allow writing** under **Flows → Routes** control where Mac Relay can copy data. They do not give an assistant permission to make changes.
 
+**Immich libraries.** In Connections, open the Immich server and choose **Use as assistant library**. This changes the library for every assistant already allowed to read Immich. Changing the selected server address, credentials or certificate settings stops sharing. Review the connection and choose **Use as assistant library** again to resume. After a switch, search again for the photo you want. Old results cannot open photos in the new library.
+
 **Individual choices.** Safari, Call History, Mail, Podcasts, Books and Folders and vaults start **Off** for each assistant. Choose **Search only** for basic details or **Full content** for eligible text. Choose the items and categories to share, then **Save access**. Saving can raise the corresponding Mac and Cloud Bridge limits. Other assistants still need their own approval. **Enable all sources** includes eligible sources and starts new selections at **Search only** where available.
 
 For each assistant, you can share up to 250 Mail mailboxes, 250 Books titles and 250 Podcasts shows. Filter a long list by name or choose **Selected only** to review what’s shared. At the limit, deselect an item before adding another. If the list fails to load, your saved choices stay in place. Choose **Off** to stop sharing a source.
@@ -54,7 +56,7 @@ Restart a local assistant if prompted. For remote changes, wait for Cloud Bridge
 | Notes | A local unlocked note. Search covers recent notes. |
 | Voice Memos | Local recording details. Search covers recent recordings. |
 | Contacts | Mac authorization and the assistant’s permission to see names |
-| Immich | Selected library, server access and credentials. Archive and assistant permissions are separate. |
+| Immich | Assistants can read eligible timeline items in the selected library. Hidden, locked, archived, offline and trashed items are excluded. Backup settings are separate. |
 | Safari | History for the selected profile. Shared bookmarks, Reading List and iCloud tabs are separate choices. |
 | Call History | Phone and FaceTime records. For voicemail text, see below. |
 | WhatsApp | Unavailable in this version. Leave it off. No device linking or permission changes are needed. |

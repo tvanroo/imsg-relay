@@ -31,298 +31,223 @@ public final class LiveImmichSourceAdapter: ImmichSourceReading, @unchecked Send
       "order": "desc",
       "withExif": true,
       "withPeople": true,
-      "isTrashed": false,
-      "isArchived": false,
+      "visibility": "timeline",
     ]
-    let data = try await sendJSONRequest(
-      method: "POST",
-      path: "/api/search/metadata",
-      body: payload,
-      conn: conn
-    )
-    let assets = Self.parseSearchAssetsResponse(data)
-    return assets.compactMap { Self.normalize(asset: $0) }
+    return try await search(path: "/api/search/metadata", body: payload, conn: conn, limit: clamped)
   }
 
   public func searchImmich(query: String, limit: Int = 25) async throws -> [NormalizedSourceRecord]
   {
-    let conn = try resolveConnection()
     let clamped = max(1, min(limit, 50))
     let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else {
-      return try await listImmich(limit: clamped)
-    }
-
+    guard !trimmed.isEmpty else { return try await listImmich(limit: clamped) }
+    let conn = try resolveConnection()
     var results: [NormalizedSourceRecord] = []
     var seen = Set<String>()
     var hadSuccess = false
-    var lastError: Error?
-
-    // 1. Reverse-chronological EXIF location metadata queries (state, city, country)
-    // so geographic questions like "when did I last take pictures in Oregon?" return
-    // exact newest matching photos first.
-    for locationField in ["state", "city", "country"] where results.count < clamped {
-      let locPayload: [String: Any] = [
-        locationField: trimmed,
-        "order": "desc",
-        "size": clamped,
-        "withExif": true,
-        "withPeople": true,
-        "isTrashed": false,
+    // Prefer newest matching locations, then semantic and filename matches.
+    for field in ["state", "city", "country", "query", "originalFileName"] {
+      if results.count >= clamped { break }
+      try Task.checkCancellation()
+      let path = field == "query" ? "/api/search/smart" : "/api/search/metadata"
+      var payload: [String: Any] = [
+        field: trimmed, "size": clamped, "withExif": true, "withPeople": true,
+        "visibility": "timeline",
       ]
+      if field != "query" && field != "originalFileName" { payload["order"] = "desc" }
       do {
-        let locData = try await sendJSONRequest(
-          method: "POST",
-          path: "/api/search/metadata",
-          body: locPayload,
-          conn: conn
-        )
+        let found = try await search(path: path, body: payload, conn: conn, limit: clamped)
         hadSuccess = true
-        for asset in Self.parseSearchAssetsResponse(locData) {
-          guard seen.insert(asset.id).inserted else { continue }
-          if let rec = Self.normalize(asset: asset, semanticQueryHint: trimmed) {
-            results.append(rec)
-          }
+        for record in found where seen.insert(record.rawRecordKey).inserted {
+          results.append(record)
         }
-      } catch {
-        lastError = error
-        // If the server itself is unreachable on the first attempt, stop retrying extra queries.
-        if !hadSuccess { break }
+      } catch let error as MCPErrorPayload where error.code == .serviceUnavailable && hadSuccess {
+        // A server without smart search may still support metadata search.
+        continue
       }
     }
-
-    // 2. Immich CLIP Smart Search (semantic visual + scene + OCR search across the entire archive)
-    if results.count < clamped && (hadSuccess || lastError == nil) {
-      let smartPayload: [String: Any] = [
-        "query": trimmed,
-        "size": clamped,
-        "withExif": true,
-        "withPeople": true,
-        "isTrashed": false,
-      ]
-      do {
-        let smartData = try await sendJSONRequest(
-          method: "POST",
-          path: "/api/search/smart",
-          body: smartPayload,
-          conn: conn
-        )
-        hadSuccess = true
-        for asset in Self.parseSearchAssetsResponse(smartData) {
-          guard seen.insert(asset.id).inserted else { continue }
-          if let rec = Self.normalize(asset: asset, semanticQueryHint: trimmed) {
-            results.append(rec)
-          }
-        }
-      } catch {
-        lastError = error
-      }
-    }
-
-    // 3. Also run metadata search by original filename for exact filename queries
-    if results.count < clamped && hadSuccess {
-      let metaPayload: [String: Any] = [
-        "originalFileName": trimmed,
-        "size": clamped,
-        "withExif": true,
-        "withPeople": true,
-        "isTrashed": false,
-      ]
-      if let metaData = try? await sendJSONRequest(
-        method: "POST",
-        path: "/api/search/metadata",
-        body: metaPayload,
-        conn: conn
-      ) {
-        for asset in Self.parseSearchAssetsResponse(metaData) {
-          guard seen.insert(asset.id).inserted else { continue }
-          if let rec = Self.normalize(asset: asset, semanticQueryHint: trimmed) {
-            results.append(rec)
-          }
-        }
-      }
-    }
-
-    if !hadSuccess, let lastError {
-      throw lastError
-    }
-
+    try verify(conn.scope)
     return Array(results.prefix(clamped))
+  }
+
+  private func search(
+    path: String, body: [String: Any], conn: ImmichReadConnection, limit: Int
+  ) async throws -> [NormalizedSourceRecord] {
+    let encoded: Data
+    let data: Data
+    do {
+      let modern = try JSONSerialization.data(withJSONObject: body)
+      data = try await send(path, body: modern, conn: conn)
+      encoded = modern
+    } catch SearchError.unsupportedFilter {
+      // Pre-visibility Immich servers use these two filters. Recheck each
+      // returned asset under the same policy, including explicit trash state.
+      var legacy = body
+      legacy.removeValue(forKey: "visibility")
+      legacy["isArchived"] = false
+      legacy["isVisible"] = true
+      encoded = try JSONSerialization.data(withJSONObject: legacy)
+      do {
+        data = try await send(path, body: encoded, conn: conn)
+      } catch SearchError.unsupportedFilter {
+        throw MCPErrorPayload.serviceUnavailable()
+      }
+    }
+    let assets = try Self.parseSearchAssetsResponse(data).prefix(limit)
+    let expected = Set(assets)
+    let scope = conn.scope
+    if !expected.isEmpty {
+      // Recheck the visible metadata as well as identity. Hidden people and
+      // removed locations must disappear even if the asset stays on the timeline.
+      MCPReadBudget.checks?.requireInput { [self] in
+        let current = try resolveConnection(matching: scope)
+        let response = try await send(path, body: encoded, conn: current)
+        let allowed = try Self.parseSearchAssetsResponse(response)
+        guard expected.isSubset(of: allowed) else { throw MCPErrorPayload.itemUnavailable() }
+      }
+    }
+    return assets.map { Self.normalize(asset: $0, key: conn.recordKey($0.id)) }
+  }
+
+  private func resolveID(_ match: MCPRecordKeyMatch, conn: ImmichReadConnection) async throws
+    -> String?
+  {
+    switch match {
+    case .exact(let key): return conn.assetID(key)
+    case .sha256Digest:
+      let recent = try await listImmich(limit: 100)
+      guard let key = recent.first(where: { match.matches($0.rawRecordKey) })?.rawRecordKey else {
+        return nil
+      }
+      return conn.assetID(key)
+    }
+  }
+
+  private func asset(_ id: String, conn: ImmichReadConnection) async throws -> ImmichAsset? {
+    let data = try await send("/api/assets/\(id)", conn: conn)
+    guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      let asset = Self.parseAssetDict(obj), asset.id == id
+    else { return nil }
+    return asset
+  }
+
+  private func requireCurrent(_ item: ImmichAsset, scope: String) {
+    MCPReadBudget.checks?.requireInput { [self] in
+      let current = try resolveConnection(matching: scope)
+      guard try await asset(item.id, conn: current) == item else {
+        throw MCPErrorPayload.itemUnavailable()
+      }
+    }
   }
 
   public func readImmich(matching keyMatch: MCPRecordKeyMatch) async throws
     -> NormalizedSourceRecord?
   {
     let conn = try resolveConnection()
-    if case .exact(let assetID) = keyMatch {
-      let data = try await sendGETRequest(path: "/api/assets/\(assetID)", conn: conn)
-      guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-        let asset = Self.parseAssetDict(obj)
-      else {
-        return nil
-      }
-      return Self.normalize(asset: asset)
-    }
-    let recent = try await listImmich(limit: 100)
-    return recent.first(where: { keyMatch.matches($0.rawRecordKey) })
+    guard let id = try await resolveID(keyMatch, conn: conn),
+      let item = try await asset(id, conn: conn)
+    else { return nil }
+    requireCurrent(item, scope: conn.scope)
+    return Self.normalize(asset: item, key: conn.recordKey(id))
   }
 
   public func loadImmichPreviewData(matching keyMatch: MCPRecordKeyMatch) async throws -> Data {
     let conn = try resolveConnection()
-    let assetID: String
-    switch keyMatch {
-    case .exact(let id):
-      assetID = id
-    case .sha256Digest:
-      let recent = try await listImmich(limit: 100)
-      guard let match = recent.first(where: { keyMatch.matches($0.rawRecordKey) }) else {
-        throw MCPErrorPayload.itemUnavailable()
-      }
-      assetID = match.rawRecordKey
-    }
-
-    let data = try await sendGETRequest(
-      path: "/api/assets/\(assetID)/thumbnail?size=preview",
-      conn: conn
-    )
-    guard !data.isEmpty else {
+    guard let id = try await resolveID(keyMatch, conn: conn),
+      let item = try await asset(id, conn: conn), item.type == "IMAGE"
+    else { throw MCPErrorPayload.itemUnavailable() }
+    let data = try await send("/api/assets/\(id)/thumbnail?size=preview", conn: conn)
+    guard !data.isEmpty, try await asset(id, conn: conn) == item else {
       throw MCPErrorPayload.itemUnavailable()
     }
+    requireCurrent(item, scope: conn.scope)
     return data
   }
 }
 
-// MARK: - Connection & HTTP Helpers
-
 extension LiveImmichSourceAdapter {
-  private struct ImmichConnection {
-    let baseURLs: [String]
-    let apiKey: String
-    let allowSelfSignedTLS: Bool
-  }
-
   private func resolvedDestination() -> DestinationConfig? {
-    guard let cfg = try? configStore.load() else { return nil }
-    return cfg.assistantImmichDestination
+    (try? configStore.load())?.assistantImmichDestination
   }
 
-  private func resolveConnection() throws -> ImmichConnection {
-    guard let dest = resolvedDestination() else {
-      throw MCPErrorPayload.sourceDenied()
-    }
-    guard let apiKey = try? credentialProvider.loadAPIKey(account: dest.keychainAccount),
-      !apiKey.isEmpty
-    else {
-      throw MCPErrorPayload.tccRequired()
-    }
-    let normalized = dest.immichEndpoints
-      .map { ImmichDestination.normalizeServerURL($0.shareURL) }
-      .filter { !$0.isEmpty }
-    guard !normalized.isEmpty else {
-      throw MCPErrorPayload.sourceDenied()
-    }
-    var ordered = normalized
-    let cached = lock.withLock { cachedWorkingBaseURL }
-    if let cached, let idx = ordered.firstIndex(of: cached), idx > 0 {
-      ordered.remove(at: idx)
-      ordered.insert(cached, at: 0)
-    }
-    return ImmichConnection(
-      baseURLs: ordered,
-      apiKey: apiKey,
-      allowSelfSignedTLS: dest.immichAllowSelfSignedTLS
-    )
+  func libraryScope() throws -> String { try resolveConnection().scope }
+
+  private func resolveConnection(matching expected: String? = nil) throws -> ImmichReadConnection {
+    guard let config = try? configStore.load() else { throw MCPErrorPayload.sourceDenied() }
+    let connection = try ImmichReadConnection(
+      config: config, provider: credentialProvider,
+      preferred: lock.withLock { cachedWorkingBaseURL })
+    let pageScope = ImmichReadConnection.pageScope
+    guard expected == nil || expected == connection.scope,
+      pageScope == nil || pageScope == connection.scope
+    else { throw MCPErrorPayload.consentChanged() }
+    return connection
   }
 
-  private func makeSession(allowSelfSignedTLS: Bool) -> URLSession {
-    let cfg = URLSessionConfiguration.ephemeral
-    cfg.timeoutIntervalForRequest = 8
-    cfg.timeoutIntervalForResource = 10
-    if allowSelfSignedTLS {
-      return URLSession(
-        configuration: cfg,
-        delegate: ImmichMCPInsecureTLSDelegate.shared,
-        delegateQueue: nil
-      )
+  private func verify(_ scope: String) throws {
+    try Task.checkCancellation()
+    if let deadline = MCPReadBudget.deadline, ContinuousClock.now >= deadline {
+      throw MCPErrorPayload.serviceUnavailable()
     }
-    return URLSession(configuration: cfg)
+    _ = try resolveConnection(matching: scope)
   }
 
-  private func sendJSONRequest(
-    method: String,
-    path: String,
-    body: [String: Any],
-    conn: ImmichConnection
-  ) async throws -> Data {
-    let bodyData = try JSONSerialization.data(withJSONObject: body)
-    let session = makeSession(allowSelfSignedTLS: conn.allowSelfSignedTLS)
+  private enum SearchError: Error { case unsupportedFilter }
+
+  private func send(_ path: String, body: Data? = nil, conn: ImmichReadConnection) async throws
+    -> Data
+  {
+    let config = URLSessionConfiguration.ephemeral
+    config.timeoutIntervalForRequest = 8
+    config.timeoutIntervalForResource = 10
+    config.urlCache = nil
+    config.httpShouldSetCookies = false
+    config.urlCredentialStorage = nil
+    let session = URLSession(
+      configuration: config,
+      delegate: ImmichReadDelegate(allowSelfSignedTLS: conn.allowSelfSignedTLS), delegateQueue: nil)
     defer { session.invalidateAndCancel() }
-
-    var lastError: Error = MCPErrorPayload.serviceUnavailable()
     for base in conn.baseURLs {
+      try verify(conn.scope)
       guard let url = URL(string: "\(base)\(path)") else { continue }
-      var req = URLRequest(url: url)
-      req.httpMethod = method
-      req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-      req.setValue("application/json", forHTTPHeaderField: "Accept")
-      req.setValue(conn.apiKey, forHTTPHeaderField: "x-api-key")
-      req.httpBody = bodyData
-      do {
-        let (data, resp) = try await session.data(for: req)
-        guard let http = resp as? HTTPURLResponse else { continue }
-        if (200..<300).contains(http.statusCode) {
-          lock.withLock { cachedWorkingBaseURL = base }
-          return data
-        }
-        if http.statusCode == 401 || http.statusCode == 403 {
-          throw MCPErrorPayload.tccRequired()
-        }
-      } catch let err as MCPErrorPayload {
-        throw err
-      } catch {
-        lastError = error
+      var request = URLRequest(url: url)
+      if let body {
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.httpBody = body
       }
-    }
-    _ = lastError
-    throw MCPErrorPayload.serviceUnavailable()
-  }
-
-  private func sendGETRequest(path: String, conn: ImmichConnection) async throws -> Data {
-    let session = makeSession(allowSelfSignedTLS: conn.allowSelfSignedTLS)
-    defer { session.invalidateAndCancel() }
-
-    for base in conn.baseURLs {
-      guard let url = URL(string: "\(base)\(path)") else { continue }
-      var req = URLRequest(url: url)
-      req.httpMethod = "GET"
-      req.setValue(conn.apiKey, forHTTPHeaderField: "x-api-key")
+      request.setValue(conn.apiKey, forHTTPHeaderField: "x-api-key")
       do {
-        let (data, resp) = try await session.data(for: req)
-        guard let http = resp as? HTTPURLResponse else { continue }
-        if (200..<300).contains(http.statusCode) {
+        let (data, response) = try await session.data(for: request)
+        try verify(conn.scope)
+        guard let http = response as? HTTPURLResponse else { continue }
+        switch http.statusCode {
+        case 200..<300:
+          guard data.count <= 10 << 20 else { throw MCPErrorPayload.resultTooLarge() }
           lock.withLock { cachedWorkingBaseURL = base }
           return data
+        case 400 where body != nil: throw SearchError.unsupportedFilter
+        case 401, 403: throw MCPErrorPayload.tccRequired()
+        case 404 where body == nil: throw MCPErrorPayload.itemUnavailable()
+        case 300..<400: throw MCPErrorPayload.sourceDenied()
+        default: continue
         }
-        if http.statusCode == 404 {
-          throw MCPErrorPayload.itemUnavailable()
-        }
-        if http.statusCode == 401 || http.statusCode == 403 {
-          throw MCPErrorPayload.tccRequired()
-        }
-      } catch let err as MCPErrorPayload {
-        throw err
+      } catch let error as SearchError {
+        throw error
+      } catch let error as MCPErrorPayload {
+        throw error
       } catch {
-        continue
+        try Task.checkCancellation()
       }
     }
     throw MCPErrorPayload.serviceUnavailable()
   }
 }
 
-// MARK: - DTO Parsing & Normalization
-
 extension LiveImmichSourceAdapter {
-  private struct ImmichAsset {
+  private struct ImmichAsset: Hashable, Sendable {
+    let version: String
     let id: String
     let type: String
     let originalFileName: String
@@ -342,9 +267,9 @@ extension LiveImmichSourceAdapter {
     let people: [String]
   }
 
-  private static func parseSearchAssetsResponse(_ data: Data) -> [ImmichAsset] {
+  private static func parseSearchAssetsResponse(_ data: Data) throws -> [ImmichAsset] {
     guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-      return []
+      throw MCPErrorPayload.serviceUnavailable()
     }
     let items: [[String: Any]]
     if let assetsObj = root["assets"] as? [String: Any],
@@ -354,17 +279,21 @@ extension LiveImmichSourceAdapter {
     } else if let arr = root["items"] as? [[String: Any]] {
       items = arr
     } else {
-      return []
+      throw MCPErrorPayload.serviceUnavailable()
     }
-    return items.compactMap(parseAssetDict)
+    guard items.count <= 100 else { throw MCPErrorPayload.resultTooLarge() }
+    let groups = Dictionary(grouping: items) { ($0["id"] as? String)?.lowercased() }
+    return items.compactMap { item in
+      guard let id = item["id"] as? String, groups[id.lowercased()]?.count == 1 else { return nil }
+      return parseAssetDict(item)
+    }
   }
 
   private static func parseAssetDict(_ dict: [String: Any]) -> ImmichAsset? {
-    guard let id = dict["id"] as? String, !id.isEmpty else { return nil }
-    let type = (dict["type"] as? String ?? "IMAGE").uppercased()
-    let filename =
-      (dict["originalFileName"] as? String)?.trimmingCharacters(
-        in: .whitespacesAndNewlines) ?? "Immich Asset"
+    guard ImmichAssetPrivacy.eligible(dict), let id = dict["id"] as? String,
+      let type = dict["type"] as? String
+    else { return nil }
+    let filename = ImmichAssetPrivacy.text(dict["originalFileName"] as? String) ?? "Immich Asset"
     let isFav = dict["isFavorite"] as? Bool ?? false
     let isLive = (dict["livePhotoVideoId"] as? String)?.isEmpty == false
 
@@ -379,26 +308,23 @@ extension LiveImmichSourceAdapter {
     let height = max(1, (exif["exifImageHeight"] as? NSNumber)?.intValue ?? 1)
     let lat = (exif["latitude"] as? NSNumber)?.doubleValue
     let lon = (exif["longitude"] as? NSNumber)?.doubleValue
-    let city = (exif["city"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-    let state = (exif["state"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-    let country = (exif["country"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-    let make = (exif["make"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-    let model = (exif["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-    let desc = (exif["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let city = ImmichAssetPrivacy.text(exif["city"] as? String)
+    let state = ImmichAssetPrivacy.text(exif["state"] as? String)
+    let country = ImmichAssetPrivacy.text(exif["country"] as? String)
+    let make = ImmichAssetPrivacy.text(exif["make"] as? String)
+    let model = ImmichAssetPrivacy.text(exif["model"] as? String)
+    let desc = ImmichAssetPrivacy.text(exif["description"] as? String)
 
-    var people: [String] = []
-    if let pArr = dict["people"] as? [[String: Any]] {
-      for p in pArr {
-        if let name = (p["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-          !name.isEmpty
-        {
-          people.append(name)
-        }
-      }
-    }
+    let people = (dict["people"] as? [[String: Any]] ?? [])
+      .prefix(24).compactMap(ImmichAssetPrivacy.personName)
 
+    // A replaced file can keep its UUID and even its visible title.
+    let version = ReaderPrivacy.key(
+      dict["checksum"] as? String ?? "", dict["updatedAt"] as? String ?? "",
+      dict["thumbhash"] as? String ?? "")
     return ImmichAsset(
-      id: id,
+      version: version,
+      id: id.lowercased(),
       type: type,
       originalFileName: filename.isEmpty ? "Immich Asset" : filename,
       fileCreatedAt: createdAt,
@@ -429,8 +355,8 @@ extension LiveImmichSourceAdapter {
 
   private static func normalize(
     asset: ImmichAsset,
-    semanticQueryHint: String? = nil
-  ) -> NormalizedSourceRecord? {
+    key: String
+  ) -> NormalizedSourceRecord {
     let mediaType: MCPPhotoMediaType
     if asset.type == "VIDEO" {
       mediaType = .video
@@ -458,13 +384,10 @@ extension LiveImmichSourceAdapter {
     let snippet = parts.joined(separator: " • ")
     var searchFields = [asset.originalFileName, snippet, place, camera]
     searchFields.append(contentsOf: asset.people)
-    if let hint = semanticQueryHint, !hint.isEmpty {
-      searchFields.append(hint)
-    }
 
     return NormalizedSourceRecord(
       source: .immich,
-      rawRecordKey: asset.id,
+      rawRecordKey: key,
       timestamp: asset.fileCreatedAt,
       title: asset.originalFileName,
       snippet: snippet,
@@ -477,24 +400,5 @@ extension LiveImmichSourceAdapter {
         albumNames: place.isEmpty ? [] : [place]
       )
     )
-  }
-}
-
-private final class ImmichMCPInsecureTLSDelegate: NSObject, URLSessionDelegate, @unchecked Sendable
-{
-  static let shared = ImmichMCPInsecureTLSDelegate()
-
-  func urlSession(
-    _ session: URLSession,
-    didReceive challenge: URLAuthenticationChallenge,
-    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-  ) {
-    if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-      let trust = challenge.protectionSpace.serverTrust
-    {
-      completionHandler(.useCredential, URLCredential(trust: trust))
-      return
-    }
-    completionHandler(.performDefaultHandling, nil)
   }
 }
