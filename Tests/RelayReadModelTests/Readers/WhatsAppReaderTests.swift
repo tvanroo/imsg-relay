@@ -236,6 +236,23 @@ struct WhatsAppReaderTests {
         == .whatsapp(chatKind: "direct", sender: "After school", direction: "incoming", text: nil))
   }
 
+  @Test func emptyLayoutListRejectsBeforeProbingMissingFiles() async {
+    let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let reader = WhatsAppReader(
+      url: missing.appendingPathComponent("ChatStorage.sqlite"),
+      appInfo: missing.appendingPathComponent("Info.plist"), verifiedLayouts: [])
+    let request = ReaderFixture.request(.whatsapp, ids: ["1-fixture"], full: true)
+    // A file probe would report a missing store, not an unsupported build.
+    await #expect(throws: ReaderError.unsupported) { try await reader.probeAccess(for: nil) }
+    #expect(await reader.status(for: request.selection) == .restricted)
+    await #expect(throws: ReaderError.unsupported) { try await reader.resources() }
+    await #expect(throws: ReaderError.unsupported) { try await reader.page(request) }
+    await #expect(throws: ReaderError.unsupported) {
+      try await reader.read(rawRecordKey: "1-fixture", request: request)
+    }
+    #expect(!FileManager.default.fileExists(atPath: missing.path))
+  }
+
   @Test func rejectsUnsupportedLayout() async throws {
     let (file, reader) = try fixture()
     defer {

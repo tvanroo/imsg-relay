@@ -6,6 +6,41 @@ import Testing
 
 @Suite("Bulk permissions and local setup checks")
 struct SourceBulkTests {
+  @Test func unsupportedSourcesAreVisibleButNeverEnabledByBulkChanges() {
+    #expect(SourceGroup.communication.sources.contains(.whatsapp))
+    var policy = MCPPolicySnapshot.empty
+    SourceBulkPolicy.setAll(true, remote: false, in: &policy)
+    #expect(!policy.local.contains(.whatsapp))
+    // A saved preference from another version may still exist. Do not mirror it.
+    policy.local.insert(.whatsapp)
+    SourceBulkPolicy.setAll(true, remote: true, in: &policy)
+    #expect(!policy.remote.contains(.whatsapp))
+    #expect(policy.local.contains(.whatsapp))
+    #expect(SourceBulkPolicy(policy, remote: true).allEnabled)
+    policy.remote.insert(.whatsapp)
+    SourceBulkPolicy.setAll(true, remote: true, in: &policy)
+    #expect(policy.remote.contains(.whatsapp))
+    SourceBulkPolicy.setAll(false, remote: true, in: &policy)
+    #expect(policy.remote.isEmpty && policy.local.contains(.whatsapp))
+    SourceBulkPolicy.setAll(false, remote: false, in: &policy)
+    #expect(policy.local.isEmpty)
+  }
+
+  @Test func unsupportedOnlySavedAccessCannotStartPairing() {
+    var policy = MCPPolicySnapshot(local: [.whatsapp], remote: [.whatsapp])
+    #expect(policy.supportedLocalSources.isEmpty)
+    #expect(policy.supportedRemoteSources.isEmpty)
+    #expect(SourceBulkPolicy(policy, remote: true).eligible.isEmpty)
+    #expect(SourceBulkPolicy(policy, remote: true).enabled == [.whatsapp])
+    policy.local.insert(.messages)
+    #expect(policy.supportedRemoteSources.isEmpty)
+    SourceBulkPolicy.setAll(true, remote: true, in: &policy)
+    #expect(policy.supportedRemoteSources == [.messages])
+    #expect(policy.remote == [.whatsapp, .messages])
+    SourceBulkPolicy.setAll(false, remote: true, in: &policy)
+    #expect(policy.remote.isEmpty)
+  }
+
   @Test func cloudCanOnlyEnableEligibleSources() {
     var policy = MCPPolicySnapshot.empty
     #expect(!SourceBulkPolicy(policy, remote: true).allEnabled)
@@ -36,7 +71,7 @@ struct SourceBulkTests {
       localContentSources: [.mail])
     SourceBulkPolicy.setAll(true, remote: false, in: &policy)
     #expect(SourceBulkPolicy(policy, remote: false).allEnabled)
-    #expect(policy.local == Set(MCPSource.allCases))
+    #expect(policy.local == Set(MCPSource.allCases).subtracting([.whatsapp]))
     #expect(policy.localContentSources == [.mail])
     #expect(policy.remote == [.photos])
     #expect(policy.remoteContentSources.isEmpty)

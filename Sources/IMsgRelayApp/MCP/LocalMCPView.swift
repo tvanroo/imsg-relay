@@ -78,8 +78,9 @@ private struct LocalMCPSecurityCard: View {
         HStack(spacing: 8) {
           RelayPill(text: "Policy v\(mcpVM.policy.policyVersion)", tint: .secondary)
           RelayPill(
-            text: "\(mcpVM.policy.local.count)/\(MCPSource.allCases.count) Approved",
-            tint: mcpVM.policy.local.isEmpty ? .orange : .green
+            text:
+              "\(mcpVM.policy.supportedLocalSources.count)/\(LiveScopedReaders.supportedSources.count) Approved",
+            tint: mcpVM.policy.supportedLocalSources.isEmpty ? .orange : .green
           )
           if let probe = mcpVM.serverProbeResult {
             RelayPill(

@@ -36,7 +36,9 @@ struct CloudPairingAndGrantsCard: View {
   private var prerequisite: String? {
     if !mcpVM.isCloudDeviceBound { return "Activate Cloud Bridge on this Mac first." }
     if !mcpVM.cloudState.cloudBridgeEnabled { return "Turn on Cloud Bridge first." }
-    if mcpVM.policy.remote.isEmpty { return "Choose at least one source above." }
+    if mcpVM.policy.supportedRemoteSources.isEmpty {
+      return "Choose at least one available source above."
+    }
     return nil
   }
 

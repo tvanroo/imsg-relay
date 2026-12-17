@@ -80,6 +80,7 @@ struct GrantDetail: View {
   private func status(_ source: MCPSource, grant: CloudAuthorizedGrant, allowed: Set<MCPSource>)
     -> String
   {
+    guard LiveScopedReaders.isSupportedInBuild(source) else { return "Unavailable in this version" }
     guard mcpVM.policy.local.contains(source) else { return "Off on this Mac" }
     guard mcpVM.policy.remote.contains(source) else { return "Off in Cloud Bridge" }
     guard allowed.contains(source) else {

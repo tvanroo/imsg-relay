@@ -22,6 +22,42 @@ struct SourceReadinessTests {
     }
   }
 
+  private struct UnexpectedCheck: TCCAuthorizationChecking {
+    func status(for source: MCPSource) async -> TCCAuthorizationStatus {
+      Issue.record("An unsupported source must not probe permissions")
+      return .denied
+    }
+  }
+
+  @Test func unsupportedBuildDoesNotRequestAccessOrSuggestSync() async throws {
+    let source = MCPSource.whatsapp
+    let reason = try #require(SourceReadiness.unsupportedInBuild(source))
+    let probe = SourceReadinessProbe(
+      source: source, messagesPath: nil, photosPath: "", bookmarks: [:], checker: UnexpectedCheck())
+    let (status, result) = await probe.check()
+    #expect(status == .restricted)
+    #expect(result.state == .unsupported)
+    #expect(result.repair(for: source) == nil)
+    #expect(result.detail == reason.detail)
+    #expect(result.detail.contains("WhatsApp"))
+    #expect(result.detail.contains("this version"))
+    #expect(!result.detail.contains("sync"))
+    #expect(source.setupCheckHint == result.detail)
+    #expect(source.descriptionText == result.detail)
+    #expect(!source.permissionRequirementLabel.contains("Full Disk Access"))
+    #expect(SourceReadiness.access(status, source: source)?.detail == result.detail)
+    #expect(SourceReadiness.resourceList(true, source: source).state == .unsupported)
+  }
+
+  @Test(arguments: [MCPSource.safari, .callHistory, .mail, .podcasts, .books])
+  func resourceListIsNotAnItemCheck(_ source: MCPSource) {
+    #expect(SourceReadiness.unsupportedInBuild(source) == nil)
+    let result = SourceReadiness.resourceList(true, source: source)
+    #expect(result.state == .reachable)
+    #expect(result.detail == source.setupResourceDescription)
+    #expect(SourceReadiness.resourceList(false, source: source).state == .empty)
+  }
+
   @Test func diagnosisIsSpecificAndRedacted() {
     let cases: [(ReaderError, SourceReadiness.State)] = [
       (.denied, .permission), (.invalid, .unsupported), (.unavailable, .missing),

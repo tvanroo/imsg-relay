@@ -13,11 +13,20 @@ struct SourceSettings: View {
     RelayPageContainer {
       RelayPageHeader(
         title: source.displayName,
-        subtitle: "Choose where copies go and how assistants can read this source.")
-      RelayCard(title: "Check setup", systemImage: "checkmark.circle", tint: .green) {
+        subtitle: LiveScopedReaders.isSupportedInBuild(source)
+          ? "Choose where copies go and how assistants can read this source."
+          : "Unavailable in this version")
+      let supported = LiveScopedReaders.isSupportedInBuild(source)
+      RelayCard(
+        title: supported ? "Check setup" : "Availability",
+        systemImage: supported ? "checkmark.circle" : "info.circle",
+        tint: supported ? .green : .secondary
+      ) {
         Text(source.descriptionText).foregroundStyle(.secondary)
         if source == .folders { FolderAccessView(mcpVM: mcpVM) }
-        SourceReadinessView(mcpVM: mcpVM, relayVM: vm, source: source, remote: true)
+        if LiveScopedReaders.isSupportedInBuild(source) {
+          SourceReadinessView(mcpVM: mcpVM, relayVM: vm, source: source, remote: true)
+        }
       }
       if source == .callHistory {
         VoicemailTranscriptionView()
@@ -61,19 +70,21 @@ struct SourceSettings: View {
         LabeledContent("Cloud Bridge") {
           SourceAccessControl(mcpVM: mcpVM, source: source, remote: true)
         }
-        Text(
-          source.isExpanded
-            ? """
-            These limits apply before an assistant’s own selections. \
-            Lowering a limit can remove access. Raising it requires a fresh selection.
-            """
-            : """
-            All local clients share this permission. \
-            Cloud assistants also need your approval. Turning off local access disables cloud access.
-            """
-        )
-        .foregroundStyle(.secondary)
-        assistantAccess
+        if LiveScopedReaders.isSupportedInBuild(source) {
+          Text(
+            source.isExpanded
+              ? """
+              These limits apply before an assistant’s own selections. \
+              Lowering a limit can remove access. Raising it requires a fresh selection.
+              """
+              : """
+              All local clients share this permission. \
+              Cloud assistants also need your approval. Turning off local access disables cloud access.
+              """
+          )
+          .foregroundStyle(.secondary)
+          assistantAccess
+        }
         if let error = mcpVM.mcpErrorMessage ?? mcpVM.cloudErrorMessage {
           Text(error).foregroundStyle(.orange)
         }

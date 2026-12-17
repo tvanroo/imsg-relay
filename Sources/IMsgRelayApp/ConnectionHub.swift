@@ -181,15 +181,21 @@ extension ConnectionHub {
           roles.append(count == 1 ? "1 archive" : "\(count) archives")
         }
         if source == .contacts { roles.append("Google Contacts") }
-        if mcpVM.policy.local.contains(source) { roles.append("Local MCP enabled") }
-        if mcpVM.policy.remote.contains(source) { roles.append("Cloud Bridge enabled") }
+        let problem = SourceReadiness.unsupportedInBuild(source)
+        if let problem {
+          roles.append(problem.detail)
+        } else {
+          if mcpVM.policy.local.contains(source) { roles.append("Local MCP enabled") }
+          if mcpVM.policy.remote.contains(source) { roles.append("Cloud Bridge enabled") }
+        }
         if roles.isEmpty { roles.append("Check setup and choose assistant permissions") }
         rows.append(
           HubRow(
             id: "mac/" + source.rawValue, scope: .mac, icon: source.systemImage,
             tint: source.tintColor, title: source.displayName,
             detail: roles.joined(separator: " · "),
-            status: "Source", target: EditorTarget(.source, source.rawValue), endpoint: endpoint))
+            status: problem == nil ? "Source" : "Unavailable",
+            target: EditorTarget(.source, source.rawValue), endpoint: endpoint))
       }
     }
     if vm.isSignedIn || !vm.config.userEmail.isEmpty {
@@ -398,7 +404,7 @@ extension ConnectionHub {
       rows.append(
         HubRow(
           id: "local", scope: .local, icon: "server.rack", tint: .indigo,
-          title: "Local access", detail: "Local limits · " + names(policy.local),
+          title: "Local access", detail: "Local limits · " + names(policy.supportedLocalSources),
           status: "Settings", target: EditorTarget(.localMCP)))
     }
     for detection in mcpVM.harnessDetections {
@@ -421,7 +427,7 @@ extension ConnectionHub {
       rows.append(
         HubRow(
           id: "cloud", scope: .cloud, icon: "lock.icloud", tint: .teal,
-          title: "Cloud Bridge", detail: "Remote limits · " + names(policy.remote),
+          title: "Cloud Bridge", detail: "Remote limits · " + names(policy.supportedRemoteSources),
           status: cloudStatus, target: EditorTarget(.cloudBridge)))
     }
     for grant in mcpVM.grants where !grant.isRevoked && grant.revokedAt == nil {

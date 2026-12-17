@@ -23,11 +23,34 @@ public enum ReaderError: Error, Sendable, Equatable {
 }
 
 public enum LiveScopedReaders {
+  private static let macOSMajor = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+
+  private static func supportsPrivateStores(_ major: Int) -> Bool {
+    [14, 15, 26, 27].contains(major)
+  }
+
+  /// Keep catalog membership and saved permissions independent from build compatibility.
+  static func supportedSources(macOSMajor: Int) -> Set<MCPSource> {
+    Set(
+      MCPSource.allCases.filter { source in
+        if !source.isExpanded || source == .folders { return true }
+        guard supportsPrivateStores(macOSMajor) else { return false }
+        return source != .whatsapp || !WhatsAppReader.productionLayouts.isEmpty
+      })
+  }
+
+  public static let supportedSources = supportedSources(macOSMajor: macOSMajor)
+
+  /// Local availability, permissions and the exact store still need checks.
+  public static func isSupportedInBuild(_ source: MCPSource) -> Bool {
+    supportedSources.contains(source)
+  }
+
   public static func make() -> [MCPSource: any MCPScopedSourceReading] {
     #if os(macOS)
       // New OS releases must go through compatibility checks before probing
       // any private application layout. Folder access uses public APIs only.
-      guard [14, 15, 26, 27].contains(ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
+      guard supportsPrivateStores(macOSMajor)
       else { return [.folders: FoldersReader()] }
       return [
         .safari: SafariReader(),

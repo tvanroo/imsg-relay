@@ -126,7 +126,8 @@ extension RelayMCPViewModel {
 
   @discardableResult
   func issuePairingCode() async -> CloudPairingRequest? {
-    guard !isCloudBusy, let deviceID = cloudState.deviceId, !policy.remote.isEmpty else {
+    guard !isCloudBusy, let deviceID = cloudState.deviceId, !policy.supportedRemoteSources.isEmpty
+    else {
       return nil
     }
     let endpoint = activeEndpointResolution.apiOrigin

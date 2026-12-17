@@ -118,8 +118,9 @@ struct AssistantEditor: View {
           .foregroundStyle(.orange)
       }
       HStack {
+        let available = LiveScopedReaders.supportedSources
         Text(
-          "\(draft.enabled.count) of \(MCPSource.allCases.count) sources on"
+          "\(draft.enabled.intersection(available).count) of \(available.count) available sources on"
         )
         .font(.caption).foregroundStyle(.secondary)
         Spacer()
@@ -176,7 +177,17 @@ struct AssistantEditor: View {
   @ViewBuilder private func sourceRow(_ source: MCPSource) -> some View {
     let remote = target.grant != nil
     let ceiling = mcpVM.accessLimit(source, remote: remote)
-    if source.isExpanded {
+    if let problem = SourceReadiness.unsupportedInBuild(source) {
+      HStack {
+        Label(source.displayName, systemImage: source.systemImage)
+        Spacer()
+        if draft.level(source) != .off {
+          Button("Turn off") { draft.set(.off, for: source) }
+            .accessibilityLabel("Turn off saved access to \(source.displayName)")
+        }
+      }
+      Text(problem.detail).font(.caption).foregroundStyle(.secondary)
+    } else if source.isExpanded {
       let maximum = draft.maximum(source, grant: target.grant)
       AssistantSourcePicker(
         source: source, maximum: maximum,

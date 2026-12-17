@@ -1,25 +1,37 @@
 import RelayReadModel
 import SwiftUI
 
+extension MCPPolicySnapshot {
+  var supportedLocalSources: Set<MCPSource> {
+    local.intersection(LiveScopedReaders.supportedSources)
+  }
+
+  var supportedRemoteSources: Set<MCPSource> {
+    remote.intersection(supportedLocalSources)
+  }
+}
+
 struct SourceBulkPolicy {
   let eligible: Set<MCPSource>
   let enabled: Set<MCPSource>
-  var allEnabled: Bool { !eligible.isEmpty && enabled == eligible }
+  var allEnabled: Bool { !eligible.isEmpty && eligible.isSubset(of: enabled) }
 
   init(_ snapshot: MCPPolicySnapshot, remote: Bool) {
-    eligible = remote ? snapshot.local : Set(MCPSource.allCases)
+    eligible = remote ? snapshot.supportedLocalSources : LiveScopedReaders.supportedSources
     enabled = remote ? snapshot.remote.intersection(snapshot.local) : snapshot.local
   }
 
   /// Apply once inside policyStore.update. The store narrows saved selections in the same write.
   /// Enabling a source does not restore any removed grants or change the preview preference.
   static func setAll(_ enabled: Bool, remote: Bool, in snapshot: inout MCPPolicySnapshot) {
+    // Preserve older saved limits on enable. Only an explicit disable removes those limits.
+    let eligible = Self(snapshot, remote: remote).eligible
     if remote {
       snapshot.remoteContentSources.formIntersection(snapshot.remote)
-      snapshot.remote = enabled ? snapshot.local : []
+      snapshot.remote = enabled ? snapshot.remote.union(eligible).intersection(snapshot.local) : []
     } else {
       snapshot.localContentSources.formIntersection(snapshot.local)
-      snapshot.local = enabled ? Set(MCPSource.allCases) : []
+      snapshot.local = enabled ? snapshot.local.union(eligible) : []
       snapshot.remote.formIntersection(snapshot.local)
       // Cloud policy rejects previews when neither image source is locally permitted.
       if !enabled { snapshot.photoPreviewAllowed = false }
@@ -45,11 +57,14 @@ struct SourceBulkAccessControl: View {
             set: { mcpVM.setAllSources($0, remote: remote) })
         )
         .toggleStyle(.switch)
+        .disabled(state.eligible.isEmpty)
         .accessibilityLabel(
           remote ? "All eligible Cloud Bridge sources" : "All sources on this Mac"
         )
         .accessibilityIdentifier(remote ? "source.all.cloud" : "source.all.local")
-        .accessibilityValue("\(state.enabled.count) of \(state.eligible.count) enabled")
+        .accessibilityValue(
+          "\(state.enabled.intersection(state.eligible).count) of \(state.eligible.count) available sources enabled"
+        )
         Spacer()
         if !state.allEnabled && !state.enabled.isEmpty {
           Button("Disable all") { mcpVM.setAllSources(false, remote: remote) }
@@ -58,9 +73,9 @@ struct SourceBulkAccessControl: View {
               remote ? "Disable all Cloud Bridge sources" : "Disable all sources on this Mac")
         }
       }
-      .disabled(state.eligible.isEmpty || mcpVM.isCloudBusy)
+      .disabled(mcpVM.isCloudBusy)
       if state.eligible.isEmpty {
-        Text("Enable a source on this Mac first. Cloud Bridge can only use those sources.")
+        Text("Enable an available source on this Mac first.")
       } else {
         Text(
           remote

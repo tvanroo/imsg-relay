@@ -28,6 +28,17 @@ struct SourceReadiness: Equatable, Sendable {
     self.checkedAt = checkedAt
   }
 
+  static func unsupportedInBuild(_ source: MCPSource) -> SourceReadiness? {
+    guard !LiveScopedReaders.isSupportedInBuild(source) else { return nil }
+    return Self(.unsupported, "\(source.displayName) isn’t available in this version of Mac Relay.")
+  }
+
+  /// Finding a container does not establish that a selected item or its content is readable.
+  static func resourceList(_ found: Bool, source: MCPSource) -> Self {
+    if let problem = unsupportedInBuild(source) { return problem }
+    return found ? Self(.reachable, source.setupResourceDescription) : .sample(false, detail: "")
+  }
+
   static func failure(_ error: Error) -> Self {
     switch error as? ReaderError {
     case .unsupported, .invalid:
@@ -61,6 +72,7 @@ struct SourceReadiness: Equatable, Sendable {
       }
     }
     if source.isExpanded && status == .restricted {
+      if let problem = unsupportedInBuild(source) { return problem }
       return Self(
         .unsupported,
         "Mac Relay couldn’t verify this store. Wait for sync to finish or check for an app update.")
@@ -93,7 +105,8 @@ struct SourceReadiness: Equatable, Sendable {
 
 extension MCPSource {
   var setupCheckHint: String {
-    switch self {
+    if let problem = SourceReadiness.unsupportedInBuild(self) { return problem.detail }
+    return switch self {
     case .messages: "Verify a recent iMessage and a carrier message separately in Messages."
     case .photos: "A local preview can be available even if the original is in iCloud."
     case .notes: "Check an eligible synced note in Notes."
@@ -105,7 +118,7 @@ extension MCPSource {
     case .whatsapp: "Verify that WhatsApp Desktop has synced the conversation on this Mac."
     case .mail: "Confirm the message opens in Mail. A subject can sync before its body."
     case .podcasts:
-      "Check playback, saved episodes and Playing Next separately. Transcripts need a local copy."
+      "Check playback and saved episodes separately. Transcripts need a local copy."
     case .books: "Verify a highlight or note separately from the book title in Books."
     case .folders: "Check a small local file in Finder. Cloud-only files are skipped."
     }
@@ -117,10 +130,10 @@ extension MCPSource {
     case .callHistory: "Call history is readable. Check a known recent call on this Mac."
     case .whatsapp: "An eligible conversation is available on this Mac."
     case .mail:
-      "A mailbox is available on this Mac. Downloaded bodies are checked when you read them."
+      "Found a mailbox. Use Check saved access to test a message in an approved mailbox."
     case .podcasts:
-      "A show is available on this Mac. Queue position and transcripts remain unverified."
-    case .books: "A book is available on this Mac. Check annotations separately."
+      "Found a show. Use Check saved access to test an episode or a local transcript."
+    case .books: "Found a book. Use Check saved access to test a highlight or note."
     default: "A local resource is available."
     }
   }

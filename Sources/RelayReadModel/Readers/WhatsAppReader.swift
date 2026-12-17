@@ -10,10 +10,12 @@ struct WhatsAppReader: SQLiteAccessProbing {
   // Admit a fingerprint here only after checking the flag combinations in WhatsAppStore
   // against isolated Desktop samples, including locked, disappearing and revoked items.
   // Third-party descriptions of the Core Data tables alone cannot establish these rules.
+  static let productionLayouts: Set<String> = []
+
   init(
     url: URL? = nil,
     appInfo: URL = URL(fileURLWithPath: "/Applications/WhatsApp.app/Contents/Info.plist"),
-    verifiedLayouts: Set<String> = []
+    verifiedLayouts: Set<String> = WhatsAppReader.productionLayouts
   ) {
     self.appInfo = appInfo
     self.url =
@@ -23,7 +25,13 @@ struct WhatsAppReader: SQLiteAccessProbing {
     self.verifiedLayouts = verifiedLayouts
   }
 
+  // An unverified build needs no access to the customer's files, even for Check Setup.
+  private func requireLayoutSupport() throws {
+    guard !verifiedLayouts.isEmpty else { throw ReaderError.unsupported }
+  }
+
   func probeAccess(for selection: MCPResourceSelection?) async throws -> TCCAuthorizationStatus {
+    try requireLayoutSupport()
     let status = ReaderPrivacy.status([url])
     guard status == .authorized else { return status }
     _ = try open()
@@ -38,6 +46,7 @@ struct WhatsAppReader: SQLiteAccessProbing {
   }
 
   func resources() async throws -> [MCPReaderResource] {
+    try requireLayoutSupport()
     let before = try ReaderPrivacy.snapshot([url, appInfo])
     let store = try open()
     let resources = try store.chats().map { MCPReaderResource(id: $0.id, title: $0.title) }
@@ -68,6 +77,7 @@ struct WhatsAppReader: SQLiteAccessProbing {
 
   func page(_ request: MCPScopedReadRequest) async throws -> MCPScopedPage {
     try request.checkDeadline()
+    try requireLayoutSupport()
     let snapshot = try ReaderPrivacy.snapshot([url, appInfo])
     if let expected = request.snapshot, expected != snapshot {
       throw MCPErrorPayload.cursorInvalid()
@@ -116,6 +126,7 @@ struct WhatsAppReader: SQLiteAccessProbing {
     -> NormalizedSourceRecord?
   {
     try request.checkDeadline()
+    try requireLayoutSupport()
     guard request.source == .whatsapp, request.selection.canReadContent,
       let key = WhatsAppStore.localKey(rawRecordKey)
     else { return nil }

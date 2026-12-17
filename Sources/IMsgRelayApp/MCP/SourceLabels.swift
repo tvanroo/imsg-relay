@@ -21,6 +21,7 @@ extension MCPSource {
   }
 
   var descriptionText: String {
+    if let problem = SourceReadiness.unsupportedInBuild(self) { return problem.detail }
     switch self {
     case .messages: return "Read conversations available in Messages on this Mac"
     case .photos: return "Apple Photos metadata, GPS, on-device ML/OCR tags, and JPEG previews"
@@ -89,6 +90,7 @@ extension MCPSource {
   }
 
   var permissionRequirementLabel: String {
+    guard LiveScopedReaders.isSupportedInBuild(self) else { return "Unavailable in this version" }
     switch self {
     case .folders: return "Folder selection"
     case .messages, .notes, .voiceMemos, .safari, .callHistory, .mail, .books, .podcasts, .whatsapp:

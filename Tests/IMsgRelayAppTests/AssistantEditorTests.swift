@@ -12,6 +12,27 @@ struct AssistantEditorTests {
     #expect(sources.count == MCPSource.allCases.count)
   }
 
+  @Test func unavailableChatReaderCannotBlockSavingOtherSources() {
+    let policy = MCPPolicySnapshot(local: [.mail, .whatsapp], remote: [.mail, .whatsapp])
+    let grant = paired()
+    for target in [nil, grant] {
+      var draft = AssistantDraft()
+      #expect(draft.maximum(.whatsapp, grant: target) == .off)
+      draft.set(.full, for: .whatsapp)
+      #expect(draft.level(.whatsapp) == .off)
+      draft.setAll(true, grant: target, policy: policy)
+      #expect(draft.enabled == [.mail])
+      draft.selections[.mail]?.resourceIDs = ["fixture"]
+      #expect(draft.isValid)
+      draft.selections[.whatsapp] = MCPResourceSelection(resourceIDs: ["previous"])
+      draft.setAll(true, grant: target, policy: policy)
+      #expect(draft.selections[.whatsapp]?.resourceIDs == ["previous"])
+      draft.set(.off, for: .whatsapp)
+      #expect(draft.enabled == [.mail])
+      #expect(draft.isValid)
+    }
+  }
+
   @Test func newSelectionsRequireResourcesAndVisibleFields() {
     var draft = AssistantDraft()
     draft.set(.full, for: .callHistory)
@@ -107,7 +128,7 @@ extension AssistantEditorTests {
     var draft = AssistantDraft(grant: grant, policy: policy)
     for source in MCPSource.allCases where source.isExpanded {
       #expect(draft.level(source) == .off)
-      #expect(draft.maximum(source, grant: grant) == .full)
+      #expect(draft.maximum(source, grant: grant) == (source == .whatsapp ? .off : .full))
     }
     #expect(!draft.additionalApproval(for: grant))
     draft.set(.full, for: .mail)

@@ -16,6 +16,7 @@ struct SourceReadinessProbe: Sendable {
   let checker: any TCCAuthorizationChecking
 
   func check() async -> (TCCAuthorizationStatus, SourceReadiness) {
+    if let problem = SourceReadiness.unsupportedInBuild(source) { return (.restricted, problem) }
     if source == .immich { return await immich() }
     let reader = source.isExpanded ? LiveScopedReaders.make()[source] : nil
     let status: TCCAuthorizationStatus
@@ -66,10 +67,7 @@ struct SourceReadinessProbe: Sendable {
     case .safari, .whatsapp, .mail, .podcasts, .books, .callHistory:
       guard let reader else { throw ReaderError.unsupported }
       let resources = try await reader.resources()
-      if !resources.isEmpty && (source == .callHistory || source == .safari) {
-        return SourceReadiness(.reachable, source.setupResourceDescription)
-      }
-      return .sample(!resources.isEmpty, detail: source.setupResourceDescription)
+      return .resourceList(!resources.isEmpty, source: source)
     }
   }
 

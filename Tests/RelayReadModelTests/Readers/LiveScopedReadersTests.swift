@@ -28,6 +28,20 @@
       }
     }
 
+    @Test func buildSupportMatchesProductionLayouts() async {
+      let known = Set(MCPSource.allCases).subtracting([.whatsapp])
+      for major in [14, 15, 26, 27] {
+        #expect(LiveScopedReaders.supportedSources(macOSMajor: major) == known)
+      }
+      let publicOnly = Set(MCPSource.allCases.filter { !$0.isExpanded }).union([.folders])
+      #expect(LiveScopedReaders.supportedSources(macOSMajor: 99) == publicOnly)
+      #expect(!LiveScopedReaders.isSupportedInBuild(.whatsapp))
+      #expect(WhatsAppReader.productionLayouts.isEmpty)
+      let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      let reader = WhatsAppReader(url: missing, appInfo: missing)
+      #expect(await reader.status() == .restricted)
+    }
+
     @Test func unavailableSourcesDoNotReadOrCreateStores() async throws {
       let missing = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
         .appendingPathComponent(UUID().uuidString)

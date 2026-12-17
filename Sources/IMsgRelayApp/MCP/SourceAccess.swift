@@ -43,6 +43,7 @@ extension RelayMCPViewModel {
   }
 
   func setLimit(_ level: SourceAccess, source: MCPSource, remote: Bool) {
+    guard level == .off || LiveScopedReaders.isSupportedInBuild(source) else { return }
     guard source.isExpanded, !remote || level <= accessLimit(source, remote: false) else { return }
     do {
       policy = try policyStore.update { snapshot in
@@ -88,12 +89,13 @@ struct SourceAccessGroups: View {
     SourceBulkCheckView(mcpVM: mcpVM, sources: Set(MCPSource.allCases), relayVM: vm)
     Divider()
     ForEach(SourceGroup.allCases, id: \.self) { group in
-      let enabled = group.sources.filter { mcpVM.accessLimit($0, remote: remote) != .off }.count
+      let available = group.sources.filter(LiveScopedReaders.isSupportedInBuild)
+      let enabled = available.filter { mcpVM.accessLimit($0, remote: remote) != .off }.count
       HStack {
         Text(group.rawValue).font(.headline)
         Spacer()
         if !checksOnly {
-          Text("\(enabled) of \(group.sources.count) enabled").foregroundStyle(.secondary)
+          Text("\(enabled) of \(available.count) enabled").foregroundStyle(.secondary)
         }
       }
       .accessibilityElement(children: .combine)
@@ -141,7 +143,13 @@ struct SourceAccessRow: View {
           SourceAccessControl(mcpVM: mcpVM, source: source, remote: remote)
         }
       }
-      if expanded {
+      if expanded, !LiveScopedReaders.isSupportedInBuild(source) {
+        Text(
+          mcpVM.accessLimit(source, remote: remote) == .off
+            ? "No changes to your Mac permissions are needed."
+            : "Saved access is inactive. Turn it off to remove the permission."
+        ).font(.callout).foregroundStyle(.secondary)
+      } else if expanded {
         Text(source.descriptionText).font(.callout).foregroundStyle(.secondary)
         if source == .folders && !remote { FolderAccessView(mcpVM: mcpVM) }
         if remote && (source == .folders || !mcpVM.policy.local.contains(source)) {
@@ -156,6 +164,7 @@ struct SourceAccessRow: View {
   }
 
   private var status: String {
+    if !LiveScopedReaders.isSupportedInBuild(source) { return "Unavailable in this version" }
     let summary = mcpVM.sourceReadiness[source]?.summary
     if remote && !mcpVM.policy.local.contains(source) {
       return summary.map { "Off on this Mac · \($0)" } ?? "Off on this Mac"
@@ -177,7 +186,15 @@ struct SourceAccessControl: View {
   var body: some View {
     let maximum = remote ? mcpVM.accessLimit(source, remote: false) : SourceAccess.full
     let label = source.displayName + (remote ? " in Cloud Bridge" : " on this Mac")
-    if source.isExpanded {
+    if !LiveScopedReaders.isSupportedInBuild(source) {
+      if mcpVM.accessLimit(source, remote: remote) != .off {
+        Button("Turn off") { mcpVM.setLimit(.off, source: source, remote: remote) }
+          .disabled(mcpVM.isCloudBusy)
+          .accessibilityLabel("Turn off saved access to " + label)
+      } else {
+        Text("Off").foregroundStyle(.secondary)
+      }
+    } else if source.isExpanded {
       Picker(
         label,
         selection: Binding(

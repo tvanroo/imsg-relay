@@ -59,6 +59,7 @@ struct AssistantDraft: Equatable {
       selections[source] = nil
       return
     }
+    guard LiveScopedReaders.isSupportedInBuild(source) else { return }
     catalog = .expanded
     var selection = selections[source] ?? MCPResourceSelection(resourceIDs: [])
     selection.canReadContent = level == .full
@@ -89,6 +90,7 @@ struct AssistantDraft: Equatable {
 
 extension AssistantDraft {
   func maximum(_ source: MCPSource, grant: CloudAuthorizedGrant?) -> SourceAccess {
+    guard LiveScopedReaders.isSupportedInBuild(source) else { return .off }
     guard let grant, grant.pendingApproval else { return .full }
     guard grant.requestedSources.contains(source) else { return .off }
     return grant.requestedContentSources.contains(source) ? .full : .search
@@ -107,7 +109,7 @@ extension AssistantDraft {
   }
 
   func bulkSources(grant: CloudAuthorizedGrant?, policy: MCPPolicySnapshot) -> Set<MCPSource> {
-    let eligible = grant == nil ? policy.local : policy.remote
+    let eligible = grant == nil ? policy.supportedLocalSources : policy.supportedRemoteSources
     return eligible.filter { source in
       if source.isExpanded { return maximum(source, grant: grant) != .off }
       return grant?.requestedSources.contains(source) == true
@@ -165,7 +167,9 @@ extension RelayMCPViewModel {
     guard let deviceID = cloudState.deviceId, grant.isActive(on: deviceID, at: Date()) else {
       return []
     }
-    return grant.sources.filter { policy.isAllowed(source: $0, for: grant.caller) }
+    return grant.sources.filter {
+      LiveScopedReaders.isSupportedInBuild($0) && policy.isAllowed(source: $0, for: grant.caller)
+    }
   }
 
   func localIdentity(for harness: HarnessID) -> MCPAssistantIdentity? {
@@ -181,6 +185,7 @@ extension RelayMCPViewModel {
     let shared = policy.local.filter { !$0.isExpanded }
     guard let identity = localIdentity(for: harness) else { return shared }
     return shared.union(policy.selections(for: identity).keys)
+      .intersection(LiveScopedReaders.supportedSources)
   }
 
   func saveLocal(
