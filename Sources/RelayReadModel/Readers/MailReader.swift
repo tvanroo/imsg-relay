@@ -353,10 +353,10 @@ private struct MailEnvelope {
     let text = body.map { truncateUTF8OrChars($0, maxCharacters: 24576, maxUTF8Bytes: 24576) }
     return NormalizedSourceRecord(
       source: .mail, rawRecordKey: key, timestamp: date,
-      title: subject, snippet: "\(sender) · \(box.label)", hasPreview: false,
-      searchableFields: [sender, box.label],
+      title: subject, snippet: "\(box.displayTitle) · \(sender)", hasPreview: false,
+      searchableFields: [sender, box.displayTitle],
       payload: .mail(
-        from: sender, mailbox: box.label, bodyText: text?.text, bodyAvailable: body != nil),
+        from: sender, mailbox: box.displayTitle, bodyText: text?.text, bodyAvailable: body != nil),
       resourceID: box.id, truncated: text?.truncated ?? false)
   }
 }
@@ -364,7 +364,6 @@ private struct MailEnvelope {
 private struct MailBox: Sendable {
   let rowID: Int64
   let id: String
-  let label: String
   let displayTitle: String
   let account: String
   let folders: [String]
@@ -389,13 +388,12 @@ private struct MailBox: Sendable {
       else { return nil }
       folders.append(name)
     }
-    guard let label = folders.last else { return nil }
     self.rowID = rowID
     id = ReaderPrivacy.key("mail", String(rowID), url)
-    self.label = label
     self.account = account
     self.folders = folders
-    displayTitle = "\(folders.joined(separator: " › ")) · \(account.prefix(8))"
+    let alias = ReaderPrivacy.key("mail-account", account.lowercased()).prefix(10)
+    displayTitle = "Account \(alias) · \(folders.joined(separator: " › "))"
   }
 
   func messageFile(_ rowID: Int64, under root: URL) -> URL? {

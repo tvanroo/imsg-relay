@@ -12,6 +12,10 @@ public struct MCPAssistantIdentity: Hashable, Codable, Sendable {
     self.isRemote = isRemote
   }
 
+  /// A receive-only destination owned by the Mac. No launcher or cloud grant
+  /// can derive this identity through the local: or remote: namespaces.
+  package static let draftInbox = Self("mac-relay:draft-inbox:v1", isRemote: false)
+
   public static func local(token: String) -> Self {
     Self("local:\(token.lowercased())", isRemote: false)
   }
@@ -32,7 +36,8 @@ extension MCPCallerKind {
 
 extension MCPPolicySnapshot {
   package func allowsMailEndpoint(_ endpoint: MCPAssistantIdentity) -> Bool {
-    endpoint.isRemote || (usesIndividualLocalAccess && localAssistants.values.contains(endpoint))
+    endpoint == .draftInbox || endpoint.isRemote
+      || (usesIndividualLocalAccess && localAssistants.values.contains(endpoint))
   }
 }
 

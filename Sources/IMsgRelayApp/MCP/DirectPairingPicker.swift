@@ -5,6 +5,38 @@ import SwiftUI
 /// Only the next direct connection uses this draft. Browser consent and paired clients are separate.
 struct DirectPairingDraft: Equatable {
   private(set) var access = CloudDirectAccess(sources: [], preview: false)
+  private(set) var startingPoint: AssistantPermissionPreset?
+
+  // Presets are snapshots. Raising a Mac limit later never widens this draft.
+  private static func permissions(
+    for preset: AssistantPermissionPreset, in policy: MCPPolicySnapshot
+  ) -> CloudDirectAccess {
+    let sources = eligible(policy)
+    let hasLibrary = !sources.isDisjoint(with: [.photos, .immich])
+    return CloudDirectAccess(
+      sources: sources,
+      preview: preset.allowsPreviews && hasLibrary && policy.photoPreviewAllowed,
+      assistantSend: preset.allowsSending, assistantReceive: preset.allowsReceiving)
+  }
+
+  mutating func apply(_ preset: AssistantPermissionPreset, in policy: MCPPolicySnapshot) {
+    startingPoint = preset
+    access = Self.permissions(for: preset, in: policy)
+  }
+
+  mutating func customize() {
+    startingPoint = nil
+  }
+
+  func selectedPreset(in policy: MCPPolicySnapshot) -> AssistantPermissionPreset? {
+    guard let startingPoint, access == Self.permissions(for: startingPoint, in: policy)
+    else { return nil }
+    return startingPoint
+  }
+
+  func isCustomized(in policy: MCPPolicySnapshot) -> Bool {
+    selectedPreset(in: policy) == nil && self != DirectPairingDraft()
+  }
 
   static func limitsChanged(from old: MCPPolicySnapshot, to new: MCPPolicySnapshot) -> Bool {
     old.remote != new.remote || old.remoteContentSources != new.remoteContentSources
@@ -20,10 +52,10 @@ struct DirectPairingDraft: Equatable {
 
   var summary: String {
     let names = MCPSource.allCases.filter(access.sources.contains).map(\.displayName)
-    let reads = names.isEmpty ? "No sources shared" : "Read only · " + names.joined(separator: ", ")
+    let reads = names.isEmpty ? "No sources shared" : "Can read " + names.joined(separator: ", ")
     return reads + (access.preview ? " · Previews may include location" : "")
       + (access.assistantSend ? " · Send to assistants" : "")
-      + (access.assistantReceive ? " · Receive from assistants" : "")
+      + (access.assistantReceive ? " · Receive and acknowledge assistant messages" : "")
   }
 
   mutating func finishCopy() -> String {
@@ -80,73 +112,106 @@ struct DirectPairingPicker: View {
   @Binding var draft: DirectPairingDraft
   @Binding var expanded: Bool
 
-  var body: some View {
-    let eligible = DirectPairingDraft.eligible(policy)
-    VStack(alignment: .leading, spacing: 6) {
-      DisclosureGroup(isExpanded: $expanded) {
-        VStack(alignment: .leading, spacing: 9) {
-          if !eligible.isEmpty {
-            Toggle(
-              "Enable all reads",
-              isOn: Binding(
-                get: { draft.access.sources == eligible },
-                set: { draft.selectAll($0, in: policy) }))
-            Divider()
-          }
-          ForEach(MCPSource.allCases.filter(eligible.contains), id: \.self) { source in
-            Toggle(
-              source.displayName,
-              isOn: Binding(
-                get: { draft.access.sources.contains(source) },
-                set: { draft.select(source, enabled: $0, in: policy) }))
-          }
-          if draft.includesLibrary {
-            Divider()
-            if policy.photoPreviewAllowed {
-              Toggle(
-                "Include image previews",
-                isOn: Binding(
-                  get: { draft.access.preview },
-                  set: { draft.allowPreview($0, in: policy) }))
-              Text(
-                "Previews can show location. Changing this choice later requires a new connection."
-              )
-              .font(.caption).foregroundStyle(.secondary)
-            } else {
-              Text("Image previews are off in Cloud permissions.")
-                .font(.caption).foregroundStyle(.secondary)
-            }
-          }
-          Divider()
-          Text("Assistant messages").font(.headline)
-          Toggle(
-            "Send to other assistants",
-            isOn: Binding(
-              get: { draft.access.assistantSend },
-              set: { draft.mail(send: $0, receive: draft.access.assistantReceive) }))
-          Toggle(
-            "Receive from other assistants",
-            isOn: Binding(
-              get: { draft.access.assistantReceive },
-              set: { draft.mail(send: draft.access.assistantSend, receive: $0) }))
-          Text(
-            "After pairing, choose who can exchange text in Flows. This never sends an iMessage or SMS."
-          )
-          .font(.caption).foregroundStyle(.secondary)
+  private var preset: Binding<AssistantPermissionPreset?> {
+    Binding(
+      get: { draft.selectedPreset(in: policy) },
+      set: { selection in
+        if let selection {
+          draft.apply(selection, in: policy)
+          expanded = false
+        } else {
+          draft.customize()
+          expanded = true
         }
-        .toggleStyle(.checkbox)
-        .padding(.vertical, 8)
-      } label: {
-        VStack(alignment: .leading, spacing: 3) {
-          Text("Connection permissions").font(.headline)
-          Text(draft.summary).font(.callout).foregroundStyle(.secondary)
+      })
+  }
+
+  var body: some View {
+    let custom = draft.isCustomized(in: policy)
+    VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Text("Connection permissions").font(.headline)
+        Spacer()
+        if draft != DirectPairingDraft() {
+          Button("Clear") { draft = DirectPairingDraft() }
+            .accessibilityLabel("Clear all permissions for this connection")
+            .controlSize(.small)
         }
       }
-      Text(
-        "These choices apply to secure client exchange. Browser setup asks separately."
+      AssistantPermissionPresetPicker(
+        selection: preset,
+        emptyTitle: custom ? "Custom" : (draft.startingPoint == nil ? "Choose access" : "Customize")
       )
-      .font(.callout).foregroundStyle(.secondary)
+      Text(draft.summary).font(.callout).foregroundStyle(.secondary)
+      if DirectPairingDraft.eligible(policy).isEmpty {
+        Text("No sources are available for direct setup. You can still allow assistant messages.")
+          .font(.caption).foregroundStyle(.secondary)
+      }
+      DisclosureGroup(isExpanded: $expanded) {
+        exceptions
+      } label: {
+        Text(custom ? "Customize · Changed" : "Customize")
+      }
+      Text(
+        "Assistant messages require a flow. These settings don’t affect normal chat replies. "
+          + "Browser setup asks for permission separately."
+      )
+      .font(.caption).foregroundStyle(.secondary)
     }
     .fixedSize(horizontal: false, vertical: true)
+  }
+
+  private var exceptions: some View {
+    let eligible = DirectPairingDraft.eligible(policy)
+    return VStack(alignment: .leading, spacing: 9) {
+      if !eligible.isEmpty {
+        Toggle(
+          "Enable all reads",
+          isOn: Binding(
+            get: { draft.access.sources == eligible },
+            set: { draft.selectAll($0, in: policy) }))
+        Divider()
+        ForEach(MCPSource.allCases.filter(eligible.contains), id: \.self) { source in
+          Toggle(
+            source.displayName,
+            isOn: Binding(
+              get: { draft.access.sources.contains(source) },
+              set: { draft.select(source, enabled: $0, in: policy) }))
+        }
+        if draft.includesLibrary { preview }
+        Divider()
+      }
+      Text("Assistant messages").font(.headline)
+      Toggle(
+        "Send to other assistants",
+        isOn: Binding(
+          get: { draft.access.assistantSend },
+          set: { draft.mail(send: $0, receive: draft.access.assistantReceive) }))
+      Toggle(
+        "Receive and acknowledge messages",
+        isOn: Binding(
+          get: { draft.access.assistantReceive },
+          set: { draft.mail(send: draft.access.assistantSend, receive: $0) }))
+      Text("Choose the other assistant in Flows. This never sends an email, iMessage or SMS.")
+        .font(.caption).foregroundStyle(.secondary)
+    }
+    .toggleStyle(.checkbox)
+    .padding(.vertical, 8)
+  }
+
+  @ViewBuilder private var preview: some View {
+    Divider()
+    if policy.photoPreviewAllowed {
+      Toggle(
+        "Include image previews",
+        isOn: Binding(
+          get: { draft.access.preview },
+          set: { draft.allowPreview($0, in: policy) }))
+      Text("Previews may include location. Changing this choice later requires a new connection.")
+        .font(.caption).foregroundStyle(.secondary)
+    } else {
+      Text("Image previews are off in Cloud permissions.")
+        .font(.caption).foregroundStyle(.secondary)
+    }
   }
 }

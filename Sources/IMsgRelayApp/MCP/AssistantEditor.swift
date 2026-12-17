@@ -10,6 +10,7 @@ struct AssistantEditor: View {
   @State private var original: MCPPolicySnapshot
   @State private var saved: AssistantDraft
   @State private var draft: AssistantDraft
+  @State private var plan: AssistantPermissionPlan
   @State private var saving = false
   @State private var confirmIndividual = false
   @State private var error: String?
@@ -29,6 +30,8 @@ struct AssistantEditor: View {
     case .local(_, let identity):
       initial = AssistantDraft(local: identity, policy: policy)
     }
+    _plan = State(
+      initialValue: AssistantPermissionPlan(target: target, settings: mcpVM.mailSettings))
     _saved = State(initialValue: initial)
     _draft = State(initialValue: initial)
   }
@@ -36,7 +39,6 @@ struct AssistantEditor: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       Text(target.title).font(.title2.weight(.semibold)).lineLimit(2).help(target.title)
-      AssistantReadBoundary()
       Divider()
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
@@ -58,25 +60,9 @@ struct AssistantEditor: View {
             )
             .foregroundStyle(.secondary)
           }
-          if target.grant == nil && !saved.individualLocalAccess {
-            LocalAccessChoice(draft: $draft, saved: saved)
-          }
-          if let firstSource {
-            sourceRow(firstSource)
-            Divider()
-          }
-          AssistantBulkAccess(target: target, original: original, mcpVM: mcpVM, draft: $draft)
-          Text(
-            "New items in selected locations are included. New locations start off."
-          )
-          .font(.callout).foregroundStyle(.secondary)
-          ForEach(SourceGroup.allCases, id: \.self) { group in
-            Text(group.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
-            ForEach(group.sources.filter { $0 != firstSource }, id: \.self) { source in
-              sourceRow(source)
-            }
-            Divider()
-          }
+          AssistantPermissionControls(
+            mcpVM: mcpVM, target: target, original: original, saved: saved,
+            firstSource: firstSource, stillApproved: stillApproved, draft: $draft, plan: $plan)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
       }
@@ -92,6 +78,10 @@ struct AssistantEditor: View {
         }
       } else if let error {
         Text(error).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+      }
+      if plan.stopsFlows && !saving {
+        Text("Saving stops affected message flows and clears their queued notes.")
+          .font(.callout).foregroundStyle(.orange)
       }
       if !draft.isValid && stillApproved {
         Text(
@@ -116,7 +106,9 @@ struct AssistantEditor: View {
           }
         }
         .keyboardShortcut(.defaultAction)
-        .disabled(saving || mcpVM.isCloudBusy || !draft.isValid || !stillApproved)
+        .disabled(
+          saving || mcpVM.isCloudBusy || mcpVM.mailBusy || !draft.isValid || !stillApproved
+            || !plan.valid(for: draft, grant: target.grant))
       }
     }
     .padding(20)
@@ -137,57 +129,15 @@ struct AssistantEditor: View {
   }
 
   private var stillApproved: Bool {
-    guard !stale, mcpVM.policy == original else { return false }
+    guard !stale, mcpVM.policy == original, mcpVM.mailSettings == plan.original else {
+      return false
+    }
     switch target {
     case .local(let harness, let identity):
       return mcpVM.canEditLocalAccess(harness: harness, identity: identity)
     case .remote(let grant):
       guard let deviceID = mcpVM.cloudState.deviceId else { return false }
       return grant.isActive(on: deviceID, at: Date()) && mcpVM.grants.contains(grant)
-    }
-  }
-
-  @ViewBuilder private func sourceRow(_ source: MCPSource) -> some View {
-    let remote = target.grant != nil
-    let ceiling = mcpVM.accessLimit(source, remote: remote)
-    if let problem = SourceReadiness.unsupportedInBuild(source) {
-      HStack {
-        Label(source.displayName, systemImage: source.systemImage)
-        Spacer()
-        if draft.level(source) != .off {
-          Button("Turn off") { draft.set(.off, for: source) }
-            .accessibilityLabel("Turn off saved access to \(source.displayName)")
-        }
-      }
-      Text(problem.detail).font(.caption).foregroundStyle(.secondary)
-    } else if source.isExpanded {
-      let maximum = draft.maximum(source, grant: target.grant)
-      AssistantSourcePicker(
-        source: source, maximum: maximum,
-        draft: $draft, bookmarks: original.folderBookmarks,
-        saved: stillApproved ? saved.selections[source] : nil,
-        contactsAllowed: saved.legacy.contains(.contacts)
-          && mcpVM.accessLimit(.contacts, remote: remote) != .off)
-      if maximum == .off {
-        Text("Off until this assistant’s current request is reviewed.")
-          .font(.caption).foregroundStyle(.secondary)
-      } else if draft.level(source) > ceiling {
-        Text(
-          remote
-            ? "Saving also enables this level on this Mac and in Cloud Bridge. Other assistants need separate approval."
-            : "Saving also enables this level on this Mac. Other assistants need separate approval."
-        )
-        .font(.caption).foregroundStyle(.secondary)
-      }
-    } else {
-      AssistantReadRow(
-        source: source, local: !remote,
-        requested: target.grant?.requestedSources.contains(source) ?? true,
-        available: ceiling != .off, draft: $draft,
-        cloudPreviews: target.grant.map {
-          CloudPreviewStatus(
-            approved: $0.allowsPhotoPreview, allowedOnMac: original.photoPreviewAllowed)
-        })
     }
   }
 
@@ -207,6 +157,7 @@ struct AssistantEditor: View {
       mcpVM.policy = mcpVM.policyStore.reload()
       original = mcpVM.policy
       target = .remote(latest)
+      plan = AssistantPermissionPlan(target: .remote(latest), settings: mcpVM.mailSettings)
       saved = AssistantDraft(grant: latest, policy: original)
       draft = saved
       stale = false
@@ -215,34 +166,28 @@ struct AssistantEditor: View {
   }
 
   private func save() {
+    guard stillApproved, !saving else { return }
     saving = true
     error = nil
     Task {
       defer { saving = false }
-      switch target {
-      case .local(let harness, let identity):
-        if await mcpVM.saveLocalAccess(
-          draft, harness: harness, identity: identity, original: original)
-        {
-          dismiss()
-        } else {
-          error = mcpVM.mcpErrorMessage
-        }
-      case .remote(let grant):
-        switch await mcpVM.saveRemote(draft, grant: grant, original: original) {
-        case .saved: dismiss()
-        case .changed: stale = true
-        case .retry(let current, let message):
-          original = current
-          saved = AssistantDraft(grant: grant, policy: current)
-          error = message
-        }
+      switch await mcpVM.savePermissions(draft, target: target, original: original, plan: plan) {
+      case .saved:
+        dismiss()
+      case .changed(let message):
+        stale = true
+        error = message
+      case .retry(let current, let restricted, let message):
+        original = current
+        plan.original = restricted
+        if let grant = target.grant { saved = AssistantDraft(grant: grant, policy: current) }
+        error = message
       }
     }
   }
 }
 
-private struct AssistantSourcePicker: View {
+struct AssistantSourcePicker: View {
   let source: MCPSource
   let maximum: SourceAccess
   @Binding var draft: AssistantDraft

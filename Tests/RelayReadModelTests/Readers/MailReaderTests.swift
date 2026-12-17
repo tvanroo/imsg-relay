@@ -6,7 +6,7 @@ import Testing
 
 @Suite("Scoped Mail reader")
 struct MailReaderTests {
-  private struct Fixture {
+  struct Fixture {
     let root: URL
     let index: URL
     let store: URL
@@ -15,13 +15,12 @@ struct MailReaderTests {
     let inbox: String
     let other: String
 
-    init() async throws {
+    init(second: String = "BBBBBBBB-0000-4000-8000-000000000002") async throws {
       let directory = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
       root = directory
       index = directory.appendingPathComponent("MailData/Envelope Index")
       let account = "AAAAAAAA-0000-4000-8000-000000000001"
-      let second = "BBBBBBBB-0000-4000-8000-000000000002"
       store = directory.appendingPathComponent("\(account)/INBOX.mbox")
       file = store.appendingPathComponent("\(second)/Data/2/1/Messages/12345.emlx")
       for url in [index, file] {
@@ -60,10 +59,11 @@ struct MailReaderTests {
 
     var full: MCPScopedReadRequest { ReaderFixture.request(.mail, ids: [inbox], full: true) }
 
-    func write(_ part: String, id: String = "one") throws {
+    func write(_ part: String, id: String = "one", to target: URL? = nil) throws {
       let source =
         "From: Pat <pat@example.invalid>\r\nMessage-ID: <\(id)@example.invalid>\r\n" + part
-      try Data("\(source.utf8.count)\n\(source)<plist>unrelated</plist>".utf8).write(to: file)
+      try Data("\(source.utf8.count)\n\(source)<plist>unrelated</plist>".utf8).write(
+        to: target ?? file)
     }
 
     func lookup(_ key: String) async throws -> String? {
@@ -325,7 +325,7 @@ extension MailReaderTests {
       """)
     let boxes = try await f.reader.resources()
     #expect(boxes.count == 251)
-    let last = try #require(boxes.first { $0.title.hasPrefix("Box254 ") })
+    let last = try #require(boxes.first { $0.title.hasSuffix(" · Box254") })
     let request = ReaderFixture.request(.mail, ids: [last.id], full: true)
     #expect(await f.reader.status(for: request.selection) == .authorized)
     let result = try await f.reader.page(request)

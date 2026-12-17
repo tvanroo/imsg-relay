@@ -193,7 +193,7 @@ struct AssistantMailEditor: View {
         subtitle: "For replies, create a second flow in the opposite direction.",
         systemImage: "paperplane", tint: .indigo
       ) {
-        picker("From", value: $from, excluding: to)
+        picker("From", value: $from, excluding: to, sending: true)
         picker("To", value: $to, excluding: from)
         if atCapacity {
           Text("Delete an unused message flow before adding another.")
@@ -206,8 +206,31 @@ struct AssistantMailEditor: View {
             "Turning off a permission stops every flow that uses it and clears their queued notes."
           )
           .font(.callout).foregroundStyle(.secondary)
-          permission(sender, sends: true)
-          permission(recipient, sends: false)
+          if !original.send.contains(sender.id) {
+            Label(
+              "Sending is blocked. To change it, review this assistant’s access in Connections.",
+              systemImage: "lock"
+            )
+            .fixedSize(horizontal: false, vertical: true)
+          } else {
+            permission(sender, sends: true)
+          }
+          if recipient.id == .draftInbox {
+            Text(
+              "Review each draft here. Choose the recipient and press Send yourself in Messages or Mail."
+            )
+            .fixedSize(horizontal: false, vertical: true)
+          } else {
+            if !original.receive.contains(recipient.id) {
+              Label(
+                "Receiving is off. Review this assistant’s access in Connections.",
+                systemImage: "lock"
+              )
+              .fixedSize(horizontal: false, vertical: true)
+            } else {
+              permission(recipient, sends: false)
+            }
+          }
         }
         Divider()
         switchRow("Enable this direction", value: $enabled)
@@ -218,11 +241,22 @@ struct AssistantMailEditor: View {
             .font(.callout).foregroundStyle(.secondary)
         }
       }
-      Text(
-        "Ask the receiving assistant to check for notes. "
-          + "The sender can share details the receiver can’t read directly. Source permissions stay separate."
-      )
-      .font(.callout).foregroundStyle(.secondary)
+      if to == .draftInbox {
+        if let sender, editing?.enabled == true, original == draft, enabled,
+          editing?.sender == sender.id, editing?.recipient == .draftInbox
+        {
+          AssistantDraftInbox(vm: vm, sender: sender.id)
+        } else {
+          Text("Save and open this flow to review drafts. Nothing is sent automatically.")
+            .font(.callout).foregroundStyle(.secondary)
+        }
+      } else {
+        Text(
+          "Ask the receiving assistant to check for notes. "
+            + "The sender can share details the receiver can’t read directly. Source permissions stay separate."
+        )
+        .font(.callout).foregroundStyle(.secondary)
+      }
       Text(
         "Notes expire after 24 hours. Each day you can send up to 100 per direction and 512 across this Mac."
       )
@@ -233,7 +267,7 @@ struct AssistantMailEditor: View {
       }
       if endpoints.count < 2 {
         Text(
-          "Choose two individual connections. For shared local access, choose Separate access by assistant first."
+          "Choose an individual assistant. For shared local access, choose Separate access by assistant first."
         )
         HStack {
           Button("Open Local MCP…") { open(EditorTarget(.localMCP)) }
@@ -255,11 +289,12 @@ struct AssistantMailEditor: View {
   }
 
   private func picker(
-    _ title: String, value: Binding<MCPAssistantIdentity?>, excluding other: MCPAssistantIdentity?
+    _ title: String, value: Binding<MCPAssistantIdentity?>, excluding other: MCPAssistantIdentity?,
+    sending: Bool = false
   ) -> some View {
     Picker(title, selection: value) {
-      Text("Choose an assistant").tag(MCPAssistantIdentity?.none)
-      ForEach(endpoints.filter { $0.id != other }) { item in
+      Text(sending ? "Choose an assistant" : "Choose a destination").tag(MCPAssistantIdentity?.none)
+      ForEach(endpoints.filter { $0.id != other && (!sending || $0.id != .draftInbox) }) { item in
         Text(item.name).tag(Optional(item.id))
       }
     }

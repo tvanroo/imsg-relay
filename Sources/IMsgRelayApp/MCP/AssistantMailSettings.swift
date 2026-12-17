@@ -10,6 +10,10 @@ struct MessageConnection: Identifiable, Equatable {
   let supportsSend: Bool
   let supportsReceive: Bool
 
+  static let drafts = Self(
+    id: .draftInbox, hubID: "drafts/on-mac", name: "Drafts on this Mac",
+    supportsSend: false, supportsReceive: true)
+
   static func label(_ value: String, suffix: String) -> String {
     var title = ""
     for character in value
@@ -61,7 +65,8 @@ struct AssistantMailSettings: Equatable, Codable {
   }
 
   func permitted(_ flow: MessageDirection, in connections: [MessageConnection]) -> Bool {
-    flow.sender != flow.recipient && send.contains(flow.sender) && receive.contains(flow.recipient)
+    flow.sender != .draftInbox && flow.sender != flow.recipient && send.contains(flow.sender)
+      && (flow.recipient == .draftInbox || receive.contains(flow.recipient))
       && connections.contains { $0.id == flow.sender && $0.supportsSend }
       && connections.contains { $0.id == flow.recipient && $0.supportsReceive }
   }
@@ -126,7 +131,9 @@ extension RelayMCPViewModel {
             name: harness.displayName + " · Local", supportsSend: true, supportsReceive: true))
       }
     }
-    guard let device = cloudState.deviceId, !isUsingMockCloudClient else { return items }
+    guard let device = cloudState.deviceId, !isUsingMockCloudClient else {
+      return items + [.drafts]
+    }
     let now = Date()
     for grant in grants where grant.isActive(on: device, at: now) {
       let suffix = grant.grantId.suffix(8)
@@ -142,7 +149,7 @@ extension RelayMCPViewModel {
           supportsSend: ready && grant.allowsAssistantSend,
           supportsReceive: ready && grant.allowsAssistantReceive))
     }
-    return items
+    return items + [.drafts]
   }
 
   func prepareAssistantMail() {

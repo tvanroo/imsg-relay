@@ -208,7 +208,9 @@ public actor AssistantMailStore {
   private static func validated(
     _ route: AssistantMailRoute, existing: [AssistantMailRoute]
   ) throws -> AssistantMailRoute {
-    guard route.sender != route.recipient else { throw AssistantMailError.invalidInput }
+    guard route.sender != .draftInbox, route.sender != route.recipient else {
+      throw AssistantMailError.invalidInput
+    }
     let id = existing.first(where: { $0.matches(route) })?.id ?? UUID()
     return try AssistantMailRoute(
       id: id, sender: route.sender, senderName: label(route.senderName),
@@ -334,6 +336,20 @@ extension AssistantMailStore {
             createdAt: now, expiresAt: now.addingTimeInterval(Self.lifetime), text: text))
         return (id, true)
       })
+  }
+
+  /// Filter by the authenticated route before applying the page limit.
+  package func drafts(from sender: MCPAssistantIdentity) throws -> [AssistantMailMessage] {
+    try update { state, _ in
+      let routes = Set(
+        state.routes.filter {
+          $0.sender == sender && $0.recipient == .draftInbox && state.isAvailable($0)
+        }.map(\.id))
+      let items = state.deliveries.filter { routes.contains($0.routeID) }.compactMap {
+        state.message($0, for: .draftInbox)
+      }
+      return (Array(items.prefix(Self.maximumInbox)), false)
+    }
   }
 
   public func inbox(for identity: MCPAssistantIdentity, limit: Int = 10) throws

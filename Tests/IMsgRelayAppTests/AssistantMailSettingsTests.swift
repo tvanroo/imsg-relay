@@ -128,4 +128,54 @@ struct AssistantMailSettingsTests {
     #expect(!name.contains("\n"))
     #expect(name.hasSuffix(suffix))
   }
+
+  @Test("No sending blocks every outgoing route, stale requests and drafts, including on restart")
+  func restrictOutbound() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = try AssistantMailStore(directory: folder)
+    let connections = [local, remote, .drafts]
+    var settings = AssistantMailSettings(
+      send: [local.id, remote.id], receive: [local.id, remote.id])
+    settings.flows = [
+      MessageDirection(sender: local.id, recipient: .draftInbox, enabled: true),
+      MessageDirection(sender: local.id, recipient: remote.id, enabled: true),
+      MessageDirection(sender: remote.id, recipient: local.id, enabled: true),
+      MessageDirection(sender: remote.id, recipient: .draftInbox, enabled: true),
+    ]
+    let first = try await store.reconcile(settings.activeRoutes(in: connections), paused: [])
+    #expect(first.count == 4)
+    let outgoing = first.filter { $0.sender == local.id }
+    let request = UUID()
+    for route in first {
+      try await store.send(
+        from: route.sender, routeID: route.id, requestID: request, text: "Synthetic")
+    }
+    let own = try await store.drafts(from: local.id)
+    let other = try await store.drafts(from: remote.id)
+    #expect(own.count == 1 && other.count == 1 && own != other)
+    settings.setLimits(local.id, sends: false, receives: true)
+    let restored = try JSONDecoder().decode(
+      AssistantMailSettings.self, from: JSONEncoder().encode(settings))
+    _ = try await store.reconcile(restored.activeRoutes(in: connections), paused: [])
+    let reopened = try AssistantMailStore(directory: folder)
+    #expect(try await reopened.outgoing(for: local.id).isEmpty)
+    #expect(try await reopened.inbox(for: local.id).count == 1)
+    #expect(try await reopened.drafts(from: local.id).isEmpty)
+    #expect(try await reopened.drafts(from: remote.id) == other)
+    for route in outgoing {
+      for retry in [request, UUID()] {
+        await #expect(throws: AssistantMailError.denied) {
+          try await reopened.send(
+            from: route.sender, routeID: route.id, requestID: retry, text: "Synthetic")
+        }
+      }
+    }
+    settings.setLimits(local.id, sends: true, receives: true)
+    #expect(settings.activeRoutes(in: connections).allSatisfy { $0.sender != local.id })
+    await #expect(throws: AssistantMailError.invalidInput) {
+      try await reopened.enable(
+        sender: .draftInbox, senderName: "Drafts", recipient: self.local.id, recipientName: "Test")
+    }
+  }
 }
