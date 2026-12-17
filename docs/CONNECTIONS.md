@@ -57,6 +57,14 @@ Restart a local assistant if prompted. For remote changes, wait for Cloud Bridge
 | Books | Selected titles, highlights and notes separately |
 | Folders and vaults | Choose a local folder. If access expires, choose it again and review each assistant’s selection. Cloud placeholders, links and locked PDFs are excluded. |
 
+## Check what will change
+
+In **Flows**, open **Routes**, make your changes and choose **Review changes**. Check the number of affected routes at the top. Even if you searched for one destination, the review includes changes to other connections. Expand **Unchanged routes for this connection** to double-check what stays the same.
+
+For example, if you save Photos and Notes to the same drive, turning off **Write to** for the drive blocks both copies. To stop only Notes, choose **Back** and leave writing on. Open **Permissions at both ends** for Notes and turn off the switch that lets Notes send to that drive. Review again before saving.
+
+If you remove the primary archive while another copy is configured, the review names the new primary. When you replace missing primary storage, check which other copies can resume. A manual pause stays in place until you resume that route.
+
 ## Fix a blocked copy
 
 1. In **Flows**, choose **Routes** beside the affected flow. The selected direction appears first. If a permission is blocking it, **Permissions at both ends** opens automatically.

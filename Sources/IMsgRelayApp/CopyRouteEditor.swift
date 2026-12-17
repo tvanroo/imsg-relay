@@ -91,6 +91,7 @@ struct CopyRouteEditor: View {
 
   var body: some View {
     let choices = choices(in: draft, includeImpacted: reviewing).prioritizing(focusedRoute)
+    let review = reviewing ? routeReview(choices) : nil
     let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
     let filtered = choices.filter {
       (direction == .all || (direction == .incoming ? $0.id.to : $0.id.from) == endpoint)
@@ -99,10 +100,10 @@ struct CopyRouteEditor: View {
     }
     VStack(alignment: .leading, spacing: 12) {
       Text(name(endpoint)).font(.title2.bold()).lineLimit(2).help(name(endpoint))
-      Text(reviewing ? "Review saved copies" : "Configure routes")
+      Text(review?.heading ?? "Configure routes")
         .font(.headline)
-      if reviewing {
-        review(choices)
+      if let review {
+        RouteReviewView(review: review, name: name)
       } else {
         Text(
           "Mac Relay can read from a source and write to a destination for saved copies. These switches never give assistants write access."
@@ -164,7 +165,7 @@ struct CopyRouteEditor: View {
       HStack {
         Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
         Spacer()
-        if reviewing {
+        if let review {
           Button("Back") { reviewing = false }
           Button("Save changes") {
             if vm.saveArchiveRoutes(draft) {
@@ -175,7 +176,8 @@ struct CopyRouteEditor: View {
           }
           .keyboardShortcut(.defaultAction)
           .disabled(
-            vm.isRunningPhotosTask || vm.isRunningAdditionalSources || original != vm.multiConfig)
+            !review.hasChanges || vm.isRunningPhotosTask || vm.isRunningAdditionalSources
+              || original != vm.multiConfig)
         } else {
           Button("Review changes") { reviewing = true }.keyboardShortcut(.defaultAction)
             .disabled(original == draft)
@@ -225,10 +227,6 @@ extension CopyRouteEditor {
 
   private func choices(in config: MultiRelayConfig, includeImpacted: Bool = false) -> [RouteChoice]
   {
-    let changedReads = draft.routePolicy.readDisabled.symmetricDifference(
-      original.routePolicy.readDisabled)
-    let changedWrites = draft.routePolicy.writeDisabled.symmetricDifference(
-      original.routePolicy.writeDisabled)
     var rows: [RouteChoice] = []
     func add(
       _ source: CopyEndpoint, _ destination: CopyEndpoint, scope: String, configured: Bool,
@@ -236,8 +234,7 @@ extension CopyRouteEditor {
     ) {
       guard
         source == endpoint || destination == endpoint
-          || (includeImpacted && configured
-            && (changedReads.contains(source) || changedWrites.contains(destination)))
+          || (includeImpacted && configured)
       else { return }
       let route = CopyRoute(from: source, to: destination)
       guard route.action != nil else { return }
@@ -446,48 +443,9 @@ extension CopyRouteEditor {
     }
   }
 
-  private func review(_ rows: [RouteChoice]) -> some View {
-    let previous = Dictionary(
-      choices(in: original, includeImpacted: true).map { ($0.id, $0) },
-      uniquingKeysWith: { first, _ in first })
-    return ScrollView {
-      LazyVStack(alignment: .leading, spacing: 12) {
-        Text(
-          """
-          When the last block clears, enabled automatic routes catch up using the current filters. \
-          Manual imports wait for you. Removing a route keeps existing copies and restrictions.
-          """
-        )
-        ForEach(rows) { row in
-          let old = previous[row.id]
-          if row.configured || old?.configured == true || row.blockers != old?.blockers {
-            VStack(alignment: .leading, spacing: 4) {
-              Text(row.title).font(.headline)
-              if row.configured {
-                let change =
-                  old?.configured != true
-                  ? "Add route"
-                  : old?.summary == row.summary && old?.scope == row.scope
-                    && old?.blockers == row.blockers
-                    ? "Keep route" : "Update route"
-                Text(change + " · " + row.scope)
-              } else {
-                Text(
-                  old?.configured == true
-                    ? "Remove route and keep existing copies" : "Update restrictions only")
-              }
-              ForEach(row.blockers, id: \.self) { Label($0, systemImage: "exclamationmark.circle") }
-              if case .storage(let id) = row.id.from, draft.routes(.photos, to: id), row.configured
-              {
-                Text(
-                  "Preferred library for conflicts · "
-                    + (draft.routePolicy.preferredLibrary(for: id) == .immich
-                      ? name(row.id.from) : "Apple Photos"))
-              }
-            }
-          }
-        }
-      }
-    }
+  private func routeReview(_ rows: [RouteChoice]) -> RouteReview {
+    RouteReview(
+      before: choices(in: original, includeImpacted: true), after: rows, original: original,
+      draft: draft, endpoint: endpoint, backupPaused: vm.photosBackupPaused, name: name)
   }
 }
