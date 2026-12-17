@@ -275,7 +275,8 @@ extension CopyRouteEditor {
             : "Manual backup · " + storage.kind.displayName,
           configured: selected,
           target: storage.enabled
-            ? EditorTarget(.archiveFlows) : EditorTarget(.destinations, storage.id),
+            ? EditorTarget(archive: source, storageID: storage.id)
+            : EditorTarget(.destinations, storage.id),
           issues: blockers)
       }
       if storage.kind == .immich {

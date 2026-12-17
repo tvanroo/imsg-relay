@@ -14,6 +14,110 @@ struct RouteFocusTests {
       google: false, paused: paused)
   }
 
+  @Test func archiveNavigationPreservesSourceAndSelectedCopyByID() throws {
+    let target = EditorTarget(archive: .photos, storageID: "last")
+    let focus = try #require(target.archive)
+    #expect(target.section == .archiveFlows)
+    #expect(target != EditorTarget(archive: .photos, storageID: "first"))
+    #expect(focus.route(for: .photos) == CopyRoute(from: .photos, to: .storage("last")))
+    #expect(focus.route(for: .notes) == nil)
+    var draft = MultiRelayConfig()
+    draft.destinations = ["first", "last"].map {
+      DestinationConfig(id: $0, name: "Same label", kind: .localVolume)
+    }
+    draft.selectPrimary("first", for: .photos)
+    draft.setRoute(true, from: .photos, to: "last")
+    let baseline = draft
+    #expect(focus.additionalCopy(for: .photos, in: draft)?.id == "last")
+    #expect(focus.additionalCopy(for: .notes, in: draft) == nil)
+    #expect(draft == baseline)
+    draft.setRoute(false, from: .photos, to: "last")
+    #expect(focus.additionalCopy(for: .photos, in: draft)?.id == "last")
+    draft.selectPrimary("last", for: .photos)
+    #expect(focus.additionalCopy(for: .photos, in: draft) == nil)
+    draft.destinations.removeLast()
+    #expect(focus.additionalCopy(for: .photos, in: draft) == nil)
+  }
+
+  @Test func missingStorageStillOpensTheSelectedSourceFirst() throws {
+    for source in ArchiveSource.allCases {
+      let focus = try #require(EditorTarget(archive: source).archive)
+      #expect(focus.sources.first == source)
+      #expect(Array(focus.sources.dropFirst()) == ArchiveSource.allCases.filter { $0 != source })
+      #expect(focus.route(for: source) == nil)
+    }
+    #expect(EditorTarget(.archiveFlows).archive == nil)
+  }
+
+  @Test func unavailablePrimaryIsIdentifiedWithoutChoosingReplacementStorage() {
+    var draft = MultiRelayConfig()
+    draft.destinations = [
+      DestinationConfig(id: "library", name: "Library", kind: .immich),
+      DestinationConfig(id: "backup", name: "Backup", kind: .localVolume),
+    ]
+    draft.additionalSources.notesDestinationID = "missing"
+    #expect(draft.unavailableStorageLabel(for: .notes) == "Missing destination")
+    #expect(draft.primaryID(for: .notes) == "missing")
+    draft.additionalSources.notesDestinationID = "library"
+    #expect(draft.unavailableStorageLabel(for: .notes) == "Incompatible storage")
+    draft.selectPrimary("backup", for: .notes)
+    #expect(draft.unavailableStorageLabel(for: .notes) == nil)
+    draft.destinations[1].enabled = false
+    #expect(draft.unavailableStorageLabel(for: .notes) == nil)
+    #expect(draft.primaryID(for: .notes) == "backup")
+  }
+
+  @Test func onlyACleanBackfillResumesAfterTheLastThrottleClears() {
+    var config = MultiRelayConfig()
+    config.destinations = [DestinationConfig(id: "drive", name: "Storage", kind: .localVolume)]
+    config.selectPrimary("drive", for: .photos)
+    config.setArchiveEnabled(true, for: .photos)
+    config.throttle.pauseInLowPowerMode = true
+    config.throttle.pauseOnBatteryPower = true
+    config.throttle.quietHoursEnabled = false
+    func ready(
+      _ state: PipelineState, saved: Bool = true, paused: Bool = false,
+      busy: Bool = false, authorized: Bool = true, battery: Bool = false, lowPower: Bool = false
+    ) -> Bool {
+      PhotosThrottleWait(afterBackfill: state).canResume(
+        saved: saved, paused: paused, busy: busy, authorized: authorized, config: config,
+        activeLimit: SystemPowerMonitor.activePauseState(
+          for: config.throttle, isOnBatteryOverride: battery, isLowPowerOverride: lowPower))
+    }
+    for state in [PipelineState.pausedPower, .pausedSchedule] {
+      #expect(!ready(state, battery: true))
+      #expect(!ready(state, lowPower: true))
+      #expect(!ready(state, paused: true))
+      #expect(!ready(state, busy: true))
+      #expect(!ready(state, authorized: false))
+      #expect(!ready(state, saved: false))
+      config.routePolicy.writeDisabled.insert(.storage("drive"))
+      #expect(!ready(state))
+      config.routePolicy.writeDisabled.remove(.storage("drive"))
+      #expect(ready(state))
+    }
+    for state in [PipelineState.idle, .running, .paused, .error, .destinationOffline] {
+      #expect(!ready(state))
+    }
+    #expect(
+      !PhotosThrottleWait(afterBackfill: .pausedPower).canResume(
+        saved: true, paused: false, busy: false, authorized: true, config: config,
+        activeLimit: .pausedSchedule))
+    config.setArchiveEnabled(false, for: .photos)
+    #expect(!ready(.pausedSchedule))
+  }
+
+  @Test func automaticBackupInterruptionsHaveDistinctGuidance() {
+    #expect(PipelineState.pausedPower.backupInterruption?.badge == "Power settings")
+    #expect(PipelineState.pausedSchedule.backupInterruption?.badge == "Quiet Hours")
+    #expect(
+      PipelineState.pausedDiskFull.backupInterruption?.guidance.contains("free space") == true)
+    #expect(PipelineState.destinationOffline.backupInterruption?.badge == "Check storage")
+    for state in [PipelineState.idle, .running, .syncing, .paused] {
+      #expect(state.backupInterruption == nil)
+    }
+  }
+
   @Test func picksTheExactDirectionWithoutDisturbingOtherRows() {
     let storage = CopyEndpoint.storage("both")
     let outgoing = CopyRoute(from: .photos, to: storage)

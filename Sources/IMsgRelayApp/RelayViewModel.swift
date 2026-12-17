@@ -134,6 +134,7 @@ final class RelayViewModel: ObservableObject {
   var inventoryUpgrade: Task<Void, Error>?
   var pendingInventoryBinding: MultiRelayConfig?
   var photoCatchUpPending = false
+  var photosThrottleWait = PhotosThrottleWait()
   private(set) var photosObserver: PhotosLiveObserver?
   var backfillTask: Task<Void, Never>?
   var photosTask: Task<Void, Never>?
@@ -331,7 +332,7 @@ extension RelayViewModel {
       await supervisor?.register(pipe)
       if !isRunningPhotosTask {
         let snap = await pipe.healthSnapshot()
-        photosPipelineState = snap.state
+        photosPipelineState = photosThrottleWait.reason ?? snap.state
         photosErrorMessage = snap.errorMessage
       }
       return pipe
@@ -382,6 +383,7 @@ extension RelayViewModel {
     else { return }
     isRunningPhotosTask = true
     isRunningPhotosBackup = true
+    photosThrottleWait = PhotosThrottleWait()
     photoCatchUpPending = false
     photosRecoveryRequired = false
     photosBackupFailure = nil
@@ -416,6 +418,8 @@ extension RelayViewModel {
         lastReconciliationReport = try await pipe.generateReconciliationReport(
           writeReportFile: true)
         let snap = await pipe.healthSnapshot()
+        try Task.checkCancellation()
+        photosThrottleWait = PhotosThrottleWait(afterBackfill: snap.state)
         photosPipelineState = snap.state
         if snap.state == .pausedPower || snap.state == .pausedSchedule || snap.state == .paused {
           photosTaskMessage =

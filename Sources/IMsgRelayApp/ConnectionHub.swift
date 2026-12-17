@@ -320,7 +320,8 @@ extension ConnectionHub {
               ? "Open to resume the photo backup" : role + " · " + dest.kind.displayName,
             status: state,
             target: dest.enabled
-              ? EditorTarget(.archiveFlows) : EditorTarget(.destinations, dest.id),
+              ? EditorTarget(archive: source, storageID: dest.id)
+              : EditorTarget(.destinations, dest.id),
             destination: displayName,
             endpoint: .storage(dest.id),
             route: route, opensRoutes: routePaused,
@@ -354,7 +355,7 @@ extension ConnectionHub {
             id: "missing/" + source.rawValue, scope: .archive,
             icon: "exclamationmark.triangle", tint: .orange, title: source.rawValue,
             detail: "Choose storage to resume this flow.", status: "Blocked",
-            target: EditorTarget(.archiveFlows), destination: "Missing destination"))
+            target: EditorTarget(archive: source), destination: "Missing destination"))
       }
     }
     return rows
@@ -378,7 +379,7 @@ extension ConnectionHub {
     if vm.isRunningPhotosBackup { return "Backing up" }
     if vm.photosBackupFailure != nil { return "Check Photos" }
     if !vm.photosAuthorization.canReadAssets { return "Needs access" }
-    if vm.photosPipelineState == .error { return "Check Photos" }
+    if let issue = vm.photosPipelineState.backupInterruption { return issue.badge }
     return vm.multiConfig.photos.liveWatchEnabled ? "Watch enabled" : "Manual"
   }
 

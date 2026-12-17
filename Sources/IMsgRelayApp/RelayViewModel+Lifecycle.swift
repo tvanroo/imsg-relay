@@ -11,7 +11,36 @@ import SwiftUI
   import Photos
 #endif
 
+/// Only a cleanly interrupted backfill arms this wait. Pilot reads, status
+/// refreshes and new settings cannot create an intention to start a backup.
+struct PhotosThrottleWait {
+  let reason: PipelineState?
+
+  init(afterBackfill state: PipelineState = .idle) {
+    reason = state == .pausedPower || state == .pausedSchedule ? state : nil
+  }
+
+  func canResume(
+    saved: Bool, paused: Bool, busy: Bool, authorized: Bool, config: MultiRelayConfig,
+    activeLimit: @autoclosure () -> PipelineState?
+  ) -> Bool {
+    reason != nil && saved && !paused && !busy && authorized
+      && !config.activeDestinations(for: .photos).isEmpty && activeLimit() == nil
+  }
+}
+
 extension RelayViewModel {
+  private func resumeThrottledPhotosIfNeeded() {
+    guard !Task.isCancelled, healthMonitorTask != nil, multiConfigReadable,
+      photosThrottleWait.canResume(
+        saved: UserDefaults.standard.bool(forKey: "photosBackfillShouldResume"),
+        paused: photosBackupPaused, busy: isRunningPhotosTask || livePhotoTransfers > 0,
+        authorized: photosAuthorization.canReadAssets, config: multiConfig,
+        activeLimit: SystemPowerMonitor.activePauseState(for: multiConfig.throttle))
+    else { return }
+    runPhotosBackfill(start: .automatic)
+  }
+
   func setupLifecycleObservers() {
     #if os(macOS)
       let wsCenter = NSWorkspace.shared.notificationCenter
@@ -96,6 +125,7 @@ extension RelayViewModel {
     if !isBackfilling {
       await checkAndResumeBackfillIfNeeded()
     }
+    resumeThrottledPhotosIfNeeded()
     await refreshPipelineSnapshots()
   }
 
@@ -216,6 +246,8 @@ extension RelayViewModel {
         }
       }
     }
+
+    resumeThrottledPhotosIfNeeded()
 
     // Proactively verify/failover primary network share mount if configured
     if let primaryCfg = selectedPrimaryDestinationConfig(), !primaryCfg.shareEndpoints.isEmpty,

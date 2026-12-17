@@ -13,6 +13,7 @@ import SwiftUI
 
 extension RelayViewModel {
   func pausePhotosPipeline() {
+    photosThrottleWait = PhotosThrottleWait()
     photoCatchUpPending = false
     isPhotosPaused = true
     UserDefaults.standard.set(true, forKey: "photosBackfillUserPaused")
@@ -42,6 +43,7 @@ extension RelayViewModel {
   }
 
   func cancelPhotosTask() {
+    photosThrottleWait = PhotosThrottleWait()
     isPhotosPaused = false
     photosTask?.cancel()
     if isRunningPhotosBackup {

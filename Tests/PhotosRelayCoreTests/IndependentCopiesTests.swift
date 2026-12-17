@@ -5,8 +5,10 @@ import Testing
 
 @Suite("Independent Photos backups")
 struct IndependentCopiesTests {
-  @Test("A missing primary cannot strand another copy, and a later catch-up skips verified media")
-  func unavailablePrimary() async throws {
+  @Test(
+    "A missing primary cannot strand another copy, and a later catch-up skips verified media",
+    arguments: [false, true])
+  func unavailablePrimary(afterQuietHours: Bool) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let fault = FaultInjector(simulateSMBOffline: true)
@@ -42,7 +44,28 @@ struct IndependentCopiesTests {
         minFreeBytes: 1_000_000, maxUsageBytes: 100_000_000,
         freeBytesProvider: { _ in 50_000_000_000 }),
       primaryDestination: first, secondaryDestinations: [other], config: config)
-    let initial = try await pipe.runBoundedBackfill()
+    if afterQuietHours {
+      // Cover the current hour even across midnight and an hour boundary.
+      let hour = Calendar.current.component(.hour, from: Date())
+      var throttle = RelayThrottleConfig()
+      throttle.pauseOnBatteryPower = false
+      throttle.pauseInLowPowerMode = false
+      throttle.quietHoursEnabled = true
+      throttle.quietHoursStartHour = (hour + 20) % 24
+      throttle.quietHoursEndHour = (hour + 4) % 24
+      await pipe.updateThrottleConfig(throttle)
+      let interrupted = try await pipe.runBoundedBackfill(start: .userInitiated)
+      #expect(interrupted.revisionsCreated == 0)
+      #expect(interrupted.secondaryDeliveriesSucceeded == 0)
+      let snapshot = await pipe.healthSnapshot()
+      #expect(snapshot.state == .pausedSchedule)
+      let checkpoint = try #require(try store.loadBackfillCheckpoint())
+      #expect(checkpoint.cleanlyInterrupted && checkpoint.shouldAutoResume)
+      throttle.quietHoursEnabled = false
+      await pipe.updateThrottleConfig(throttle)
+    }
+    let initial = try await pipe.runBoundedBackfill(start: .automatic)
+    #expect(try store.loadBackfillCheckpoint() == nil)
     #expect(initial.pendingAssets == 1)
     #expect(initial.secondaryDeliveriesSucceeded == 1)
     let revision = try #require(try store.asset(id: eligible.localIdentifier)?.currentRevisionName)

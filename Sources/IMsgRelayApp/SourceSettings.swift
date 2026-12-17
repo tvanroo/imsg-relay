@@ -1,3 +1,4 @@
+import RelayCore
 import RelayMCP
 import RelayReadModel
 import SwiftUI
@@ -55,7 +56,9 @@ struct SourceSettings: View {
             NavigationLink(
               source == .photos ? "Photos settings and backfill" : "Mac backups",
               value: EditorTarget(source == .photos ? .photosArchive : .additionalSources))
-            NavigationLink("Edit archive flows", value: EditorTarget(.archiveFlows))
+            if let archive = CopyEndpoint(source: source.rawValue)?.archiveSource {
+              NavigationLink("Edit archive flows", value: EditorTarget(archive: archive))
+            }
           }
         }
       }

@@ -20,9 +20,18 @@ enum RelayEditor: String, Hashable {
 struct EditorTarget: Hashable {
   let section: RelayEditor
   let id: String?
+  let archive: ArchiveFocus?
+
   init(_ section: RelayEditor, _ id: String? = nil) {
     self.section = section
     self.id = id
+    self.archive = nil
+  }
+
+  init(archive source: ArchiveSource, storageID: String? = nil) {
+    section = .archiveFlows
+    id = nil
+    archive = ArchiveFocus(source: source, storageID: storageID)
   }
 }
 
@@ -84,7 +93,7 @@ struct SettingsView: View {
         CloudBridgeView(vm: vm, mcpVM: mcpVM)
       }
     case .archiveFlows:
-      ArchiveFlowEditor(vm: vm)
+      ArchiveFlowEditor(vm: vm, focus: target.archive)
     }
   }
 
