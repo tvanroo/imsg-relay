@@ -11,6 +11,23 @@ struct AssistantPermissionPresetTests {
   private let first = MCPAssistantIdentity.local(token: UUID().uuidString)
   private let second = MCPAssistantIdentity.local(token: UUID().uuidString)
 
+  @Test func reviewNamesOnlyNewReadsAndClearsWhenRemoved() throws {
+    let policy = MCPPolicySnapshot(local: [.messages, .contacts, .notes])
+    var saved = AssistantDraft()
+    saved.legacy = [.messages]
+    for preset in AssistantPermissionPreset.allCases {
+      var draft = preset.sources(saved: saved, policy: policy, grant: nil)
+      let notice = try #require(draft.newReadNotice(comparedTo: saved))
+      #expect(notice.contains(MCPSource.contacts.displayName))
+      #expect(notice.contains(MCPSource.notes.displayName))
+      #expect(!notice.contains(MCPSource.messages.displayName))
+      draft.legacy = saved.legacy
+      #expect(draft.newReadNotice(comparedTo: saved) == nil)
+      draft.legacy = []
+      #expect(draft.newReadNotice(comparedTo: saved) == nil)
+    }
+  }
+
   private func grant(send: Bool = false, receive: Bool = false) -> CloudAuthorizedGrant {
     CloudAuthorizedGrant(
       grantId: "one", clientId: "assistant", clientName: "Synthetic", deviceId: "mac",
@@ -166,10 +183,15 @@ extension AssistantPermissionPresetTests {
       mailStore: try AssistantMailStore(directory: root.appendingPathComponent("mail")))
     let sources: Set<MCPSource> = [.messages, .photos, .notes, .mail]
     model.policy = MCPPolicySnapshot(local: sources, remote: sources, photoPreviewAllowed: true)
-    let target = AssistantTarget.remote(grant(send: true, receive: true))
-    let saved = AssistantDraft(grant: try #require(target.grant), policy: model.policy)
+    let cloud = AssistantTarget.remote(grant(send: true, receive: true))
+    let savedCloud = AssistantDraft(grant: try #require(cloud.grant), policy: model.policy)
+    var savedLocal = AssistantDraft()
+    savedLocal.individualLocalAccess = true
+    savedLocal.legacy = [.messages]
+    var scenarios = AssistantPermissionPreset.allCases.map { ($0.rawValue, $0, cloud, savedCloud) }
+    scenarios.append(("new-reads", .readOnly, .local(.codexCLI, first), savedLocal))
     _ = NSApplication.shared
-    for choice in AssistantPermissionPreset.allCases {
+    for (name, choice, target, saved) in scenarios {
       var plan = AssistantPermissionPlan(target: target, settings: AssistantMailSettings())
       plan.choose(choice, grant: target.grant)
       let draft = choice.sources(saved: saved, policy: model.policy, grant: target.grant)
@@ -193,7 +215,7 @@ extension AssistantPermissionPresetTests {
       host.cacheDisplay(in: host.bounds, to: bitmap)
       let image = try #require(bitmap.representation(using: .png, properties: [:]))
       try image.write(
-        to: directory.appendingPathComponent("preset-" + choice.rawValue + ".png"), options: .atomic
+        to: directory.appendingPathComponent("preset-" + name + ".png"), options: .atomic
       )
     }
   }

@@ -150,6 +150,15 @@ struct AssistantPermissionPlan {
   }
 }
 
+extension AssistantDraft {
+  func newReadNotice(comparedTo saved: AssistantDraft) -> String? {
+    let added = enabled.subtracting(saved.enabled)
+    guard !added.isEmpty else { return nil }
+    let names = MCPSource.allCases.filter(added.contains).map(\.displayName).joined(separator: ", ")
+    return "Saving adds read access to \(names). Choose Customize to turn these sources off."
+  }
+}
+
 struct AssistantPermissionControls: View {
   @ObservedObject var mcpVM: RelayMCPViewModel
   let target: AssistantTarget
@@ -222,6 +231,10 @@ struct AssistantPermissionControls: View {
         .libraries(in: draft.legacy)
       } ?? Array(draft.localPreviews)
     return VStack(alignment: .leading, spacing: 8) {
+      if let notice = draft.newReadNotice(comparedTo: saved) {
+        Label(notice, systemImage: "exclamationmark.triangle")
+          .foregroundStyle(.orange)
+      }
       Text(draft.enabled.isEmpty ? "No source reads" : "Read · " + names(draft.enabled))
       if !skipped.isEmpty {
         Text("Off · " + names(skipped))

@@ -112,7 +112,7 @@ struct AssistantSetupPromptTests {
     draft.selectAll(true, in: policy)
     draft.mail(send: true, receive: false)
     let receipt = draft.finishCopy()
-    #expect(receipt.contains("Messages") && receipt.contains("Send to assistants"))
+    #expect(receipt.contains("Messages") && receipt.contains("Send notes and drafts"))
     #expect(draft == DirectPairingDraft())
   }
 

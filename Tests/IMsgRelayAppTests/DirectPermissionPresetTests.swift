@@ -36,7 +36,7 @@ struct DirectPermissionPresetTests {
     #expect(draft.selectedPreset(in: policy) == .noSending)
     #expect(
       draft.access == CloudDirectAccess(sources: reads, preview: false, assistantReceive: true))
-    #expect(!draft.summary.contains("Send to assistants"))
+    #expect(!draft.summary.contains("Send notes and drafts"))
     draft.apply(.readOnly, in: policy)
     #expect(draft.selectedPreset(in: policy) == .readOnly)
     #expect(draft.access == CloudDirectAccess(sources: reads, preview: false))
@@ -105,7 +105,7 @@ struct DirectPermissionPresetTests {
           sources: [], preview: false, assistantSend: true, assistantReceive: true))
     let receipt = draft.finishCopy()
     #expect(receipt.contains("No sources shared"))
-    #expect(receipt.contains("Send to assistants"))
+    #expect(receipt.contains("Send notes and drafts"))
     #expect(draft == DirectPairingDraft())
   }
 }

@@ -100,7 +100,7 @@ struct AssistantMailSettingsTests {
     #expect(draft.access.assistantSend)
     #expect(!draft.access.assistantReceive)
     draft.reconcile(policy)
-    #expect(draft.summary.contains("Send to assistants"))
+    #expect(draft.summary.contains("Send notes and drafts"))
     draft.mail(send: false, receive: true)
     #expect(!draft.access.assistantSend)
     #expect(draft.access.assistantReceive)

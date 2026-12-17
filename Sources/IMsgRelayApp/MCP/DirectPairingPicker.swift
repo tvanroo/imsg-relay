@@ -54,7 +54,7 @@ struct DirectPairingDraft: Equatable {
     let names = MCPSource.allCases.filter(access.sources.contains).map(\.displayName)
     let reads = names.isEmpty ? "No sources shared" : "Can read " + names.joined(separator: ", ")
     return reads + (access.preview ? " · Previews may include location" : "")
-      + (access.assistantSend ? " · Send to assistants" : "")
+      + (access.assistantSend ? " · Send notes and drafts" : "")
       + (access.assistantReceive ? " · Receive and acknowledge assistant messages" : "")
   }
 
@@ -153,7 +153,8 @@ struct DirectPairingPicker: View {
         Text(custom ? "Customize · Changed" : "Customize")
       }
       Text(
-        "Assistant messages require a flow. These settings don’t affect normal chat replies. "
+        "In Flows, enable a separate route for each assistant or for Drafts on this Mac. "
+          + "Only you can choose a recipient and press Send in Messages or Mail. "
           + "Browser setup asks for permission separately."
       )
       .font(.caption).foregroundStyle(.secondary)
@@ -183,7 +184,7 @@ struct DirectPairingPicker: View {
       }
       Text("Assistant messages").font(.headline)
       Toggle(
-        "Send to other assistants",
+        "Send notes and drafts",
         isOn: Binding(
           get: { draft.access.assistantSend },
           set: { draft.mail(send: $0, receive: draft.access.assistantReceive) }))
@@ -192,7 +193,7 @@ struct DirectPairingPicker: View {
         isOn: Binding(
           get: { draft.access.assistantReceive },
           set: { draft.mail(send: draft.access.assistantSend, receive: $0) }))
-      Text("Choose the other assistant in Flows. This never sends an email, iMessage or SMS.")
+      Text("These settings don’t affect normal chat replies.")
         .font(.caption).foregroundStyle(.secondary)
     }
     .toggleStyle(.checkbox)
