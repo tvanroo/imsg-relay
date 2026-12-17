@@ -22,6 +22,8 @@ For the portable AI Agent Skill, see [skills/imsg-relay/SKILL.md](skills/imsg-re
 
 ## Cloud Bridge test drives
 
+Local relays and Local MCP are free. [Cloud Bridge](https://mac-relay.com/pricing) costs **$10 USD/year** for up to 3 Macs on a new subscription. Already subscribed? [Manage your account](https://mac-relay.com/manage) to check your renewal details.
+
 Starting the 90-minute test drive uses the same signed request as before. The service counts the first successful start per signing key in a UTC calendar month and counts later starts that month as repeats. The monthly identifier stays out of reporting logs. Opening the app, running it in the menu bar and using local relays send no usage count.
 
 ## Common Maintenance Commands

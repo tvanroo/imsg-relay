@@ -203,8 +203,8 @@ private struct OnboardingStepFourView: View {
       ) {
         VStack(alignment: .leading, spacing: 10) {
           Text(
-            "Cloud Bridge is completely optional. Skip or finish now to use free local relays "
-              + "and Local MCP, or enter a MRLY- license code below."
+            "Local relays and Local MCP are free. Cloud Bridge costs \(CloudBridgePricing.annualRate) "
+              + "for up to 3 Macs. If you already have a license, enter your code below."
           )
           .font(.callout)
           .foregroundStyle(.secondary)
@@ -234,13 +234,13 @@ private struct OnboardingStepFourView: View {
 
           HStack(spacing: 12) {
             Button("View Pricing") {
-              mcpVM.openExternalURL(RelayMCPViewModel.pricingURL)
+              mcpVM.openExternalURL(mcpVM.activePricingURL)
             }
             .buttonStyle(.link)
             .font(.caption)
 
             Button("Manage Account") {
-              mcpVM.openExternalURL(RelayMCPViewModel.manageURL)
+              mcpVM.openExternalURL(mcpVM.activeManageURL)
             }
             .buttonStyle(.link)
             .font(.caption)

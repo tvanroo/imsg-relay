@@ -3,6 +3,20 @@ import RelayMCP
 import RelayReadModel
 import SwiftUI
 
+enum CloudBridgePricing {
+  static let annualRate = "$10 USD/year"
+  static let buyTitle = "Buy License (\(annualRate))"
+
+  // A signed plan identifies the billing interval, not the subscriber's renewal price.
+  static func planLabel(_ plan: CloudPlan) -> String {
+    switch plan {
+    case .standardMonthly: return "Monthly"
+    case .standardYearly: return "Yearly"
+    default: return plan.rawValue
+    }
+  }
+}
+
 struct CloudBridgeView: View {
   @ObservedObject var vm: RelayViewModel
   @ObservedObject var mcpVM: RelayMCPViewModel
@@ -16,7 +30,7 @@ struct CloudBridgeView: View {
       ) {
         HStack(spacing: 8) {
           if !mcpVM.isCloudDeviceBound {
-            Button("Buy License") {
+            Button(CloudBridgePricing.buyTitle) {
               mcpVM.openExternalURL(mcpVM.activePricingURL)
             }
             .buttonStyle(.borderedProminent)
@@ -126,8 +140,8 @@ private struct CloudGetStartedCard: View {
       VStack(alignment: .leading, spacing: 12) {
         Text(
           """
-          Includes up to 3 active Macs, per-source remote opt-in, and instant one-click revocation. $5/month or \
-          $49/year — cancel anytime with automatic prorated refunds.
+          Connect up to 3 Macs. Choose what each assistant can read and revoke access anytime. \
+          Your subscription renews yearly until you cancel.
           """
         )
         .font(.subheadline)
@@ -137,7 +151,7 @@ private struct CloudGetStartedCard: View {
           Button {
             mcpVM.openExternalURL(mcpVM.activePricingURL)
           } label: {
-            Label("Buy License ($5/mo or $49/yr)", systemImage: "cart.fill")
+            Label(CloudBridgePricing.buyTitle, systemImage: "cart.fill")
           }
           .buttonStyle(.borderedProminent)
 
@@ -197,7 +211,7 @@ private struct CloudTrialActiveBanner: View {
   }
 
   @ViewBuilder private var actions: some View {
-    Button("Buy License ($5/mo)") {
+    Button(CloudBridgePricing.buyTitle) {
       mcpVM.openExternalURL(mcpVM.activePricingURL)
     }
     .buttonStyle(.borderedProminent)
@@ -346,7 +360,7 @@ private struct CloudStatusAndSlotsCard: View {
           RelayPill(text: stateLabel.uppercased(), tint: entitled ? .green : .secondary)
 
           if let plan = mcpVM.remoteStatus?.plan ?? mcpVM.cloudState.plan {
-            RelayPill(text: plan.rawValue, tint: .blue)
+            RelayPill(text: CloudBridgePricing.planLabel(plan), tint: .blue)
           }
           if mcpVM.verifiedEntitlement != nil {
             RelayPill(text: "JWT Verified", tint: .teal, systemImage: "checkmark.seal.fill")

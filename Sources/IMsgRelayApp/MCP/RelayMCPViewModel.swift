@@ -27,8 +27,6 @@ struct PendingDeepLinkActivation: Identifiable, Equatable, Sendable {
 
 @MainActor
 final class RelayMCPViewModel: ObservableObject {
-  static let pricingURL = URL(string: "https://mac-relay.com/pricing")!
-  static let manageURL = URL(string: "https://mac-relay.com/manage")!
   static let previewDemoLicenseCode = "MRLY-TEST-2026-DEM0-0001"
   static let previewDemoTicket = "demo-ticket"
 
