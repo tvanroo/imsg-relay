@@ -101,7 +101,9 @@ struct VoicemailGmailSettings: View {
               run { current in await controller.refresh(current, vm: vm) }
             }))
         if let progress {
-          Text("\(progress.confirmed) sent · \(progress.pending) pending")
+          Text(
+            VoicemailFlowStatus.copySummary(
+              sent: progress.confirmed, pending: progress.pending, partial: progress.isPartial))
           if progress.hasMore {
             Text("Mac Relay checks older voicemail in batches.").foregroundStyle(.secondary)
           }

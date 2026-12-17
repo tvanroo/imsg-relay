@@ -23,6 +23,15 @@ struct VoicemailFlowStatusTests {
     #expect(account.guidance == "Reconnect this Google account.")
   }
 
+  @Test func aPartialScanNeverClaimsTheMailboxHasZeroPending() {
+    #expect(VoicemailFlowStatus.copySummary(sent: 6, pending: 0, partial: true) == "6 sent")
+    #expect(
+      VoicemailFlowStatus.copySummary(sent: 6, pending: 0, partial: false) == "6 sent · 0 pending")
+    #expect(
+      VoicemailFlowStatus.copySummary(sent: 6, pending: 1, partial: true)
+        == "6 sent · 1 pending in this batch")
+  }
+
   @Test func setupAndReviewTakePrecedenceOverBacklog() {
     #expect(state(issue: "Check storage.", starting: true).guidance == "Check storage.")
     #expect(state(starting: true).badge == "Starting")

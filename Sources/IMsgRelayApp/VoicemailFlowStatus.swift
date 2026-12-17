@@ -7,9 +7,14 @@ struct VoicemailFlowStatus: Equatable {
   var guidance: String?
   var opensRoutes = false
 
+  static func copySummary(sent: Int, pending: Int, partial: Bool) -> String {
+    guard partial else { return "\(sent) sent · \(pending) pending" }
+    return pending == 0 ? "\(sent) sent" : "\(sent) sent · \(pending) pending in this batch"
+  }
+
   static func resolve(
     restrictions: [CopyBlocker], blocker: String?, issue: String?, starting: Bool,
-    uncertain: Bool, review: Bool, pending: Int, hasMore: Bool = false
+    uncertain: Bool, review: Bool, pending: Int, partial: Bool = false
   ) -> Self {
     if !restrictions.isEmpty {
       return restrictions == [.paused]
@@ -37,7 +42,9 @@ struct VoicemailFlowStatus: Equatable {
         badge: "Review",
         guidance: "Choose whether to include the recording.")
     }
-    if pending == 0 && hasMore { return Self(badge: "Checking history") }
+    if partial {
+      return Self(badge: pending > 0 ? "Pending" : "Enabled")
+    }
     return Self(badge: pending > 0 ? "\(pending) pending" : "Enabled")
   }
 }
@@ -56,6 +63,6 @@ extension VoicemailGmailController {
       restrictions: vm.multiConfig.routePolicy.blockers(for: route), blocker: target.blocker(vm),
       issue: issues[target.key], starting: consent == nil || consent?.needsSetup == true,
       uncertain: result?.uncertainReference != nil, review: result?.needsReview != nil,
-      pending: result?.pending ?? 0, hasMore: result?.hasMore == true)
+      pending: result?.pending ?? 0, partial: result?.isPartial == true)
   }
 }

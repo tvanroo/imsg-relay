@@ -48,6 +48,8 @@
 
   public struct VoicemailCopyProgress: Sendable {
     public fileprivate(set) var hasMore = false
+    /// A continued scan can finish without covering the whole mailbox in this pass.
+    public fileprivate(set) var isPartial = false
     public fileprivate(set) var confirmed = 0
     public fileprivate(set) var pending = 0
     public fileprivate(set) var withheld = 0
@@ -273,6 +275,8 @@
       active = true
       defer { active = false }
       var progress = VoicemailCopyProgress()
+      // Early returns after an uncertain delivery never have a complete pending count.
+      progress.isPartial = true
       var seen = Set<String>()
       var cursor: Int64?
       var delivered = 0
@@ -374,6 +378,7 @@
       guard await allowed(), !Task.isCancelled else { throw Failure.expired }
       if let next = cursor, try !source.hasRows(before: next) { cursor = nil }
       progress.hasMore = cursor != nil
+      progress.isPartial = progress.hasMore || ledger.scan?.authorization == consent.historyRevision
       currentReview = progress.needsReview
       // Finish a full delivery batch before moving on to older records.
       if delivered < 10 {
