@@ -9,6 +9,7 @@ struct SourceSettings: View {
   @ObservedObject var mcpVM: RelayMCPViewModel
 
   @State private var editing: AssistantTarget?
+  @State private var filter = SourceAssistantFilter()
 
   var body: some View {
     RelayPageContainer {
@@ -107,29 +108,67 @@ struct SourceSettings: View {
   }
 
   @ViewBuilder private var assistantAccess: some View {
-    ForEach(mcpVM.harnessDetections.filter { $0.status == .configured }, id: \.harness) { item in
-      let harness = item.harness
-      let allowed = mcpVM.effectiveLocalSources(for: harness).contains(source)
-      let title = harness.displayName + (allowed ? " · Allowed locally" : " · Off locally")
-      Button(title) {
+    let rows = SourceAssistantRow.rows(
+      for: source, policy: mcpVM.policy, detections: mcpVM.harnessDetections,
+      grants: mcpVM.grants, deviceID: mcpVM.cloudState.deviceId, now: Date())
+    let matches = filter.matches(rows)
+    if !rows.isEmpty || filter.active {
+      Divider()
+      HStack {
+        TextField("Find an assistant", text: $filter.query).textFieldStyle(.roundedBorder)
+        Picker("Access", selection: $filter.status) {
+          Text("All").tag(SourceAssistantRow.Status?.none)
+          ForEach(SourceAssistantRow.Status.allCases, id: \.self) { status in
+            Text(status.rawValue).tag(Optional(status))
+          }
+        }
+        .pickerStyle(.menu).fixedSize()
+      }
+      HStack {
+        Text(
+          matches.isEmpty ? "No matching assistants." : "Showing \(matches.count) of \(rows.count)"
+        )
+        .foregroundStyle(.secondary)
+        if filter.active {
+          Button("Clear filters") { filter = SourceAssistantFilter() }
+        }
+      }.font(.callout)
+      LazyVStack(alignment: .leading, spacing: 10) {
+        ForEach(matches) { row in
+          assistantButton(row)
+        }
+      }
+    }
+  }
+
+  private func assistantButton(_ row: SourceAssistantRow) -> some View {
+    let busy =
+      switch row.connection {
+      case .local: mcpVM.harnessBusyID != nil
+      case .cloud: mcpVM.isCloudBusy
+      }
+    return Button {
+      switch row.connection {
+      case .local(let harness):
         if let identity = mcpVM.beginLocalAccess(for: harness) {
           editing = .local(harness, identity)
         }
-      }
-      .disabled(mcpVM.harnessBusyID != nil)
-      .accessibilityHint("Edit read access to \(source.displayName) for this assistant")
-    }
-    let now = Date()
-    let grants = mcpVM.grants.filter {
-      $0.canReview(source, on: mcpVM.cloudState.deviceId, at: now)
-    }
-    ForEach(grants, id: \.grantId) { grant in
-      let status = mcpVM.assistantAccess(for: grant, at: now).status(for: source)
-      Button(grant.connectionLabel + " · " + status) {
+      case .cloud(let grant):
         editing = .remote(grant)
       }
-      .disabled(mcpVM.isCloudBusy)
-      .accessibilityHint("Edit \(source.displayName) access for this assistant")
+    } label: {
+      HStack {
+        VStack(alignment: .leading, spacing: 3) {
+          Text(verbatim: row.name).lineLimit(2).truncationMode(.middle).help(row.name)
+          Text(row.detail).font(.callout).foregroundStyle(.secondary)
+        }
+        Spacer()
+        Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
+      }
+      .contentShape(Rectangle())
     }
+    .buttonStyle(.plain)
+    .disabled(busy)
+    .accessibilityHint("Edit read access to \(source.displayName) for this assistant")
   }
 }
