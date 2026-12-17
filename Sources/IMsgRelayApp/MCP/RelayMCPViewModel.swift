@@ -35,6 +35,10 @@ final class RelayMCPViewModel: ObservableObject {
   // MARK: - Policy & Permissions
   @Published var policy: MCPPolicySnapshot {
     didSet {
+      if policy.folderBookmarks != oldValue.folderBookmarks {
+        sourceReadiness[.folders] = nil
+        tccStatuses[.folders] = nil
+      }
       if policy != oldValue {
         assistantChecks.removeAll()
         serverProbeResult = nil
@@ -242,6 +246,7 @@ extension RelayMCPViewModel {
   }
 
   func refreshTCCStatuses(from relayVM: RelayViewModel? = nil) async {
+    let folders = SourceCheckContext(.folders, in: self)
     var updated: [MCPSource: TCCAuthorizationStatus] = [:]
     for source in MCPSource.allCases where !source.isExpanded || policy.local.contains(source) {
       if source == .folders {
@@ -254,6 +259,10 @@ extension RelayMCPViewModel {
       } else {
         updated[source] = await tccChecker.status(for: source)
       }
+    }
+    // A folder edit or a more recent setup check supersedes this background refresh.
+    if folders != SourceCheckContext(.folders, in: self) {
+      updated[.folders] = tccStatuses[.folders]
     }
     sourceReadiness = sourceReadiness.filter { updated[$0.key] == tccStatuses[$0.key] }
     tccStatuses = updated

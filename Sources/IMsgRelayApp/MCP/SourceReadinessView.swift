@@ -21,6 +21,29 @@ extension SourceReadiness {
   }
 }
 
+extension RelayMCPViewModel {
+  func localReadSummary(for source: MCPSource) -> String {
+    guard policy.local.contains(source), LiveScopedReaders.isSupportedInBuild(source) else {
+      return "Local access is off for this source."
+    }
+    guard source.isExpanded || policy.usesIndividualLocalAccess else {
+      return "All local assistants share read access to this source."
+    }
+    let configured = harnessDetections.filter { $0.status == .configured }
+    guard !configured.isEmpty else {
+      return "Set up a local assistant, then choose Review access."
+    }
+    let count = configured.filter { effectiveLocalSources(for: $0.harness).contains(source) }.count
+    let access =
+      switch count {
+      case 0: "No configured local assistant has read permission."
+      case 1: "One local assistant has read permission."
+      default: "\(count) local assistants have read permission."
+      }
+    return access + " Choose Review access for an assistant to change this."
+  }
+}
+
 struct SourceReadinessView: View {
   @ObservedObject var mcpVM: RelayMCPViewModel
   @ObservedObject var relayVM: RelayViewModel
@@ -207,9 +230,7 @@ struct SourceReadinessView: View {
         ? "Review each assistant’s access in Connected Assistants."
         : "No loaded assistant grant includes this source. Refresh Cloud Bridge and review Connected Assistants."
     }
-    return source.isExpanded
-      ? "Each local assistant needs its own selection. Review access in Local MCP."
-      : "Local MCP allows this source for local clients."
+    return mcpVM.localReadSummary(for: source)
   }
 
   private var remoteAvailability: some View {
