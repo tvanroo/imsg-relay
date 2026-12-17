@@ -76,8 +76,8 @@ struct AssistantMailRenderTests {
         direct: .constant(expanded ? draft : empty), expanded: .constant(expanded),
         preparing: false, busy: false, secondsRemaining: copied ? 418 : 0,
         copiedSummary: copied ? draft.summary : nil,
-        copyIssue: nil, generateAndCopyPrompt: {}, startAnother: {}
-      ) { EmptyView() }
+        copyIssue: nil, generateAndCopyPrompt: {}, startAnother: {}, history: { EmptyView() }
+      )
     }
     for dark in [false, true] {
       let style = dark ? "dark" : "light"
