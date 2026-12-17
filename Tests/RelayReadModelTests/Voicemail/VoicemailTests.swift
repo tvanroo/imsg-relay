@@ -309,11 +309,12 @@
     }
 
     @Test func modelManifestRejectsUnboundedOrUnverifiedDownloads() throws {
-      let names = [
-        "AudioEncoder.mlmodelc/model", "TextDecoder.mlmodelc/model",
-        "MelSpectrogram.mlmodelc/model",
-        "tokenizer.json", "tokenizer_config.json",
-      ]
+      let names =
+        ["AudioEncoder", "TextDecoder", "MelSpectrogram"].flatMap { module in
+          ["coremldata.bin", "model.mil", "weights/weight.bin", "metadata.json"].map {
+            module + ".mlmodelc/" + $0
+          }
+        } + ["tokenizer.json", "tokenizer_config.json"]
       func fixture(paths: [String], size: Int) -> VoicemailModel {
         VoicemailModel(
           name: "openai_whisper-large-v3-v20240930_626MB",

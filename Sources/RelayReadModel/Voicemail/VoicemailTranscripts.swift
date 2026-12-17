@@ -11,8 +11,9 @@
     let db: OpaquePointer
     let key: SymmetricKey
     let version: String
+    let membershipOnly: Bool
 
-    init(directory: URL, key: SymmetricKey, version: String) throws {
+    init(directory: URL, key: SymmetricKey, version: String, membershipOnly: Bool = false) throws {
       var folder = directory
       let file = directory.appendingPathComponent("voicemail-transcripts.sqlite")
       try FileManager.default.createDirectory(
@@ -49,6 +50,7 @@
       db = handle
       self.key = key
       self.version = version
+      self.membershipOnly = membershipOnly
       sqlite3_busy_timeout(handle, 25)
       let schema = """
         PRAGMA trusted_schema=OFF;
@@ -186,6 +188,12 @@
 
     func observe(_ item: LocalVoicemail, generation: Int64, since: Date) throws {
       let id = reference(item.id)
+      // When the installed app lacks the model, retain existing rows only while their
+      // source remains eligible. The original model must verify the stamp on return.
+      if membershipOnly {
+        try sql("UPDATE jobs SET generation=? WHERE id=?", [String(generation), id])
+        return
+      }
       guard let stamp = stamp(item) else {
         try sql("DELETE FROM jobs WHERE id=?", [id])
         return
@@ -238,6 +246,16 @@
     public static let activationKey = "voicemail.transcription.activated"
     private let lock = NSLock()
     private var cache: VoicemailCache?
+    public enum Availability: Sendable {
+      case automatic, unsupported, clearing
+    }
+    private var availability = Availability.automatic
+
+    public init() {}
+
+    public func setAvailability(_ value: Availability) {
+      lock.withLock { availability = value }
+    }
 
     func enable(_ store: VoicemailCache) { lock.withLock { cache = store } }
     func withCache<T>(_ operation: (VoicemailCache) throws -> T) throws -> T {
@@ -264,6 +282,11 @@
       whisper: String?, pending: Bool, withholdAudio: Bool
     ) {
       lock.withLock {
+        switch availability {
+        case .unsupported: return (nil, false, true)
+        case .clearing: return (nil, true, true)
+        case .automatic: break
+        }
         guard let cache else {
           let waiting =
             self === Self.shared && UserDefaults.standard.object(forKey: Self.activationKey) is Date

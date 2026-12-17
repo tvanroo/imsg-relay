@@ -36,21 +36,21 @@
         paths.contains("tokenizer.json"), paths.contains("tokenizer_config.json")
       else { throw ReaderError.invalid }
       let modules = ["AudioEncoder.mlmodelc/", "TextDecoder.mlmodelc/", "MelSpectrogram.mlmodelc/"]
-      for module in modules where !paths.contains(where: { $0.hasPrefix(module) }) {
-        throw ReaderError.invalid
+      let required = ["coremldata.bin", "metadata.json", "model.mil", "weights/weight.bin"]
+      let optional = ["analytics/coremldata.bin"]
+      var allowed: Set<String> = [
+        "tokenizer.json", "tokenizer_config.json", "config.json", "special_tokens_map.json",
+      ]
+      for module in modules {
+        guard required.allSatisfy({ paths.contains(module + $0) }) else {
+          throw ReaderError.invalid
+        }
+        allowed.formUnion((required + optional).map { module + $0 })
       }
       for file in files {
-        guard file.bytes >= 0, file.bytes <= 1_000_000_000, file.sha256.count == 64,
-          file.sha256.allSatisfy(\.isHexDigit), file.path.utf8.count < 256,
-          file.path.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "/-_.".contains($0)) }
-          ),
-          !file.path.split(separator: "/", omittingEmptySubsequences: false).contains(where: {
-            $0.isEmpty || $0.hasPrefix(".")
-          }),
-          modules.contains(where: { file.path.hasPrefix($0) })
-            || [
-              "tokenizer.json", "tokenizer_config.json", "config.json", "special_tokens_map.json",
-            ].contains(file.path)
+        guard allowed.contains(file.path), file.bytes > 0, file.bytes <= 1_000_000_000,
+          file.sha256.utf8.count == 64,
+          file.sha256.allSatisfy({ $0.isASCII && $0.isHexDigit && !$0.isUppercase })
         else { throw ReaderError.invalid }
       }
       guard byteCount > 0, byteCount <= 1_000_000_000 else { throw ReaderError.tooLarge }
@@ -60,12 +60,58 @@
       RelayCorePaths.appSupportDirectory.appendingPathComponent("VoicemailModels/\(identifier)")
     }
 
+    /// Capture identity before yielding to progress callbacks. Recheck before a
+    /// deferred model load without rehashing hundreds of MB for every voicemail.
+    public struct VerifiedBundle: Sendable {
+      fileprivate let model: VoicemailModel
+      fileprivate let root: URL
+      fileprivate let stamps: [String: String]
+
+      public func checkedURL() throws -> URL {
+        try Task.checkCancellation()
+        try model.verifyContents(in: root)
+        for file in model.files {
+          let target = root.appendingPathComponent(file.path)
+          guard try model.stamp(target) == stamps[file.path] else { throw ReaderError.invalid }
+        }
+        return root
+      }
+    }
+
+    private func stamp(_ url: URL) throws -> String {
+      guard url.standardizedFileURL.path == url.resolvingSymlinksInPath().path else {
+        throw ReaderError.denied
+      }
+      let info = try ReaderPrivacy.regularFile(url)
+      let m = info.st_mtimespec
+      let c = info.st_ctimespec
+      return
+        "\(info.st_dev):\(info.st_ino):\(info.st_size):\(m.tv_sec):\(m.tv_nsec):\(c.tv_sec):\(c.tv_nsec)"
+    }
+
     public func verifiedDirectory(download: Bool, progress: @Sendable (Int) async -> Void)
       async throws -> URL
     {
+      try await prepareBundle(download: download, progress: progress).checkedURL()
+    }
+
+    public func prepareBundle(download: Bool, progress: @Sendable (Int) async -> Void)
+      async throws -> VerifiedBundle
+    {
+      try await verifiedDirectory(
+        at: directory, download: download, configuration: .ephemeral, progress: progress)
+    }
+
+    func verifiedDirectory(
+      at directory: URL, download: Bool, configuration config: URLSessionConfiguration,
+      progress: @Sendable (Int) async -> Void
+    ) async throws -> VerifiedBundle {
       try validate()
       var root = directory
       let fm = FileManager.default
+      guard root.standardizedFileURL.path == root.resolvingSymlinksInPath().path else {
+        throw ReaderError.denied
+      }
       if download {
         try fm.createDirectory(
           at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -77,7 +123,7 @@
         throw ReaderError.denied
       }
       var completed = 0
-      let config = URLSessionConfiguration.ephemeral
+      var stamps: [String: String] = [:]
       config.httpCookieStorage = nil
       config.urlCredentialStorage = nil
       config.urlCache = nil
@@ -107,14 +153,14 @@
             http.expectedContentLength == -1 || http.expectedContentLength == Int64(file.bytes)
           else { throw ReaderError.invalid }
           let partial = target.appendingPathExtension("partial")
-          if fm.fileExists(atPath: partial.path) { try fm.removeItem(at: partial) }
+          try removeInterruptedFile(partial)
           guard
             fm.createFile(
               atPath: partial.path, contents: nil, attributes: [.posixPermissions: 0o600])
           else {
             throw ReaderError.unavailable
           }
-          defer { try? fm.removeItem(at: partial) }
+          defer { try? removeInterruptedFile(partial) }
           let out = try FileHandle(forWritingTo: partial)
           defer { try? out.close() }
           var buffer = Data()
@@ -133,32 +179,63 @@
           try out.write(contentsOf: buffer)
           try out.synchronize()
           guard try verified(partial, file: file) else { throw ReaderError.invalid }
-          if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
-          try fm.moveItem(at: partial, to: target)
+          try Task.checkCancellation()
+          // A retry may replace a damaged regular file, never a directory or link.
+          if fm.fileExists(atPath: target.path) {
+            guard try isRegular(target) else { throw ReaderError.denied }
+            _ = try fm.replaceItemAt(target, withItemAt: partial)
+          } else {
+            try fm.moveItem(at: partial, to: target)
+          }
         }
+        stamps[file.path] = try stamp(target)
         completed += file.bytes
         await progress(completed)
       }
-      try verifyContents(in: root)
-      return root
+      let bundle = VerifiedBundle(model: self, root: root, stamps: stamps)
+      _ = try bundle.checkedURL()
+      return bundle
+    }
+
+    private func isRegular(_ url: URL) throws -> Bool {
+      let flags = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+      return flags.isRegularFile == true && flags.isSymbolicLink == false
+    }
+
+    private func removeInterruptedFile(_ url: URL) throws {
+      let fm = FileManager.default
+      guard url.standardizedFileURL.path == url.resolvingSymlinksInPath().path else {
+        throw ReaderError.denied
+      }
+      if fm.fileExists(atPath: url.path) {
+        guard try isRegular(url) else { throw ReaderError.denied }
+        try fm.removeItem(at: url)
+      }
     }
 
     private func verifyContents(in root: URL) throws {
       let fm = FileManager.default
       // Reject extra files, including alternate tokenizer search paths and unverified modules.
-      let expected = Set(files.map { root.appendingPathComponent($0.path).path })
+      // Foundation may enumerate /var via /private/var on macOS.
+      let expected = Set(
+        files.map { root.appendingPathComponent($0.path).standardizedFileURL.path })
       guard
         let contents = fm.enumerator(
           at: root, includingPropertiesForKeys: [.isSymbolicLinkKey, .isDirectoryKey])
       else {
         throw ReaderError.unavailable
       }
+      var remaining = expected
       for case let url as URL in contents {
         let flags = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
-        guard flags.isSymbolicLink == false,
-          flags.isDirectory == true || expected.contains(url.path)
-        else { throw ReaderError.invalid }
+        guard flags.isSymbolicLink == false else { throw ReaderError.invalid }
+        if flags.isDirectory != true {
+          guard remaining.remove(url.standardizedFileURL.path) != nil, try isRegular(url) else {
+            throw ReaderError.invalid
+          }
+        }
       }
+      guard remaining.isEmpty else { throw ReaderError.invalid }
     }
 
     private func verified(_ url: URL, file: File) throws -> Bool {
@@ -168,6 +245,7 @@
       ])
       guard info.isRegularFile == true, info.isSymbolicLink == false, info.fileSize == file.bytes
       else { return false }
+      let before = try stamp(url)
       let handle = try FileHandle(forReadingFrom: url)
       defer { try? handle.close() }
       var hash = SHA256()
@@ -178,6 +256,7 @@
         guard count <= file.bytes else { return false }
         hash.update(data: data)
       }
+      guard try stamp(url) == before else { throw ReaderError.invalid }
       return count == file.bytes
         && hash.finalize().map { String(format: "%02x", $0) }.joined() == file.sha256
     }

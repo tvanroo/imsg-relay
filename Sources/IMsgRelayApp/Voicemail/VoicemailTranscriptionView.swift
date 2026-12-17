@@ -11,7 +11,7 @@
 
   private actor LocalWhisper {
     private let model: VoicemailModel
-    private var folder: URL?
+    private var bundle: VoicemailModel.VerifiedBundle?
     #if canImport(WhisperKit) && arch(arm64)
       private var engine: WhisperKit?
     #endif
@@ -19,7 +19,7 @@
     init(model: VoicemailModel) { self.model = model }
 
     func prepare(download: Bool, progress: @Sendable (Int) async -> Void) async throws {
-      folder = try await model.verifiedDirectory(download: download, progress: progress)
+      bundle = try await model.prepareBundle(download: download, progress: progress)
     }
 
     func release() {
@@ -30,16 +30,20 @@
 
     func recognize(_ item: LocalVoicemail) async throws -> String {
       #if canImport(WhisperKit) && arch(arm64)
-        guard let folder, let url = item.audioURL else { throw ReaderError.unavailable }
+        guard let bundle, let url = item.audioURL else { throw ReaderError.unavailable }
         _ = try await item.verifiedAudio()
         try Task.checkCancellation()
         if engine == nil {
+          let folder = try bundle.checkedURL()
           // A missing/corrupt local tokenizer can otherwise trigger a Hub fallback.
           _ = try await AutoTokenizerWrapper.from(modelFolder: folder)
           let config = WhisperKitConfig(
             modelFolder: folder.path, tokenizerFolder: folder,
             verbose: false, prewarm: true, load: true, download: false)
-          engine = try await WhisperKit(config)
+          _ = try bundle.checkedURL()
+          let loaded = try await WhisperKit(config)
+          _ = try bundle.checkedURL()
+          engine = loaded
         }
         guard let engine else { throw ReaderError.unavailable }
         try Task.checkCancellation()
@@ -61,7 +65,11 @@
     @Published private(set) var preparing = false
     @Published private(set) var needsRetry = false
     @Published private(set) var progress: VoicemailWorker.Progress?
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
+    private let transcripts: VoicemailTranscripts
+    private let clearData: @Sendable () throws -> Void
+    private let openRetention: @Sendable () throws -> VoicemailRetention?
+    private(set) var clearing: Task<Void, Never>?
     private let activation = VoicemailTranscripts.activationKey
     private let clearPending = "voicemail.transcription.clearPending"
     private let pauseKey = "voicemail.transcription.paused"
@@ -78,7 +86,27 @@
     private var checkingHistory = false
     private var changed = true
     private var running = false
-    private let model = try? VoicemailModel.approved()
+    private let model: VoicemailModel?
+
+    init(
+      defaults: UserDefaults = .standard, transcripts: VoicemailTranscripts = .shared,
+      model: VoicemailModel? = try? VoicemailModel.approved(),
+      clearData: @escaping @Sendable () throws -> Void = { try VoicemailWorker.clearLocalData() },
+      openRetention: @escaping @Sendable () throws -> VoicemailRetention? = {
+        try VoicemailRetention.existing()
+      }
+    ) {
+      self.defaults = defaults
+      self.transcripts = transcripts
+      self.model = model
+      self.clearData = clearData
+      self.openRetention = openRetention
+    }
+
+    var canEnable: Bool {
+      !enabled && !preparing && clearing == nil && !defaults.bool(forKey: clearPending)
+        && unavailable == nil
+    }
 
     var unavailable: String? {
       guard #available(macOS 26, *) else {
@@ -108,19 +136,24 @@
       }
       enabled = defaults.object(forKey: activation) is Date
       paused = defaults.bool(forKey: pauseKey)
-      guard enabled, unavailable == nil else { return }
+      guard enabled else { return }
+      if unavailable != nil {
+        transcripts.setAvailability(.unsupported)
+        monitorDeletionOnly()
+        return
+      }
       prepare(download: false)
     }
 
     func enable() {
-      guard !enabled, unavailable == nil else { return }
+      guard canEnable else { return }
       defaults.set(Date(), forKey: activation)
       enabled = true
       prepare(download: true)
     }
 
     func retry() {
-      guard enabled, !preparing else { return }
+      guard enabled, !preparing, unavailable == nil else { return }
       if let worker, modelReady {
         Task {
           do {
@@ -145,8 +178,10 @@
         defer { if enabled { preparing = false } }
         do {
           if worker == nil {
-            let newWorker = try await Task.detached(priority: .utility) {
-              try VoicemailWorker(enabledAt: date, version: model.identifier) { item in
+            let newWorker = try await Task.detached(priority: .utility) { [transcripts] in
+              try VoicemailWorker(
+                transcripts: transcripts, enabledAt: date, version: model.identifier
+              ) { item in
                 try await engine.recognize(item)
               }
             }.value
@@ -181,6 +216,7 @@
     }
 
     func setPaused(_ value: Bool) {
+      guard enabled, unavailable == nil else { return }
       defaults.set(value, forKey: pauseKey)
       paused = value
       changed = true
@@ -188,6 +224,9 @@
     }
 
     func disable() {
+      guard clearing == nil else { return }
+      transcripts.setAvailability(.clearing)
+      needsRetry = false
       enabled = false
       session = nil
       modelReady = false
@@ -197,6 +236,7 @@
       defaults.removeObject(forKey: pauseKey)
       preparation?.cancel()
       processing?.cancel()
+      let priorMonitor = monitor
       monitor?.cancel()
       monitor = nil
       pressure?.cancel()
@@ -207,14 +247,21 @@
       status = "Clearing local transcripts…"
       preparing = true
       let prior = preparation
-      Task {
+      let priorProcessing = processing
+      clearing = Task {
         if let worker { await worker.setPaused(true) }
         await prior?.value
-        defer { preparing = false }
+        await priorProcessing?.value
+        await priorMonitor?.value
+        defer {
+          clearing = nil
+          preparing = false
+        }
         do {
           try await worker?.stop()
-          try await Task.detached { try VoicemailWorker.clearLocalData() }.value
+          try await Task.detached { [clearData] in try clearData() }.value
           defaults.removeObject(forKey: clearPending)
+          transcripts.setAvailability(.automatic)
           worker = nil
           progress = nil
           status = ""
@@ -226,7 +273,35 @@
       }
     }
 
-    private func startMonitoring(_ worker: VoicemailWorker, engine: LocalWhisper) {
+    // Missing model support is distinct from transient download or verification failures.
+    // Leave the user's choice in place and keep Apple text available without audio.
+    private func monitorDeletionOnly() {
+      monitor = Task { [weak self, openRetention] in
+        var retention: VoicemailRetention?
+        while !Task.isCancelled {
+          do {
+            if retention == nil {
+              retention = try await Task.detached(priority: .utility, operation: openRetention)
+                .value
+            }
+            guard let retention, !Task.isCancelled else { return }
+            let more = try await retention.reconcile()
+            guard !Task.isCancelled else { return }
+            self?.status = ""
+            try await Task.sleep(for: .seconds(more ? 1 : 90))
+          } catch {
+            guard !Task.isCancelled else { return }
+            self?.status =
+              "Waiting for access to check for deleted voicemail. Mac Relay will retry."
+            try? await Task.sleep(for: .seconds(90))
+          }
+        }
+      }
+    }
+  }
+
+  extension VoicemailTranscriptionController {
+    fileprivate func startMonitoring(_ worker: VoicemailWorker, engine: LocalWhisper) {
       let events = DispatchSource.makeMemoryPressureSource(
         eventMask: [.warning, .critical, .normal], queue: .main)
       events.setEventHandler { [weak self] in
@@ -249,11 +324,13 @@
           if !limited && wasLimited { changed = true }
           wasLimited = limited
           await worker.setPaused(paused || limited)
+          guard enabled, !Task.isCancelled else { return }
           if changed || Date() >= next {
             changed = false
             attachHints()
             do {
               let more = try await worker.reconcile()
+              guard enabled, !Task.isCancelled else { return }
               let current = try await worker.progress()
               guard !Task.isCancelled else { return }
               progress = current
@@ -353,7 +430,7 @@
               if $0 { controller.enable() } else { confirm = true }
             })
         )
-        .disabled(controller.preparing || (!controller.enabled && controller.unavailable != nil))
+        .disabled(controller.preparing || (!controller.enabled && !controller.canEnable))
         Text(
           controller.unavailable
             ?? ("Downloads \(controller.download) once. Whisper processes new and older voicemail on AC power. "
@@ -372,14 +449,14 @@
         }
         HStack {
           if controller.enabled {
-            if !controller.preparing {
+            if !controller.preparing && controller.unavailable == nil {
               Button(controller.paused ? "Resume" : "Pause") {
                 controller.setPaused(!controller.paused)
               }
             }
             Button("Turn Off and Clear…", role: .destructive) { confirm = true }
           }
-          if controller.needsRetry {
+          if controller.needsRetry && !controller.preparing {
             Button("Retry") {
               if controller.enabled { controller.retry() } else { controller.disable() }
             }
