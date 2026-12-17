@@ -215,6 +215,17 @@ struct AssistantMailRoundTripTests {
       #expect(try await store.inbox(for: local).isEmpty)
       try await store.disable(routeID: route.id)
       try await remote.expectDenied("assistant_routes")
+      let peers = try await bridgeClient.listGrants(deviceId: deviceId)
+      let peer = try #require(
+        peers.first { $0.grantId != grant.grantId && $0.allowsAssistantReceive })
+      let relay = try await store.enable(
+        sender: cloud, senderName: "Remote",
+        recipient: .remote(deviceID: deviceId, grantID: peer.grantId),
+        recipientName: "Second cloud assistant", senderRole: "Plan trips",
+        recipientRole: "Check fares")
+      try await remote.verifyCloudRoute(relay, receiver: limited)
+      try await store.disable(routeID: relay.id)
+      try await limited.expectDenied("assistant_inbox")
       try await bridgeClient.revokeGrant(deviceId: deviceId, grantId: grant.grantId)
       let revoked = try await remote.request("assistant_inbox")
       #expect(revoked.status == 401)
@@ -331,6 +342,30 @@ extension AssistantMailRoundTripTests {
       let retry = try await call("assistant_send", payload)
       #expect(retry == sent)
       return try #require(sent["messageID"]?.stringValue)
+    }
+
+    func verifyCloudRoute(_ route: AssistantMailRoute, receiver: Remote) async throws {
+      let routes = try await call("assistant_routes")
+      let peers = try #require(routes["routes"]?.arrayValue)
+      try #require(peers.count == 1)
+      #expect(peers[0]["recipientRole"] == .string("Check fares"))
+      #expect(routes["myRole"] == .string("Plan trips"))
+      let payload = [
+        "routeID": route.id.uuidString.lowercased(), "requestID": UUID().uuidString.lowercased(),
+        "text": "Synthetic fare review",
+      ]
+      let result = try await call("assistant_send", payload)
+      let id = try #require(result["messageID"]?.stringValue)
+      let inbox = try await receiver.call("assistant_inbox")
+      #expect(inbox["myRole"] == .string("Check fares"))
+      let messages = try #require(inbox["messages"]?.arrayValue)
+      try #require(messages.count == 1)
+      #expect(messages[0]["senderRole"] == .string("Plan trips"))
+      #expect(messages[0]["text"] == .string("Synthetic fare review"))
+      #expect(messages[0]["messageID"] == .string(id))
+      try await receiver.expectDenied("assistant_send", payload)
+      let ack = try await receiver.call("assistant_ack", ["messageID": id])
+      #expect(ack["acknowledged"] == .bool(true))
     }
 
     func receive(_ id: String) async throws {
