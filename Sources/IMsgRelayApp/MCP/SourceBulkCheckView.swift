@@ -11,6 +11,8 @@ struct SourceBulkCheckView: View {
 
   var body: some View {
     let local = SourceBulkChecks.localSources(sources)
+    let current = checks.currentResults(
+      readiness: mcpVM.sourceReadiness, statuses: mcpVM.tccStatuses)
     VStack(alignment: .leading, spacing: 6) {
       if !sources.isEmpty {
         HStack {
@@ -45,11 +47,13 @@ struct SourceBulkCheckView: View {
         DisclosureGroup(isExpanded: $expanded) {
           VStack(alignment: .leading, spacing: 7) {
             ForEach(checks.queue, id: \.self) { source in
-              if let result = checks.results[source] {
+              if let result = current[source] {
                 VStack(alignment: .leading, spacing: 2) {
                   Text(source.displayName).fontWeight(.medium)
                   SourceReadinessResult(title: source.displayName, result: result)
                 }
+              } else if checks.results[source] != nil {
+                Text("\(source.displayName) · Check again")
               } else if checks.cancelled {
                 Text("\(source.displayName) · Not checked")
               }
@@ -59,7 +63,7 @@ struct SourceBulkCheckView: View {
           .padding(.vertical, 6)
         } label: {
           Text(
-            "\(checks.cancelled ? "Cancelled" : "Setup results") · \(checks.results.count) of \(checks.queue.count) checked"
+            "\(checks.cancelled ? "Cancelled" : "Setup results") · \(current.count) of \(checks.queue.count) checked"
           )
         }
       }
@@ -70,15 +74,15 @@ struct SourceBulkCheckView: View {
       guard let runID = checks.id else { return }
       let relay = relayVM ?? mcpVM.setupRelayVM
       await checks.run(runID) { source in
+        SourceCheckContext(source, in: mcpVM)
+      } read: { source in
         if relay == nil && (source == .messages || source == .photos) { return nil }
-        let bookmarks = source == .folders ? mcpVM.policy.folderBookmarks : [:]
         let probe = SourceReadinessProbe(
           source: source, messagesPath: relay?.config.messagesDBPath,
           photosPath: relay?.multiConfig.photos.resolvedPhotosDatabasePath ?? "",
-          bookmarks: bookmarks, checker: mcpVM.tccChecker)
-        let observation = await SourceSetupObservation.read(probe)
-        guard source != .folders || bookmarks == mcpVM.policy.folderBookmarks else { return nil }
-        return observation
+          bookmarks: source == .folders ? mcpVM.policy.folderBookmarks : [:],
+          checker: mcpVM.tccChecker)
+        return await SourceSetupObservation.read(probe)
       } publish: { source, observation in
         observation.publish(for: source, to: mcpVM, relayVM: relay)
       }

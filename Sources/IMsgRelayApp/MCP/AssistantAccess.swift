@@ -7,6 +7,14 @@ extension CloudAuthorizedGrant {
 
   var connectionLabel: String { "\(clientName) · \(grantId.suffix(8))" }
 
+  // A previously paired assistant can request a new source from this screen.
+  // Visibility never implies permission. Pending requests retain their original scope.
+  func canReview(_ source: MCPSource, on deviceID: String?, at date: Date) -> Bool {
+    guard let deviceID, isActive(on: deviceID, at: date) else { return false }
+    return requestedSources.contains(source) || sources.contains(source)
+      || (source.isExpanded && !pendingApproval)
+  }
+
   var caller: MCPCallerKind {
     .remote(
       grantID: grantId, approvedSources: sources, previewAllowed: allowsPhotoPreview,

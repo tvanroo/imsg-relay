@@ -179,3 +179,51 @@ extension AssistantEditorTests {
     #expect(policy.remote.isEmpty)
   }
 }
+
+extension AssistantEditorTests {
+  @Test func sourceSettingsExposeNewSourcesWithoutChangingAnExistingGrant() {
+    let grant = paired()
+    let policy = MCPPolicySnapshot(local: [.messages], remote: [.messages])
+    let draft = AssistantDraft(grant: grant, policy: policy)
+    let now = Date()
+    for source in MCPSource.allCases where source.isExpanded {
+      #expect(grant.canReview(source, on: "mac", at: now))
+      #expect(draft.level(source) == .off)
+    }
+    #expect(grant.canReview(.messages, on: "mac", at: now))
+    #expect(!grant.canReview(.photos, on: "mac", at: now))
+    #expect(draft.enabled == [.messages])
+    #expect(!draft.additionalApproval(for: grant))
+    #expect(policy.selections(for: grant.identity).isEmpty)
+
+    let pending = paired(pending: true)
+    #expect(pending.canReview(.mail, on: "mac", at: now))
+    #expect(!pending.canReview(.books, on: "mac", at: now))
+  }
+
+  @Test func sourceSettingsLinkOnlyToActiveConnectionsOnThisMac() {
+    let now = Date(timeIntervalSince1970: 100)
+    func make(
+      _ id: String, expires: Date? = nil, revoked: Bool = false, revokedAt: Date? = nil
+    ) -> CloudAuthorizedGrant {
+      CloudAuthorizedGrant(
+        grantId: id, clientId: "same", clientName: "Assistant", deviceId: "mac",
+        sources: [.messages], allowsPhotoPreview: false,
+        expiresAt: expires ?? now.addingTimeInterval(60), revokedAt: revokedAt, isRevoked: revoked)
+    }
+    let first = make("first")
+    let second = make("second")
+    let grants = [
+      first, make("expired", expires: now), make("revoked", revoked: true),
+      make("timestamp", revokedAt: now), second,
+    ]
+    for source in [MCPSource.messages, .mail] {
+      let matches = grants.filter { $0.canReview(source, on: "mac", at: now) }
+      #expect(matches.map(\.grantId) == ["first", "second"])
+      #expect(!first.canReview(source, on: "other", at: now))
+      #expect(!first.canReview(source, on: nil, at: now))
+    }
+    #expect(AssistantTarget.remote(first).id != AssistantTarget.remote(second).id)
+    #expect(AssistantTarget.remote(first).title != AssistantTarget.remote(second).title)
+  }
+}

@@ -144,8 +144,10 @@ struct SourceAccessRow: View {
       if expanded {
         Text(source.descriptionText).font(.callout).foregroundStyle(.secondary)
         if source == .folders && !remote { FolderAccessView(mcpVM: mcpVM) }
-        if remote && !mcpVM.policy.local.contains(source) {
-          NavigationLink("Review Mac access", value: EditorTarget(.source, source.rawValue))
+        if remote && (source == .folders || !mcpVM.policy.local.contains(source)) {
+          NavigationLink(
+            source == .folders ? "Manage folders on this Mac" : "Review Mac access",
+            value: EditorTarget(.source, source.rawValue))
         }
         SourceReadinessView(mcpVM: mcpVM, relayVM: vm, source: source, remote: remote)
       }

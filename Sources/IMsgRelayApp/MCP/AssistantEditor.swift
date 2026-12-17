@@ -35,7 +35,10 @@ struct AssistantEditor: View {
   @State private var saving = false
   @State private var error: String?
 
-  init(mcpVM: RelayMCPViewModel, target: AssistantTarget) {
+  private let firstSource: MCPSource?
+
+  init(mcpVM: RelayMCPViewModel, target: AssistantTarget, firstSource: MCPSource? = nil) {
+    self.firstSource = firstSource
     self.mcpVM = mcpVM
     _target = State(initialValue: target)
     let policy = mcpVM.policy
@@ -76,6 +79,10 @@ struct AssistantEditor: View {
             )
             .foregroundStyle(.secondary)
           }
+          if let firstSource {
+            sourceRow(firstSource)
+            Divider()
+          }
           bulkActions
           Text(
             "New items in selected locations are included. New locations start off."
@@ -83,7 +90,7 @@ struct AssistantEditor: View {
           .font(.callout).foregroundStyle(.secondary)
           ForEach(SourceGroup.allCases, id: \.self) { group in
             Text(group.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
-            ForEach(group.sources, id: \.self) { source in
+            ForEach(group.sources.filter { $0 != firstSource }, id: \.self) { source in
               sourceRow(source)
             }
             Divider()

@@ -7,6 +7,8 @@ struct SourceSettings: View {
   @ObservedObject var vm: RelayViewModel
   @ObservedObject var mcpVM: RelayMCPViewModel
 
+  @State private var editing: AssistantTarget?
+
   var body: some View {
     RelayPageContainer {
       RelayPageHeader(
@@ -20,9 +22,7 @@ struct SourceSettings: View {
       if source == .callHistory {
         VoicemailTranscriptionView()
         RelayCard(title: "Saved copies", systemImage: "square.on.square", tint: .blue) {
-          Text(
-            "Choose a Gmail account separately for voicemail. Copies remain in that mailbox after you delete a voicemail."
-          )
+          Text("Choose which Gmail accounts receive voicemail.")
           NavigationLink("Google accounts", value: EditorTarget(.messagesGmail))
         }
       } else if !source.isExpanded {
@@ -73,25 +73,7 @@ struct SourceSettings: View {
             """
         )
         .foregroundStyle(.secondary)
-        ForEach(mcpVM.harnessDetections.filter { $0.status == .configured }, id: \.harness) {
-          item in
-          NavigationLink(
-            item.harness.displayName + " · "
-              + (mcpVM.effectiveLocalSources(for: item.harness).contains(source)
-                ? "Allowed locally" : "Off locally"),
-            value: EditorTarget(.localMCP, item.harness.rawValue))
-        }
-        ForEach(
-          mcpVM.grants.filter {
-            $0.requestedSources.contains(source) || $0.sources.contains(source)
-          }, id: \.grantId
-        ) { grant in
-          NavigationLink(
-            grant.connectionLabel + " · "
-              + (mcpVM.effectiveCloudSources(for: grant).contains(source)
-                ? "Allowed remotely" : "Review access"),
-            value: EditorTarget(.cloudBridge, grant.grantId))
-        }
+        assistantAccess
         if let error = mcpVM.mcpErrorMessage ?? mcpVM.cloudErrorMessage {
           Text(error).foregroundStyle(.orange)
         }
@@ -102,5 +84,42 @@ struct SourceSettings: View {
       }
     }
     .task { await mcpVM.refreshTCCStatuses(from: vm) }
+    .sheet(
+      item: $editing, onDismiss: { mcpVM.localAccessDraft = nil },
+      content: { target in
+        AssistantEditor(mcpVM: mcpVM, target: target, firstSource: source)
+      })
+  }
+
+  @ViewBuilder private var assistantAccess: some View {
+    ForEach(mcpVM.harnessDetections.filter { $0.status == .configured }, id: \.harness) { item in
+      let harness = item.harness
+      let allowed = mcpVM.effectiveLocalSources(for: harness).contains(source)
+      let title = harness.displayName + (allowed ? " · Allowed locally" : " · Off locally")
+      if source.isExpanded {
+        Button(title) {
+          if let identity = mcpVM.beginLocalAccess(for: harness) {
+            editing = .local(harness, identity)
+          }
+        }
+        .disabled(mcpVM.harnessBusyID != nil)
+        .accessibilityHint("Edit \(source.displayName) access for this assistant")
+      } else {
+        NavigationLink(title, value: EditorTarget(.localMCP, harness.rawValue))
+      }
+    }
+    let now = Date()
+    let grants = mcpVM.grants.filter {
+      $0.canReview(source, on: mcpVM.cloudState.deviceId, at: now)
+    }
+    ForEach(grants, id: \.grantId) { grant in
+      let allowed = mcpVM.effectiveCloudSources(for: grant).contains(source)
+      let status = allowed ? "Allowed remotely" : grant.pendingApproval ? "Pending" : "Off remotely"
+      Button(grant.connectionLabel + " · " + status) {
+        editing = .remote(grant)
+      }
+      .disabled(mcpVM.isCloudBusy)
+      .accessibilityHint("Edit \(source.displayName) access for this assistant")
+    }
   }
 }

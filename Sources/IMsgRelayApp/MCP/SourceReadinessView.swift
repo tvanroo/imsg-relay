@@ -5,6 +5,22 @@ import PhotosRelayCore
 import RelayReadModel
 import SwiftUI
 
+extension SourceReadiness {
+  enum Repair: Equatable {
+    case libraryPrivacy, diskAccess
+  }
+
+  func repair(for source: MCPSource) -> Repair? {
+    // Missing stores have their own setup instructions. Restrictions can require an admin.
+    guard state == .permission else { return nil }
+    switch source {
+    case .contacts, .photos: return .libraryPrivacy
+    case .immich, .folders: return nil
+    default: return .diskAccess
+    }
+  }
+}
+
 struct SourceReadinessView: View {
   @ObservedObject var mcpVM: RelayMCPViewModel
   @ObservedObject var relayVM: RelayViewModel
@@ -33,9 +49,7 @@ struct SourceReadinessView: View {
         ProgressView("Checking \(source.displayName)…")
       } else if let result {
         SourceReadinessResult(title: source.displayName, result: result)
-        if result.state == .permission || result.state == .missing || result.state == .restricted {
-          repair
-        }
+        if let action = result.repair(for: source) { repair(action) }
       }
       if source == .callHistory {
         voicemail
@@ -60,13 +74,16 @@ struct SourceReadinessView: View {
       guard let request else { return }
       checking = true
       defer { if self.request == request { checking = false } }
+      let previous = SourceCheckContext(source, in: mcpVM)
       let probe = SourceReadinessProbe(
         source: source, messagesPath: relayVM.config.messagesDBPath,
         photosPath: relayVM.multiConfig.photos.resolvedPhotosDatabasePath,
         bookmarks: source == .folders ? mcpVM.policy.folderBookmarks : [:],
         checker: mcpVM.tccChecker)
       let observation = await SourceSetupObservation.read(probe)
-      guard !Task.isCancelled, self.request == request else { return }
+      guard !Task.isCancelled, self.request == request,
+        previous == SourceCheckContext(source, in: mcpVM)
+      else { return }
       observation.publish(for: source, to: mcpVM, relayVM: relayVM)
     }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
@@ -105,9 +122,9 @@ struct SourceReadinessView: View {
   }
 
   @ViewBuilder
-  private var repair: some View {
-    switch source {
-    case .photos, .contacts:
+  private func repair(_ action: SourceReadiness.Repair) -> some View {
+    switch action {
+    case .libraryPrivacy:
       if permission == .notDetermined {
         Button("Request \(source.displayName) Access") {
           requestingAccess = true
@@ -135,9 +152,7 @@ struct SourceReadinessView: View {
       Text("You can change access in System Settings → Privacy & Security → \(source.displayName).")
         .font(.caption)
         .foregroundStyle(.secondary)
-    case .immich, .folders:
-      EmptyView()
-    default:
+    case .diskAccess:
       diskAccess
     }
   }
