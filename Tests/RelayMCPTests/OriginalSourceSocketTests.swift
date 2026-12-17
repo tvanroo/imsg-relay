@@ -7,7 +7,7 @@ import Testing
 @testable import RelayMCP
 
 /// Keep proxy sessions open while permissions change in the shared policy store.
-private struct LocalSourceSession {
+struct LocalSourceSession {
   let identity: MCPAssistantIdentity
   private let input = Pipe()
   private let output = Pipe()
@@ -32,18 +32,42 @@ private struct LocalSourceSession {
   func close() { try? input.fileHandleForWriting.close() }
   func finished() async -> Bool { await proxy.value }
 
-  /// Exactly one small request outstanding. Never wait for EOF or block a Swift
-  /// executor waiting for pipe capacity. A missing reply fails within five seconds.
   func call(
-    _ tool: String, _ source: MCPSource? = nil, id: String? = nil, denied: Bool = false
+    _ tool: String, _ source: MCPSource? = nil, id: String? = nil, query: String? = nil,
+    denied: Bool = false
   ) async throws -> MCPJSONValue {
     var args: [String: String] = [:]
     if let source { args["source"] = source.rawValue }
     if let id { args["id"] = id }
-    if tool == "items_search", let source {
+    if let query {
+      args["query"] = query
+    } else if tool == "items_search", let source {
       let marker = try #require(SourceProbeChecks.markers[source])
       args["query"] = marker.search
     }
+    let envelope = try await exchange(tool, args)
+    let response = try #require(envelope["result"])
+    let failed = response["isError"] == .bool(true)
+    try #require(
+      failed == denied, "Unexpected permission for \(source?.rawValue ?? "catalog") \(tool)")
+    if denied || (source?.isExpanded == true && tool != "item_read") {
+      #expect(try !response.serializedString().contains("payload-"))
+    }
+    if denied {
+      try SourceProbeChecks.denial(response, tool: tool)
+    }
+    return response
+  }
+
+  func rejectAction(_ tool: String, args: [String: String]) async throws {
+    let envelope = try await exchange(tool, args)
+    #expect(envelope["error"]?["code"] == .int(-32602))
+    #expect(envelope["result"] == nil)
+  }
+
+  /// Exactly one small request outstanding. Never wait for EOF or block a Swift
+  /// executor waiting for pipe capacity. A missing reply fails within five seconds.
+  private func exchange(_ tool: String, _ args: [String: String]) async throws -> MCPJSONValue {
     let frame = try JSONSerialization.data(
       withJSONObject: [
         "jsonrpc": "2.0", "method": "tools/call", "id": 1,
@@ -69,15 +93,7 @@ private struct LocalSourceSession {
     }
     let text = String(decoding: bytes, as: UTF8.self)
     #expect(!text.contains("492817") && !text.contains("fixture-immich-asset"))
-    let envelope = try MCPJSONValue.parse(text)
-    let response = try #require(envelope["result"])
-    let failed = response["isError"] == .bool(true)
-    try #require(
-      failed == denied, "Unexpected permission for \(source?.rawValue ?? "catalog") \(tool)")
-    if denied {
-      try SourceProbeChecks.denial(response, tool: tool)
-    }
-    return response
+    return try MCPJSONValue.parse(text)
   }
 
   func verifyCatalog(_ sources: Set<MCPSource>, previews: Set<MCPSource> = []) async throws {
@@ -153,6 +169,9 @@ struct OriginalSourceSocketTests {
       try $0.setLocalReadSources(b, for: secondID, previews: [.immich])
     }
     try await unknown.verifyCatalog([])
+    try await first.rejectAction("message_send", args: ["source": "messages"])
+    try await first.rejectAction("items_list", args: ["source": "messages", "action": "send"])
+    try await second.rejectAction("contacts_update", args: ["source": "contacts"])
     for (owner, peer, allowed, images) in [
       (first, second, a, Set([MCPSource.photos])), (second, first, b, Set([MCPSource.immich])),
     ] {
