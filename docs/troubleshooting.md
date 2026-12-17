@@ -81,7 +81,7 @@ same send to the blocked child.
 
 macOS occasionally drops or coalesces filesystem events, especially after sleep/wake or under heavy I/O. Older versions of `imsg watch` could go silent in that window.
 
-`imsg` 0.6.0 added a low-frequency polling fallback that runs alongside the event watcher. If the cursor falls behind, the poll catches up. `imsg` 0.9.1 also re-arms watches when SQLite rotates `chat.db-wal` or `chat.db-shm`. Make sure you're on 0.9.1+ (`imsg --version`) before debugging stale-watch reports.
+The watcher catches up from its last cursor with a periodic poll. It also watches the Messages directory and reattaches to `chat.db-wal` or `chat.db-journal` after rotation. If events still stall, check the installed version with `imsg --version` and confirm that `imsg history` can read the latest messages.
 
 If you're already on 0.9.1+ and watch still misses messages, file an issue with:
 

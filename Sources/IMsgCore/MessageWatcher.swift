@@ -130,6 +130,7 @@ private final class WatchState: @unchecked Sendable {
       let identity: FileWatchIdentity
     }
 
+    private let watchPath: String?
     private var fileSources: [String: FileWatchRegistration] = [:]
     private var directorySource: DispatchSourceFileSystemObject?
   #endif
@@ -149,6 +150,9 @@ private final class WatchState: @unchecked Sendable {
     continuation: AsyncThrowingStream<Message, Error>.Continuation
   ) {
     self.store = store
+    #if os(macOS)
+      self.watchPath = SQLiteWatch.databasePath(store.path)
+    #endif
     self.chatID = chatID
     self.configuration = configuration
     self.filter = filter
@@ -168,8 +172,8 @@ private final class WatchState: @unchecked Sendable {
           self.resumeAfterRowID = self.cursor
         }
         #if os(macOS)
-          self.refreshFileSources()
           self.installDirectorySource()
+          self.refreshFileSources()
         #endif
         self.poll()
         self.scheduleFallbackPoll()
@@ -186,28 +190,9 @@ private final class WatchState: @unchecked Sendable {
   }
 
   #if os(macOS)
-    private var watchedFilePaths: [String] {
-      [store.path, store.path + "-wal", store.path + "-shm"]
-    }
-
-    private var watchDirectoryPath: String? {
-      guard store.path.hasPrefix("/") else { return nil }
-      let directoryPath = URL(fileURLWithPath: store.path).deletingLastPathComponent().path
-      var isDirectory: ObjCBool = false
-      guard
-        !directoryPath.isEmpty,
-        FileManager.default.fileExists(atPath: directoryPath, isDirectory: &isDirectory),
-        isDirectory.boolValue
-      else {
-        return nil
-      }
-      return directoryPath
-    }
-
     private func refreshFileSources() {
-      if stopped { return }
-
-      for path in watchedFilePaths {
+      guard !stopped, let watchPath else { return }
+      for path in SQLiteWatch.journals(for: watchPath) {
         guard let currentIdentity = fileIdentity(path: path) else {
           if let registration = fileSources.removeValue(forKey: path) {
             registration.source.cancel()
@@ -230,19 +215,22 @@ private final class WatchState: @unchecked Sendable {
     }
 
     private func installDirectorySource() {
-      guard directorySource == nil, let path = watchDirectoryPath else { return }
-      guard let source = makeSource(path: path) else { return }
+      guard directorySource == nil, let watchPath else { return }
+      let path = URL(fileURLWithPath: watchPath).deletingLastPathComponent().path
+      guard let source = makeSource(path: path, directory: true) else { return }
       directorySource = source
     }
 
     private func fileIdentity(path: String) -> FileWatchIdentity? {
       var info = stat()
-      guard stat(path, &info) == 0 else { return nil }
+      guard lstat(path, &info) == 0, info.st_nlink == 1 else { return nil }
       return FileWatchIdentity(device: UInt64(info.st_dev), inode: UInt64(info.st_ino))
     }
 
-    private func makeSource(path: String) -> DispatchSourceFileSystemObject? {
-      let fd = open(path, O_EVTONLY)
+    private func makeSource(path: String, directory: Bool = false)
+      -> DispatchSourceFileSystemObject?
+    {
+      let fd = directory ? SQLiteWatch.openDirectory(path) : SQLiteWatch.openJournal(path)
       guard fd >= 0 else { return nil }
       let source = DispatchSource.makeFileSystemObjectSource(
         fileDescriptor: fd,

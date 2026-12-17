@@ -141,24 +141,18 @@ subscription can appear.
 
 ## How it knows when to read
 
-The watcher listens for `kqueue` filesystem events on:
+The watcher listens for changes to the Messages directory and SQLite’s write-ahead or rollback journal
+(`chat.db-wal` or `chat.db-journal`). It watches the directory so it can reattach when SQLite creates
+or replaces a journal. SQLite manages the database and shared-memory file handles itself.
 
-- `~/Library/Messages/chat.db`
-- `~/Library/Messages/chat.db-wal`
-- `~/Library/Messages/chat.db-shm`
-- `~/Library/Messages/`
-
-Whenever any of those files change, the watcher checks for new rows past the cursor and changed mutation stamps on existing rows.
-The directory watch lets it detect WAL sidecar creation, deletion, and replacement after
-SQLite checkpoints.
+When a change arrives, the watcher checks for new rows past the cursor and for edits to existing messages.
 
 ## Polling fallback
 
 macOS sometimes drops or coalesces filesystem events — especially under heavy I/O, after sleep/wake, or when Messages rotates the WAL sidecars. Without intervention, a watch session can go silent while the database keeps changing.
 
 `imsg watch` runs a low-frequency poll alongside the event watcher. If the cursor falls behind the actual rowid, the poller catches up and emits the missed rows. You don't configure this — it's always on.
-Each fallback poll also refreshes the file watches, so a rotated `chat.db-wal` or
-`chat.db-shm` is reopened without needing an external `touch chat.db`.
+Each fallback poll also refreshes the journal watches after rotation.
 Once a read advances the cursor, watch continues draining the backlog in bounded batches without waiting for another filesystem event or fallback interval.
 
 Contact names are best-effort metadata in both CLI and RPC watches. The watcher

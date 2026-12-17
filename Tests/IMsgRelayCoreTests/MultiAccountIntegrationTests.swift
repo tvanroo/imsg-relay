@@ -1,6 +1,7 @@
 import Foundation
 import IMsgCore
 import SQLite
+import SQLite3
 import Testing
 
 @testable import IMsgRelayCore
@@ -160,6 +161,11 @@ struct MultiAccountIntegrationTests {
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
       writer = try Connection(directory.appendingPathComponent("chat.db").path)
       writer.busyTimeout = 5
+      writer.usesExtendedErrorCodes = true
+      // Exercise the same WAL snapshot isolation used by the Messages database. Each
+      // account has its own read-only connection while the synthetic writer commits.
+      let journal = try writer.scalar("PRAGMA journal_mode = WAL") as? String
+      try #require(journal?.lowercased() == "wal")
       try writer.execute(
         """
         CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT, service TEXT);
@@ -193,13 +199,26 @@ struct MultiAccountIntegrationTests {
     }
 
     func insert(_ row: Int64, service: String = "iMessage", chat: Int64 = 1) throws {
-      try writer.transaction {
+      try writer.run("BEGIN DEFERRED TRANSACTION")
+      do {
         try writer.run(
           """
           INSERT INTO message (ROWID, handle_id, text, guid, date, is_from_me, service)
           VALUES (?, 1, 'Synthetic test message', ?, ?, 0, ?)
           """, row, "test-\(row)", 800_000_000_000_000_000 + row, service)
         try writer.run("INSERT INTO chat_message_join VALUES (?, ?)", chat, row)
+        try writer.run("COMMIT TRANSACTION")
+      } catch {
+        // SQLite can roll back automatically on an I/O failure. Preserve the original
+        // error even if cleanup of a still-active transaction also fails.
+        if sqlite3_get_autocommit(writer.handle) == 0 {
+          do {
+            try writer.run("ROLLBACK TRANSACTION")
+          } catch {
+            Issue.record(error)
+          }
+        }
+        throw error
       }
     }
 

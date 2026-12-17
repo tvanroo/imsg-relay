@@ -1,6 +1,7 @@
 #if os(macOS)
   import AppKit
   import Foundation
+  import IMsgCore
   import RelayCore
   import RelayReadModel
   import SwiftUI
@@ -308,20 +309,24 @@
       for listener in listeners { listener.cancel() }
       listeners.removeAll()
       let db = VoicemailSource.live.database
-      let urls = [
-        db, URL(fileURLWithPath: db.path + "-wal"),
-        db.deletingLastPathComponent().appendingPathComponent("Assets"),
-      ]
-      for url in urls {
-        let fd = open(url.path, O_EVTONLY | O_NOFOLLOW_ANY | O_CLOEXEC)
-        guard fd >= 0 else { continue }
-        let hint = DispatchSource.makeFileSystemObjectSource(
-          fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
-        hint.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.changed = true } }
-        hint.setCancelHandler { close(fd) }
-        hint.resume()
-        listeners.append(hint)
+      let folder = db.deletingLastPathComponent()
+      let directories = [folder.path, folder.appendingPathComponent("Assets").path]
+      for path in directories {
+        listen(on: SQLiteWatch.openDirectory(path, noFollowAny: true))
       }
+      for path in SQLiteWatch.journals(for: db.path) {
+        listen(on: SQLiteWatch.openJournal(path, noFollowAny: true))
+      }
+    }
+
+    private func listen(on fd: Int32) {
+      guard fd >= 0 else { return }
+      let hint = DispatchSource.makeFileSystemObjectSource(
+        fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
+      hint.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.changed = true } }
+      hint.setCancelHandler { close(fd) }
+      hint.resume()
+      listeners.append(hint)
     }
   }
 
