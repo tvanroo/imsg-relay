@@ -48,6 +48,7 @@ extension CloudAuthorizedGrant {
 
 struct AssistantDraft: Equatable {
   var individualLocalAccess = false
+  var localPreviews: Set<MCPSource> = []
   var legacy: Set<MCPSource> = []
   var selections: [MCPSource: MCPResourceSelection] = [:]
   var catalog: MCPCatalogRevision = .expanded
@@ -66,6 +67,7 @@ struct AssistantDraft: Equatable {
   init(local identity: MCPAssistantIdentity, policy: MCPPolicySnapshot) {
     individualLocalAccess = policy.usesIndividualLocalAccess
     legacy = policy.localReadSources(for: identity)
+    localPreviews = policy.localPreviewSources(for: identity)
     selections = policy.selections(for: identity)
   }
 
@@ -148,7 +150,8 @@ struct AssistantDraft: Equatable {
   }
 
   var isValid: Bool {
-    guard catalog == .expanded || selections.isEmpty, legacy.allSatisfy({ !$0.isExpanded })
+    guard catalog == .expanded || selections.isEmpty, legacy.allSatisfy({ !$0.isExpanded }),
+      localPreviews.isSubset(of: legacy.intersection([.photos, .immich]))
     else { return false }
     return selections.keys.allSatisfy(isComplete)
   }
@@ -199,7 +202,10 @@ extension AssistantDraft {
   mutating func setAll(_ enabled: Bool, grant: CloudAuthorizedGrant?, policy: MCPPolicySnapshot) {
     guard enabled else {
       selections.removeAll()
-      if grant != nil || individualLocalAccess { legacy.removeAll() }
+      if grant != nil || individualLocalAccess {
+        legacy.removeAll()
+        localPreviews.removeAll()
+      }
       return
     }
     for source in bulkSources(grant: grant, policy: policy) {

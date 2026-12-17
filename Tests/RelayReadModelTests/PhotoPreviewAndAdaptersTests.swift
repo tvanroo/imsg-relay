@@ -368,3 +368,63 @@ extension PhotoPreviewAndAdaptersTests {
     }
   }
 }
+
+extension PhotoPreviewAndAdaptersTests {
+  @Test func localPreviewAndContactSheetAreBoundToTheGrantAtDelivery() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = MCPPolicyStore(
+      fileURL: dir.appendingPathComponent("policy.json"), individualAccessByDefault: true)
+    let first = MCPCallerKind.localAssistant(id: UUID().uuidString, catalogRevision: .expanded)
+    let second = MCPCallerKind.localAssistant(id: UUID().uuidString, catalogRevision: .expanded)
+    let a = try #require(first.identity)
+    let b = try #require(second.identity)
+    let original = try store.update {
+      $0.localAssistants = ["A": a, "B": b]
+      $0.local = [.photos, .immich]
+      try $0.setLocalReadSources([.photos, .immich], for: a, previews: [.photos])
+      try $0.setLocalReadSources([.photos, .immich], for: b, previews: [.immich])
+    }
+    let jpeg = try makeSensitiveTestJPEG(width: 128, height: 96)
+    let photo = FixturePhoto(
+      localIdentifier: "synthetic", creationDate: Date(),
+      imageDataBase64: jpeg.base64EncodedString())
+    let service = LiveReadModelService(
+      policyStore: store, fixtureBackend: InMemoryFixtureReadBackend(photos: [photo]))
+    let approved = try await service.listSources(caller: first)
+    let other = try await service.listSources(caller: second)
+    #expect(approved.filter(\.canPreview).map(\.source) == [.photos])
+    #expect(other.filter(\.canPreview).map(\.source) == [.immich])
+    let one = try await service.listItems(source: .photos, limit: 1, cursor: nil, caller: first)
+    let two = try await service.listItems(source: .photos, limit: 1, cursor: nil, caller: second)
+    let item = try #require(one.items.first)
+    let hidden = try #require(two.items.first)
+    #expect(item.hasPreview && !hidden.hasPreview)
+    let preview = try await service.previewPhoto(id: item.id, caller: first)
+    #expect(preview.bytes > 0)
+    await #expect(throws: MCPErrorPayload.previewBlocked()) {
+      try await service.previewPhoto(id: hidden.id, caller: second)
+    }
+    await #expect(throws: MCPErrorPayload.previewBlocked()) {
+      try await service.contactSheetPhotos(source: .immich, ids: nil, limit: 1, caller: first)
+    }
+    let check = service.makeReturnCheck(caller: first)
+    let writer = MCPPolicyStore(fileURL: store.fileURL)
+    let revoked = try writer.update {
+      try $0.setLocalReadSources([.photos, .immich], for: a, previews: [])
+    }
+    #expect(revoked.policyVersion == original.policyVersion)
+    #expect(revoked.preservesAccess(of: original, for: second))
+    await #expect(throws: MCPErrorPayload.consentChanged()) { try await check() }
+    await #expect(throws: MCPErrorPayload.previewBlocked()) {
+      try await service.contactSheetPhotos(source: .photos, ids: nil, limit: 1, caller: first)
+    }
+    try writer.update {
+      try $0.setLocalReadSources([.photos, .immich], for: a, previews: [.photos])
+    }
+    store.reload()
+    await #expect(throws: MCPErrorPayload.itemUnavailable()) {
+      try await service.previewPhoto(id: item.id, caller: first)
+    }
+  }
+}

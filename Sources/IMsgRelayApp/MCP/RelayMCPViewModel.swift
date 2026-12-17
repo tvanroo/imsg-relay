@@ -331,6 +331,21 @@ extension RelayMCPViewModel {
     }
   }
 
+  func disableSharedPreviews() {
+    do {
+      policy = try policyStore.update { $0.disableSharedPreviews() }
+      mcpErrorMessage = nil
+      Task {
+        await pushPolicyVersionToTunnel(policy.policyVersion)
+        await syncRemotePolicyIfBound()
+      }
+    } catch {
+      policy = policyStore.reload()
+      mcpErrorMessage =
+        "Couldn’t turn off shared previews. Check the current settings and try again."
+    }
+  }
+
   func setPhotoPreviewAllowed(_ allowed: Bool) {
     if allowed && policy.remote.isDisjoint(with: [.photos, .immich]) {
       cloudErrorMessage =
@@ -338,7 +353,7 @@ extension RelayMCPViewModel {
       return
     }
     do {
-      let updated = try policyStore.setPhotoPreviewAllowed(allowed)
+      let updated = try policyStore.setRemotePreviewAllowed(allowed)
       policy = updated
       cloudErrorMessage = nil
       Task {

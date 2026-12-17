@@ -36,7 +36,7 @@ struct CloudRemoteConsentCard: View {
         Divider()
         VStack(alignment: .leading, spacing: 4) {
           Toggle(
-            "Allow photo previews",
+            "Allow cloud photo previews",
             isOn: Binding(
               get: { mcpVM.policy.photoPreviewAllowed },
               set: { mcpVM.setPhotoPreviewAllowed($0) }
@@ -46,7 +46,9 @@ struct CloudRemoteConsentCard: View {
 
           Text(
             "Requested previews include photo details and location if available. "
-              + "Enable Photos or Immich on this Mac and in Cloud Bridge first."
+              + (canTogglePhotoPreview
+                ? "Local assistants have separate preview settings."
+                : "Enable Photos or Immich on this Mac and in Cloud Bridge first.")
           )
           .font(.caption2)
           .foregroundStyle(.secondary)

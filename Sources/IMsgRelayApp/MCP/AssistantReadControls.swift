@@ -23,13 +23,27 @@ extension AssistantDraft {
   mutating func chooseIndividualAccess(_ enabled: Bool, saved: Self) {
     guard !saved.individualLocalAccess else { return }
     individualLocalAccess = enabled
-    if !enabled { legacy = saved.legacy }
+    if !enabled {
+      legacy = saved.legacy
+      localPreviews = saved.localPreviews
+    }
   }
 
   mutating func changeRead(_ enabled: Bool, source: MCPSource, local: Bool) {
     guard !source.isExpanded else { return }
     if local { individualLocalAccess = true }
-    if enabled { legacy.insert(source) } else { legacy.remove(source) }
+    if enabled {
+      legacy.insert(source)
+    } else {
+      legacy.remove(source)
+      localPreviews.remove(source)
+    }
+  }
+
+  mutating func changeLocalPreview(_ enabled: Bool, source: MCPSource) {
+    guard legacy.contains(source), source == .photos || source == .immich else { return }
+    individualLocalAccess = true
+    if enabled { localPreviews.insert(source) } else { localPreviews.remove(source) }
   }
 
   func needsLocalConfirmation(saved: Self) -> Bool {
@@ -93,6 +107,21 @@ struct AssistantReadRow: View {
             : "Applies to this connection."
         )
         .disabled((!requested || (!available && !canRaise)) && !enabled)
+      }
+      if local && enabled && (source == .photos || source == .immich) {
+        Toggle(
+          "Include image previews",
+          isOn: Binding(
+            get: { draft.localPreviews.contains(source) },
+            set: { draft.changeLocalPreview($0, source: source) })
+        )
+        .accessibilityLabel("Include image previews from " + source.displayName)
+        .accessibilityHint("Previews can include location details.")
+        .padding(.leading, 24)
+        Text("Previews can include where a photo was taken.")
+          .font(.caption).foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.leading, 24)
       }
       if !available && canRaise && requested {
         Text(

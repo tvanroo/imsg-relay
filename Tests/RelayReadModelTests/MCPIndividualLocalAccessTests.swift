@@ -24,9 +24,9 @@ struct MCPIndividualLocalAccessTests {
     try store.update { policy in
       policy.local = legacy.union([.mail])
       policy.remote = [.messages, .photos, .mail]
-      policy.photoPreviewAllowed = true
       policy.localAssistants = ["one": a, "two": b]
     }
+    try store.setPhotoPreviewAllowed(true)
     return store
   }
 

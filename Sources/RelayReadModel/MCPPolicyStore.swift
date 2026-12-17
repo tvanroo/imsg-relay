@@ -11,7 +11,9 @@ public struct MCPPolicySnapshot: Codable, Equatable, Sendable {
   public var policyVersion: Int
   public var local: Set<MCPSource>
   public var remote: Set<MCPSource>
+  /// Cloud ceiling only. A connection also needs its own approved preview scope.
   public var photoPreviewAllowed: Bool
+  var sharedLocalPreviews: Set<MCPSource> = []
   public var sourceVersions: [String: Int]
   public var gmailFallbackActive: Bool
   public var localContentSources: Set<MCPSource>
@@ -37,6 +39,7 @@ public struct MCPPolicySnapshot: Codable, Equatable, Sendable {
     self.local = local
     self.remote = remote.intersection(local)
     self.photoPreviewAllowed = photoPreviewAllowed
+    self.sharedLocalPreviews = photoPreviewAllowed ? local.intersection(Self.imageSources) : []
     self.sourceVersions = sourceVersions
     self.gmailFallbackActive = gmailFallbackActive
     self.localContentSources = localContentSources.intersection(local).filter(\.isExpanded)
@@ -49,6 +52,7 @@ public struct MCPPolicySnapshot: Codable, Equatable, Sendable {
     case local
     case remote
     case photoPreviewAllowed
+    case previewAccess
     case sourceVersions
     case gmailFallbackActive
     case scopedAccess
@@ -87,8 +91,18 @@ public struct MCPPolicySnapshot: Codable, Equatable, Sendable {
     self.gmailFallbackActive = gmailFallback
     self.localContentSources = []
     self.remoteContentSources = []
+    let legacyPreviews = !container.contains(.previewAccess)
+    if !legacyPreviews {
+      try applyPreviewAccess(container.decode(MCPPreviewAccess.self, forKey: .previewAccess))
+    } else if previewAllowed {
+      sharedLocalPreviews = local.intersection(Self.imageSources)
+    }
     if container.contains(.scopedAccess) {
-      try apply(container.decode(MCPScopedPolicy.self, forKey: .scopedAccess))
+      try apply(
+        container.decode(MCPScopedPolicy.self, forKey: .scopedAccess),
+        legacyPreviews: legacyPreviews)
+    } else {
+      try validateIndividualReads()
     }
   }
 
@@ -101,7 +115,9 @@ public struct MCPPolicySnapshot: Codable, Equatable, Sendable {
     let projection = usesIndividualLocalAccess ? [] : MCPCatalogRevision.legacy.sources
     try c.encode(projection.filter(local.contains), forKey: .local)
     try c.encode(projection.filter(remote.contains), forKey: .remote)
-    try c.encode(photoPreviewAllowed, forKey: .photoPreviewAllowed)
+    // An older build cannot represent independent preview approvals. Fail closed there.
+    try c.encode(false, forKey: .photoPreviewAllowed)
+    try c.encode(MCPPreviewAccess(self), forKey: .previewAccess)
     try c.encode(
       usesIndividualLocalAccess
         ? [:] : sourceVersions.filter { MCPSource(rawValue: $0.key)?.isExpanded == false },
@@ -143,12 +159,11 @@ public struct MCPPolicySnapshot: Codable, Equatable, Sendable {
     for caller: MCPCallerKind,
     source: MCPSource = .photos
   ) -> Bool {
-    guard [.photos, .immich].contains(source), isAllowed(source: source, for: caller),
-      photoPreviewAllowed
-    else {
+    guard Self.imageSources.contains(source), isAllowed(source: source, for: caller) else {
       return false
     }
-    return caller.allowsPreview
+    if caller.isRemote { return photoPreviewAllowed && caller.allowsPreview }
+    return localPreviewSources(for: caller.identity).contains(source)
   }
 }
 
@@ -242,10 +257,16 @@ public final class MCPPolicyStore: MCPPolicyProviding, @unchecked Sendable {
     }
   }
 
+  /// Legacy combined setting. Shared readers receive previews only for currently
+  /// enabled image sources. Individual grants are never updated by this setter.
   @discardableResult
   public func setPhotoPreviewAllowed(_ allowed: Bool) throws -> MCPPolicySnapshot {
     try update { policy in
-      policy.photoPreviewAllowed = allowed
+      policy.setRemotePreviewAllowed(allowed)
+      if !policy.usesIndividualLocalAccess {
+        policy.sharedLocalPreviews =
+          allowed ? policy.local.intersection(MCPPolicySnapshot.imageSources) : []
+      }
     }
   }
 
@@ -272,7 +293,10 @@ public final class MCPPolicyStore: MCPPolicyProviding, @unchecked Sendable {
 
       let changedLocal = previous.local.symmetricDifference(next.local)
       let changedRemote = previous.remote.symmetricDifference(next.remote)
-      let previewChanged = previous.photoPreviewAllowed != next.photoPreviewAllowed
+      let previewChanged =
+        previous.photoPreviewAllowed != next.photoPreviewAllowed
+        || (!next.usesIndividualLocalAccess
+          && previous.sharedLocalPreviews != next.sharedLocalPreviews)
 
       try next.validate()
       var touchedSources = changedLocal.union(changedRemote)

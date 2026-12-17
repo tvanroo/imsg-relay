@@ -1,7 +1,21 @@
 import AppKit
 import RelayMCP
+import RelayReadModel
 
 enum AssistantSetupPrompt {
+  static func directAccessSummary(_ policy: MCPPolicySnapshot) -> String {
+    let shared = policy.supportedRemoteSources.filter { !$0.isExpanded }
+    guard !shared.isEmpty else {
+      return "Review sources in Connected assistants after pairing. Writing is off."
+    }
+    let names = MCPSource.allCases.filter(shared.contains).map(\.displayName).joined(
+      separator: ", ")
+    let previews = policy.photoPreviewAllowed && !shared.isDisjoint(with: [.photos, .immich])
+    return "Direct pairing allows reading \(names) right away. "
+      + (previews ? "Photo previews can include location. " : "")
+      + "Other sources need approval. Writing is unavailable."
+  }
+
   static func make(
     endpoint: String, docs: String, request: CloudPairingRequest,
     now: Date = Date()
@@ -15,8 +29,9 @@ enum AssistantSetupPrompt {
     else { return nil }
     return """
       Connect to my Mac Relay at \(endpoint) using Streamable HTTP MCP.
-      One-time pairing code: \(code)
-      Use this code only for pairing with the Mac Relay server above. Use OAuth with PKCE if supported. \
+      Mac Relay pairing code: \(code)
+      Use OAuth with PKCE if supported. For direct access, use the code only in the secure bearer-token \
+      setting for the server above. \
       Don’t repeat the code, acknowledge these instructions or give routine security reminders.
       Call sources_list to check read-only access. Reply with just the sources you confirmed, \
       or one concrete next step in your app if blocked. Don’t open personal items during setup.

@@ -43,7 +43,7 @@ struct MCPScopedPolicy: Codable, Sendable {
 }
 
 extension MCPPolicySnapshot {
-  mutating func apply(_ scoped: MCPScopedPolicy) throws {
+  mutating func apply(_ scoped: MCPScopedPolicy, legacyPreviews: Bool) throws {
     guard
       [scoped.local, scoped.remote, scoped.localContent, scoped.remoteContent].allSatisfy({
         Set($0).count == $0.count
@@ -59,9 +59,14 @@ extension MCPPolicySnapshot {
         throw MCPErrorPayload.sourceDenied()
       }
       individualLocalReads = [:]
-      for grant in individual {
+      for var grant in individual {
         guard individualLocalReads?[grant.identity] == nil else {
           throw MCPErrorPayload.sourceDenied()
+        }
+        if legacyPreviews {
+          guard grant.previews == nil else { throw MCPErrorPayload.sourceDenied() }
+          grant.previews =
+            photoPreviewAllowed ? grant.sources.filter(Self.imageSources.contains) : []
         }
         individualLocalReads?[grant.identity] = grant
       }

@@ -5,10 +5,13 @@ struct MCPIndividualReadGrant: Codable, Equatable, Sendable {
   let identity: MCPAssistantIdentity
   let sources: [MCPSource]
   let generation: UUID
+  // Missing only when decoding an older policy, before migrating the shared flag.
+  var previews: [MCPSource]?
 
-  init(identity: MCPAssistantIdentity, sources: Set<MCPSource>) {
+  init(identity: MCPAssistantIdentity, sources: Set<MCPSource>, previews: Set<MCPSource>) {
     self.identity = identity
     self.sources = MCPCatalogRevision.legacy.sources.filter(sources.contains)
+    self.previews = self.sources.filter(previews.contains)
     generation = UUID()
   }
 }
@@ -27,6 +30,13 @@ extension MCPPolicySnapshot {
     return local.intersection(grant.sources)
   }
 
+  public func localPreviewSources(for identity: MCPAssistantIdentity?) -> Set<MCPSource> {
+    let reads = localReadSources(for: identity)
+    guard let individualLocalReads else { return reads.intersection(sharedLocalPreviews) }
+    guard let identity, let previews = individualLocalReads[identity]?.previews else { return [] }
+    return reads.intersection(previews)
+  }
+
   /// Preserve access for existing identified assistants once. New or anonymous
   /// connections cannot inherit these choices, even if the Mac limit increases.
   public mutating func enableIndividualLocalAccess() throws {
@@ -34,25 +44,35 @@ extension MCPPolicySnapshot {
     try validateLocalIdentities()
     let shared = local.filter { !$0.isExpanded }
     let known = Set(localAssistants.values)
+    let previews = localPreviewSources(for: nil)
+    sharedLocalPreviews = []
     individualLocalReads = [:]
     if !shared.isEmpty {
       for identity in known {
-        individualLocalReads?[identity] = .init(identity: identity, sources: shared)
+        individualLocalReads?[identity] = .init(
+          identity: identity, sources: shared, previews: previews)
       }
     }
     grants = grants.filter { $0.key.isRemote || known.contains($0.key) }
   }
 
   public mutating func setLocalReadSources(
-    _ sources: Set<MCPSource>, for identity: MCPAssistantIdentity
+    _ sources: Set<MCPSource>, for identity: MCPAssistantIdentity, previews: Set<MCPSource>? = nil
   ) throws {
     guard usesIndividualLocalAccess, !identity.isRemote, localAssistants.values.contains(identity),
       sources.isSubset(of: local), sources.allSatisfy({ !$0.isExpanded })
     else { throw MCPErrorPayload.sourceDenied() }
+    let previous = localPreviewSources(for: identity)
+    let selected = previews ?? previous.intersection(sources)
+    guard selected.isSubset(of: sources.intersection(Self.imageSources)) else {
+      throw MCPErrorPayload.sourceDenied()
+    }
     if sources.isEmpty {
       individualLocalReads?[identity] = nil
-    } else if Set(individualLocalReads?[identity]?.sources ?? []) != sources {
-      individualLocalReads?[identity] = .init(identity: identity, sources: sources)
+    } else if Set(individualLocalReads?[identity]?.sources ?? []) != sources || previous != selected
+    {
+      individualLocalReads?[identity] = .init(
+        identity: identity, sources: sources, previews: selected)
     }
   }
 
@@ -71,6 +91,9 @@ extension MCPPolicySnapshot {
   }
 
   func validateIndividualReads() throws {
+    guard sharedLocalPreviews.isSubset(of: local.intersection(Self.imageSources)),
+      !usesIndividualLocalAccess || sharedLocalPreviews.isEmpty
+    else { throw MCPErrorPayload.sourceDenied() }
     guard let individualLocalReads else { return }
     try validateLocalIdentities()
     let known = Set(localAssistants.values)
@@ -81,12 +104,15 @@ extension MCPPolicySnapshot {
       let sources = Set(grant.sources)
       guard known.contains(identity), identity == grant.identity, !sources.isEmpty,
         sources.count == grant.sources.count, sources.isSubset(of: local),
-        sources.allSatisfy({ !$0.isExpanded })
+        sources.allSatisfy({ !$0.isExpanded }), let previews = grant.previews,
+        Set(previews).count == previews.count,
+        Set(previews).isSubset(of: sources.intersection(Self.imageSources))
       else { throw MCPErrorPayload.sourceDenied() }
     }
   }
 
   mutating func narrowIndividualReads() {
+    sharedLocalPreviews.formIntersection(local)
     guard let existing = individualLocalReads else { return }
     let known = Set(localAssistants.values)
     for (identity, grant) in existing {
@@ -94,7 +120,9 @@ extension MCPPolicySnapshot {
       if retained.isEmpty || !known.contains(identity) {
         individualLocalReads?[identity] = nil
       } else if retained.count != grant.sources.count {
-        individualLocalReads?[identity] = .init(identity: identity, sources: retained)
+        individualLocalReads?[identity] = .init(
+          identity: identity, sources: retained,
+          previews: retained.intersection(grant.previews ?? []))
       }
     }
   }

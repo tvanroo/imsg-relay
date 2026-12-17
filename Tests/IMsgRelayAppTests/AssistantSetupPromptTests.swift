@@ -20,6 +20,8 @@ struct AssistantSetupPromptTests {
     #expect(prompt.components(separatedBy: fixture).count == 2)
     #expect(prompt.contains("sources_list") && prompt.contains("Don’t repeat"))
     #expect(!prompt.contains("Never ask") && !prompt.contains("Live Mac Relay Status"))
+    #expect(!prompt.localizedCaseInsensitiveContains("one-time"))
+    #expect(prompt.contains("OAuth with PKCE") && prompt.contains("secure bearer-token"))
     #expect(make(fixture, -60) == nil)
     #expect(make("a\nbad-code") == nil && make("") == nil)
   }

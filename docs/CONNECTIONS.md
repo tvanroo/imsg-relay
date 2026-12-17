@@ -14,7 +14,9 @@ Choose a connection to see what an assistant can read and what the Mac saves els
 
 Open **Connections → Local access**, expand the source and choose **Check Setup**. **Check all setup** checks several sources without changing permissions. It skips Immich unless you select **Include a check of my Immich server**. Check that the item you want has synced to the Mac.
 
-For a new remote assistant, open **Connections → Cloud Bridge** and choose **Copy AI Prompt**. Paste the prompt only into the assistant you want to pair. It includes a single-use code. If it expires, copy a new prompt.
+For a new remote assistant, open **Connections → Cloud Bridge** and choose **Copy AI Prompt**. Paste the prompt only into the assistant you want to pair. Start setup before the countdown ends. If you miss it, copy a new prompt. With OAuth the code is exchanged during setup. A direct connection can use the same code for up to 30 days. A test drive ends access sooner. The app shows which sources a direct connection can read immediately, including whether image previews are allowed. Review other sources or revoke the connection in **Connected assistants**.
+
+**Image previews.** If an older setup shares previews, **Turn off shared previews** under **Access on this Mac** stops those images without changing cloud permissions. For a local assistant, choose **Review access** and turn on **Include image previews** under Photos or Immich. Each library has its own switch. **Enable all reads** leaves new previews off. Switching a library off removes its preview permission. In **Cloud permissions**, **Allow cloud photo previews** applies only to remote connections. Previews can include location details.
 
 | To change access for | Open |
 | --- | --- |

@@ -136,6 +136,21 @@ struct LocalMCPSourcesCard: View {
         """
       )
       .font(.callout).foregroundStyle(.secondary)
+      let previews = mcpVM.policy.localPreviewSources(for: nil)
+      if !previews.isEmpty {
+        let names = MCPSource.allCases.filter(previews.contains).map(\.displayName)
+        VStack(alignment: .leading, spacing: 5) {
+          Label("Shared image previews", systemImage: "photo")
+            .font(.headline)
+          Text(
+            "Local assistants can request images from \(names.joined(separator: ", ")). "
+              + "Previews may include location. To allow them again, use Review access for each assistant."
+          )
+          .font(.callout).foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+          Button("Turn off shared previews") { mcpVM.disableSharedPreviews() }
+        }
+      }
       SourceAccessGroups(vm: vm, mcpVM: mcpVM)
     }
   }

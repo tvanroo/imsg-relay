@@ -31,7 +31,7 @@ extension AssistantDraft {
       guard legacy.subtracting(policy.local).isSubset(of: LiveScopedReaders.supportedSources)
       else { throw MCPErrorPayload.sourceDenied() }
       policy.local.formUnion(legacy)
-      try policy.setLocalReadSources(legacy, for: identity)
+      try policy.setLocalReadSources(legacy, for: identity, previews: localPreviews)
     }
     try policy.setLocalSelections(selections, for: identity)
   }

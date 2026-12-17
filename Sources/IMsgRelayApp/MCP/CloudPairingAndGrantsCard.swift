@@ -69,11 +69,15 @@ struct CloudPairingAndGrantsCard: View {
     RelayCard(
       title: "Connect an assistant",
       subtitle:
-        "Paste the prompt into the assistant you want to connect. It includes a one-time pairing code.",
+        "Paste the prompt only into the assistant you want to connect. "
+        + "A direct connection can reuse the code for up to 30 days.",
       systemImage: "person.badge.key",
       tint: .orange
     ) {
       VStack(alignment: .leading, spacing: 12) {
+        Text(AssistantSetupPrompt.directAccessSummary(mcpVM.policy))
+          .font(.callout).foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
         HStack {
           Button(action: generateAndCopyPrompt) {
             Label(preparing ? "Preparing…" : "Copy AI Prompt", systemImage: "sparkles")
@@ -83,8 +87,9 @@ struct CloudPairingAndGrantsCard: View {
           if let message = prerequisite ?? copyIssue {
             Text(message).foregroundStyle(.secondary)
           } else if copied && mcpVM.pairingSecondsRemaining > 0 {
+            let remaining = mcpVM.pairingSecondsRemaining
             Text(
-              "Copied · Code expires in \(mcpVM.pairingSecondsRemaining / 60):\(String(format: "%02d", mcpVM.pairingSecondsRemaining % 60))"
+              "Copied · Start setup within \(remaining / 60):\(String(format: "%02d", remaining % 60))"
             )
             .monospacedDigit().foregroundStyle(.secondary)
           }
