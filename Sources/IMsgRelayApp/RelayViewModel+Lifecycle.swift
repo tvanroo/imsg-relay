@@ -38,7 +38,7 @@ extension RelayViewModel {
         authorized: photosAuthorization.canReadAssets, config: multiConfig,
         activeLimit: SystemPowerMonitor.activePauseState(for: multiConfig.throttle))
     else { return }
-    runPhotosBackfill(start: .automatic)
+    runPhotosBackfill(start: .automatic, only: photosDeferred.interrupted)
   }
 
   func setupLifecycleObservers() {
@@ -126,6 +126,7 @@ extension RelayViewModel {
       await checkAndResumeBackfillIfNeeded()
     }
     resumeThrottledPhotosIfNeeded()
+    await resumeDeferredPhotosIfNeeded()
     await refreshPipelineSnapshots()
   }
 
@@ -151,6 +152,10 @@ extension RelayViewModel {
   }
 
   func setupSupervisedPipelines() async {
+    observedPhotoAccess = photosAuthorization.canReadAssets
+    if multiConfigReadable, multiConfig.photos.liveWatchEnabled, !photosBackupPaused {
+      photosDeferred.resumeWatch(active: photoRouteIDs)
+    }
     guard let supervisor else { return }
     if let pipe = await rebuildPhotosPipelineIfConfigured() {
       await supervisor.register(pipe)
@@ -172,9 +177,12 @@ extension RelayViewModel {
     let counts = try? PhotosInventoryStore().countsSummary()
     let hasPending = (counts?.pendingCount ?? 0) + (counts?.discoveredCount ?? 0) > 0
     let needsBaseline = (counts?.totalBaseline ?? 0) == 0
-    if hasCheckpoint || shouldResume || hasPending || needsBaseline {
+    let scope = photosDeferred.launchScope(
+      active: photoRouteIDs, checkpoint: hasCheckpoint, saved: shouldResume,
+      pending: hasPending, initial: needsBaseline)
+    if !scope.isEmpty {
       appendEvent(.info, "Auto-resuming Photos baseline/backfill after launch.")
-      runPhotosBackfill(start: .automatic)
+      runPhotosBackfill(start: .automatic, only: scope)
     }
   }
 
@@ -204,7 +212,6 @@ extension RelayViewModel {
   func runPersistentHealthTick() async {
     let prevFDA = fullDiskAccessGranted
     let prevContacts = contactsAuthorized
-    let prevPhotos = photosAuthorization
 
     await refreshStatus()
     if multiConfig.messagesGmailEnabled, fullDiskAccessGranted,
@@ -229,25 +236,31 @@ extension RelayViewModel {
           pipelineID: "permissions", level: .info,
           summary: "Apple Contacts access detected (\(indexedContactHandles) handles indexed)"))
     }
-    if !prevPhotos.canReadAssets && photosAuthorization.canReadAssets {
-      lastError = nil
-      appendUnifiedEvent(
-        PipelineEvent(
-          pipelineID: "photos_archive", level: .info,
-          summary: "Apple Photos access granted — initializing Photos pipeline & observer"))
-      if !isRunningPhotosTask, !photosBackupPaused,
-        let pipe = await rebuildPhotosPipelineIfConfigured()
-      {
-        await supervisor?.register(pipe)
-        await supervisor?.startPipeline(id: pipe.id)
-        if multiConfig.photos.enabled && multiConfig.photos.liveWatchEnabled {
-          startPhotosObserverIfAuthorized(pipeline: pipe)
-          runPhotosBackfill(start: .automatic)
+    // The setup sheet and bulk checks can update photosAuthorization before
+    // refreshStatus runs. Track the last observation separately from the UI.
+    if let previous = observedPhotoAccess, previous != photosAuthorization.canReadAssets {
+      observedPhotoAccess = photosAuthorization.canReadAssets
+      if previous {
+        photosObserver?.stopObserving()
+        deferWatchedPhotos()
+      } else {
+        appendUnifiedEvent(
+          PipelineEvent(
+            pipelineID: "photos_archive", level: .info, summary: "Apple Photos access restored"))
+        if !isRunningPhotosTask, livePhotoTransfers == 0 {
+          if let pipe = await rebuildPhotosPipelineIfConfigured() {
+            startPhotosObserverIfAuthorized(pipeline: pipe)
+          }
+          await checkAndResumePhotosBackfillIfNeeded()
+        } else {
+          // A transfer owns the pipeline. Retry the grant transition after it finishes.
+          observedPhotoAccess = false
         }
       }
     }
 
     resumeThrottledPhotosIfNeeded()
+    await resumeDeferredPhotosIfNeeded()
 
     // Proactively verify/failover primary network share mount if configured
     if let primaryCfg = selectedPrimaryDestinationConfig(), !primaryCfg.shareEndpoints.isEmpty,

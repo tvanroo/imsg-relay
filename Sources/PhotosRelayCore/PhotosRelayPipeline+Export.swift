@@ -149,6 +149,9 @@ extension PhotosRelayPipeline {
       var lastOutcome: PublishOutcome?
       var attempt = 0
       while true {
+        // Staging, cleanup and the retry delay all yield to pause or stop requests.
+        try Task.checkCancellation()
+        guard !isPaused else { throw CancellationError() }
         attempt += 1
         do {
           lastOutcome = try await primaryDestination.publishRevision(
@@ -165,7 +168,7 @@ extension PhotosRelayPipeline {
             await primaryDestination.cleanupTemp(relativeAssetDir: relativeDir, intentID: intentID)
             if attempt < 3 {
               let delayNs = UInt64(retryDelaySeconds * Double(attempt) * 1_000_000_000)
-              try? await Task.sleep(nanoseconds: delayNs)
+              try await Task.sleep(nanoseconds: delayNs)
               continue
             }
             try? journal.updateState(
@@ -185,7 +188,7 @@ extension PhotosRelayPipeline {
           if case .disconnectedMidCopy = destErr, attempt < maxAttempts {
             await primaryDestination.cleanupTemp(relativeAssetDir: relativeDir, intentID: intentID)
             let delayNs = UInt64(retryDelaySeconds * Double(attempt) * 1_000_000_000)
-            try? await Task.sleep(nanoseconds: delayNs)
+            try await Task.sleep(nanoseconds: delayNs)
             continue
           }
           try? journal.updateState(
@@ -200,6 +203,7 @@ extension PhotosRelayPipeline {
           throw destErr
         } catch {
           try Task.checkCancellation()
+          noteUnavailableStorage(error, id: primaryDestination.id)
           guard !secondaryDestinations.isEmpty else { throw error }
           try journal.updateState(
             intentID: intentID, state: .failed, errorMessage: error.localizedDescription)
@@ -438,6 +442,7 @@ extension PhotosRelayPipeline {
           failCount += 1
         }
       } catch {
+        noteUnavailableStorage(error, id: dest.id)
         try? inventoryStore.recordDeliveryStatus(
           assetID: asset.localIdentifier,
           revisionName: revisionName,

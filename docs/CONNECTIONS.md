@@ -21,7 +21,11 @@ For a new remote assistant, open **Connections → Cloud Bridge** and choose **C
 | A local assistant | **Connections → Local access → Local AI clients → Review access…** |
 | A paired remote assistant | **Connections → Cloud Bridge → Connected assistants → Edit access…** or open the assistant directly in **Connections** and choose **Review access…** |
 
-**Shared sources.** Turning on Messages, Photos, Notes, Voice Memos, Contacts or Immich under **Access on this Mac** shares that source with all local clients. For remote access, also turn it on under **Cloud permissions** in Cloud Bridge. In the remote assistant’s editor, enable the requested source and choose **Save access**. Photo previews require separate permission.
+**Local assistants.** New setups use separate permissions for each assistant. Older setups may still share Messages, Photos, Notes, Voice Memos, Contacts and Immich across local clients. To give one assistant different access, open **Review access**, choose **Separate access by assistant**, review the selections and save. This change is one way. Older clients that Mac Relay cannot identify need their own setup.
+
+**Remote assistants.** Review each assistant under **Cloud Bridge**. A source must be allowed on this Mac, in Cloud permissions and for that assistant. Photo previews require separate permission.
+
+**Read and write.** Even with full content, an assistant cannot send messages, edit contacts or delete items through Mac Relay. **Allow reading** and **Allow writing** under **Flows → Routes** control where Mac Relay can copy data. They do not give an assistant permission to make changes.
 
 **Individual choices.** Safari, Call History, Mail, Podcasts, Books and Folders and vaults start **Off** for each assistant. Choose **Search only** for basic details or **Full content** for eligible text. Choose the items and categories to share, then **Save access**. Saving can raise the corresponding Mac and Cloud Bridge limits. Other assistants still need their own approval. **Enable all sources** includes eligible sources and starts new selections at **Search only** where available.
 
@@ -53,6 +57,8 @@ Restart a local assistant if prompted. For remote changes, wait for Cloud Bridge
 2. Check **Read from** on the source and **Write to** on the destination. These affect all routes for that connection. The **allows** and **accepts** switches affect only this direction. Both ends must agree.
 3. If you paused this route, choose **Resume route** when ready. Choose **Review changes**, check the other affected routes and select **Save changes**.
 4. If the account or storage needs attention, use **Edit account and scope…** or **Open settings…** on the route. For a paused photo backup, open **Flows → Edit archive flows… → Resume backup**.
+
+When a photo archive says **Waiting for storage**, reconnect the named drive or server. Mac Relay checks it again automatically. A different drive with the same name cannot replace a volume whose identity you saved. You can still pause the backup. When copying resumes, Mac Relay checks your current routes and album exclusions and skips verified copies.
 
 Once the last block clears, enabled automatic routes catch up using current filters. Manual imports still wait for you. Removing a route keeps existing copies.
 

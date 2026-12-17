@@ -5,6 +5,33 @@ import Testing
 
 @Suite("Independent Photos backups")
 struct IndependentCopiesTests {
+  @Test func wrongVolumeIsNeverWrittenAndAHealthyProbeRequiresTheSavedIdentity() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    func drive(_ uuid: String) -> AtomicFilesystemDestination {
+      AtomicFilesystemDestination(
+        id: "primary", name: "Library", rootURL: root, expectedVolumeUUID: "original",
+        volumeUUIDProvider: { _ in uuid })
+    }
+    let other = drive("different")
+    let pipe = PhotosRelayPipeline(
+      library: MockPhotosLibraryProvider(),
+      inventoryStore: try PhotosInventoryStore(path: ":memory:"),
+      journal: try PublicationJournal(path: ":memory:"),
+      stagingManager: StagingManager(rootURL: root.appendingPathComponent("stage")),
+      primaryDestination: other, config: PhotosPipelineConfig(enabled: true))
+    await #expect(
+      throws: DestinationError.wrongVolumeUUID(expected: "original", actual: "different")
+    ) {
+      _ = try await pipe.runBoundedBackfill()
+    }
+    #expect(await pipe.takeUnavailableStorage() == ["primary"])
+    await #expect(throws: DestinationError.self) { _ = try await other.checkHealth() }
+    #expect(!FileManager.default.fileExists(atPath: root.path))
+    let health = try await drive("original").checkHealth()
+    #expect(health.isReachable && health.isWritable && health.volumeUUID == "original")
+  }
+
   @Test(
     "A missing primary cannot strand another copy, and a later catch-up skips verified media",
     arguments: [false, true])
@@ -66,6 +93,8 @@ struct IndependentCopiesTests {
     }
     let initial = try await pipe.runBoundedBackfill(start: .automatic)
     #expect(try store.loadBackfillCheckpoint() == nil)
+    #expect(await pipe.takeUnavailableStorage() == [first.id])
+    #expect(await pipe.takeUnavailableStorage().isEmpty)
     #expect(initial.pendingAssets == 1)
     #expect(initial.secondaryDeliveriesSucceeded == 1)
     let revision = try #require(try store.asset(id: eligible.localIdentifier)?.currentRevisionName)
@@ -76,12 +105,14 @@ struct IndependentCopiesTests {
     #expect(try delivered(to: other.id))
     #expect(try !delivered(to: first.id))
     let repeatLive = try await pipe.processLiveChanges(localIdentifiers: [])
+    #expect(await pipe.takeUnavailableStorage() == [first.id])
     #expect(repeatLive.excludedAssets == 1)
     #expect(repeatLive.secondaryDeliveriesSucceeded == 0)
     #expect(
       try await other.readLatestPointer(relativeAssetDir: excluded.relativeArchiveDirectory) == nil)
     await fault.setSimulateSMBOffline(false)
     let recovered = try await pipe.runBoundedBackfill()
+    #expect(await pipe.takeUnavailableStorage().isEmpty)
     #expect(recovered.pendingAssets == 0)
     #expect(recovered.secondaryDeliveriesSucceeded == 0)
     #expect(try delivered(to: other.id))

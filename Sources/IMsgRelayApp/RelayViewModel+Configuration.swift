@@ -146,7 +146,7 @@ extension RelayViewModel {
       try multiConfigStore.save(updated)
       multiConfig = updated
       refreshSavedPipelines(
-        catchUpPhotos: updated.needsPhotoCatchUp(
+        catchUpPhotos: updated.photoCatchUpIDs(
           after: previous, manuallyPaused: photosBackupPaused))
       if previous.routePolicy != updated.routePolicy {
         changingGoogleSwitch = true
@@ -201,7 +201,7 @@ extension RelayViewModel {
       }
       appendEvent(.info, "Mac Relay configuration saved")
       refreshSavedPipelines(
-        catchUpPhotos: multiConfig.needsPhotoCatchUp(
+        catchUpPhotos: multiConfig.photoCatchUpIDs(
           after: previous, manuallyPaused: photosBackupPaused))
       return true
     } catch {

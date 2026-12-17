@@ -81,7 +81,11 @@ extension PhotosRelayPipeline {
       _ = try await primaryDestination.ensureArchiveIdentity()
     } catch {
       try Task.checkCancellation()
-      if let failure = error as? DestinationError { applyDestinationError(failure) }
+      if let failure = error as? DestinationError {
+        applyDestinationError(failure)
+      } else {
+        noteUnavailableStorage(error, id: primaryDestination.id)
+      }
       guard !secondaryDestinations.isEmpty else { throw error }
       emit(.warning, "Couldn’t open \(primaryDestination.name). Continuing other copies.")
       return false

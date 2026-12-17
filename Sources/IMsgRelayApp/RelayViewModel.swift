@@ -129,11 +129,16 @@ final class RelayViewModel: ObservableObject {
   var messagesPipeline: MessagesGmailPipeline?
   private(set) var photosPipeline: PhotosRelayPipeline?
   private var photosObserverToken = UUID()
+  var watchedPipeline: PhotosRelayPipeline?
   private var pipelineRefreshToken = UUID()
   private(set) var livePhotoTransfers = 0
   var inventoryUpgrade: Task<Void, Error>?
   var pendingInventoryBinding: MultiRelayConfig?
-  var photoCatchUpPending = false
+  @Published var photosDeferred = PhotosDeferredWork.load() {
+    didSet { if oldValue != photosDeferred { photosDeferred.save() } }
+  }
+  var checkingDeferredPhotos = false
+  var observedPhotoAccess: Bool?
   var photosThrottleWait = PhotosThrottleWait()
   private(set) var photosObserver: PhotosLiveObserver?
   var backfillTask: Task<Void, Never>?
@@ -205,26 +210,26 @@ extension RelayViewModel {
       photosObserver?.stopObserving()
       let token = UUID()
       photosObserverToken = token
+      watchedPipeline = pipeline
       let obs = PhotosLiveObserver { [weak self] changedIDs in
         Task { @MainActor in
           guard let self, self.photosObserverToken == token, self.photosObserver != nil,
-            !self.isRunningPhotosTask, !self.photosBackupPaused, self.multiConfig.photos.enabled,
-            self.multiConfig.photos.liveWatchEnabled
+            self.multiConfigReadable, !self.photosBackupPaused, self.multiConfig.photos.enabled,
+            self.multiConfig.photos.liveWatchEnabled, !self.photoRouteIDs.isEmpty
           else { return }
+          guard !self.isRunningPhotosTask, self.livePhotoTransfers == 0,
+            self.waitingPhotoStorage.isEmpty,
+            self.photosAuthorization.canReadAssets,
+            SystemPowerMonitor.activePauseState(for: self.multiConfig.throttle) == nil
+          else {
+            self.deferWatchedPhotos()
+            return
+          }
           self.livePhotoTransfers += 1
           defer { self.livePhotoTransfers -= 1 }
-          do {
-            let report = try await pipeline.processLiveChanges(localIdentifiers: changedIDs)
-            if report.secondaryDeliveriesFailed > 0 || report.conflictAssets > 0 {
-              self.photosBackupFailure =
-                "Check the affected copies and retry the backup to catch up."
-            } else if report.pendingAssets > 0,
-              let failure = await pipeline.healthSnapshot().errorMessage
-            {
-              self.photosBackupFailure = failure
-            }
-          } catch {
-            self.photosBackupFailure = error.localizedDescription
+          if let failure = await self.deliverWatchedPhotos(changedIDs, pipeline: pipeline) {
+            self.photosBackupFailure = failure
+            self.photosTaskMessage = "Check Photos access and your storage, then retry the backup."
           }
           await self.refreshPhotosMetricsOnly()
         }
@@ -234,16 +239,15 @@ extension RelayViewModel {
     #endif
   }
 
-  func refreshSavedPipelines(catchUpPhotos: Bool = false) {
+  func refreshSavedPipelines(catchUpPhotos: Set<String> = []) {
     photosObserver?.stopObserving()
     photosObserver = nil
+    watchedPipeline = nil
     photosObserverToken = UUID()
     let refresh = UUID()
     pipelineRefreshToken = refresh
-    if catchUpPhotos {
-      photoCatchUpPending = true
-      UserDefaults.standard.set(true, forKey: "photosBackfillShouldResume")
-    }
+    photosDeferred.prune(using: multiConfig)
+    photosDeferred.deferLive(catchUpPhotos)
     Task {
       guard pipelineRefreshToken == refresh else { return }
       if isRunningPhotosTask, let activePipe = photosPipeline {
@@ -257,11 +261,7 @@ extension RelayViewModel {
       {
         startPhotosObserverIfAuthorized(pipeline: pipe)
       }
-      if photoCatchUpPending, multiConfig.photos.liveWatchEnabled, !photosBackupPaused,
-        photosAuthorization.canReadAssets
-      {
-        runPhotosBackfill(start: .automatic)
-      }
+      await resumeDeferredPhotosIfNeeded()
       await refreshPhotosMetricsOnly()
       await refreshPipelineSnapshots()
     }
@@ -269,10 +269,13 @@ extension RelayViewModel {
 
   // MARK: - Photos & Multi-Destination Actions
 
-  func rebuildPhotosPipelineIfConfigured() async -> PhotosRelayPipeline? {
+  func rebuildPhotosPipelineIfConfigured(only scope: Set<String>? = nil) async
+    -> PhotosRelayPipeline?
+  {
     var available: [(DestinationConfig, any ArchiveDestination)] = []
     var unavailable: [String] = []
     for config in multiConfig.activeDestinations(for: .photos) {
+      guard scope?.contains(config.id) != false else { continue }
       do {
         available.append((config, try makeDestination(from: config)))
       } catch {
@@ -376,15 +379,17 @@ extension RelayViewModel {
     }
   }
 
-  func runPhotosBackfill(start: PhotosBackfillStart = .userInitiated) {
-    guard !isRunningPhotosTask, multiConfig.photos.enabled,
-      start == .userInitiated || !photosBackupPaused,
-      multiConfig.activeDestinations(for: .photos).first != nil
+  func runPhotosBackfill(
+    start: PhotosBackfillStart = .userInitiated, only scope: Set<String>? = nil
+  ) {
+    let targets = scope.map { photoRouteIDs.intersection($0) } ?? photoRouteIDs
+    guard multiConfigReadable, !isRunningPhotosTask, livePhotoTransfers == 0, !targets.isEmpty,
+      start == .userInitiated || !photosBackupPaused
     else { return }
     isRunningPhotosTask = true
     isRunningPhotosBackup = true
     photosThrottleWait = PhotosThrottleWait()
-    photoCatchUpPending = false
+    photosDeferred.begin(targets)
     photosRecoveryRequired = false
     photosBackupFailure = nil
     photosProgress = nil
@@ -402,7 +407,7 @@ extension RelayViewModel {
         photosTask = nil
       }
       await refreshPipelineSnapshots()
-      guard let pipe = await rebuildPhotosPipelineIfConfigured() else {
+      guard let pipe = await rebuildPhotosPipelineIfConfigured(only: targets) else {
         photosBackupFailure = "Check that your primary storage is set up and available."
         photosTaskMessage = "Couldn’t open the archive."
         photosPipelineState = .idle
@@ -411,6 +416,9 @@ extension RelayViewModel {
       }
       do {
         try Task.checkCancellation()
+        if targets == photoRouteIDs, watchedPipeline !== pipe, multiConfig.photos.liveWatchEnabled {
+          startPhotosObserverIfAuthorized(pipeline: pipe)
+        }
         await pipe.setUserPaused(false)
         let report = try await pipe.runBoundedBackfill(
           batchSize: multiConfig.photos.batchSize, start: start)
@@ -418,6 +426,7 @@ extension RelayViewModel {
         lastReconciliationReport = try await pipe.generateReconciliationReport(
           writeReportFile: true)
         let snap = await pipe.healthSnapshot()
+        let offline = await pipe.takeUnavailableStorage()
         try Task.checkCancellation()
         photosThrottleWait = PhotosThrottleWait(afterBackfill: snap.state)
         photosPipelineState = snap.state
@@ -425,12 +434,15 @@ extension RelayViewModel {
           photosTaskMessage =
             "\(snap.state.displayLabel): created=\(report.revisionsCreated), remaining pending will auto-resume."
         } else {
-          if report.secondaryDeliveriesFailed > 0 {
+          photosDeferred.finish(
+            unavailable: report.pendingAssets > 0 || report.secondaryDeliveriesFailed > 0
+              ? offline : [])
+          if report.secondaryDeliveriesFailed > 0 && offline.isEmpty {
             photosBackupFailure =
               "An additional copy failed. Retry to catch up without repeating completed copies."
           } else if report.conflictAssets > 0 {
             photosBackupFailure = "Check the conflicting copies before retrying."
-          } else if report.pendingAssets > 0, let failure = snap.errorMessage {
+          } else if report.pendingAssets > 0, offline.isEmpty, let failure = snap.errorMessage {
             photosBackupFailure = failure
           } else if report.pendingAssets == 0, photosBackupFailure == nil {
             UserDefaults.standard.set(false, forKey: "photosBackfillShouldResume")
@@ -456,11 +468,16 @@ extension RelayViewModel {
         await refreshPhotosMetricsOnly()
         await refreshPipelineSnapshots()
       } catch {
-        photosBackupFailure = error.localizedDescription
+        let offline = await pipe.takeUnavailableStorage()
+        guard !Task.isCancelled, !photosBackupPaused else { return }
+        if !offline.isEmpty { photosDeferred.finish(unavailable: offline) }
+        photosBackupFailure = offline.isEmpty ? error.localizedDescription : nil
         photosProgress = nil
-        photosPipelineState = .error
+        photosPipelineState = offline.isEmpty ? .error : .destinationOffline
         photosTaskMessage =
-          "Check Photos access and your archive connection, then retry the backup."
+          offline.isEmpty
+          ? "Check Photos access and your archive connection, then retry the backup."
+          : "Reconnect your storage. Backup will resume automatically."
         appendEvent(.warning, photosTaskMessage)
         await refreshPhotosMetricsOnly()
         await refreshPipelineSnapshots()

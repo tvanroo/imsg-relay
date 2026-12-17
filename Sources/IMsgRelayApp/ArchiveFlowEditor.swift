@@ -244,6 +244,14 @@ struct PhotosBackupStatus: View {
           Text("Allow Mac Relay to read Apple Photos to continue the backup.")
           Button("Grant Photos Access") { vm.requestPhotosPermission() }
           Button("Open Photos Settings") { vm.openPhotosSettings() }
+        } else if !vm.photosBackupPaused, !vm.waitingPhotoStorage.isEmpty {
+          let names = vm.multiConfig.destinations.filter { vm.waitingPhotoStorage.contains($0.id) }
+            .map { vm.multiConfig.storageLabel($0) }.joined(separator: ", ")
+          Label("Waiting for storage", systemImage: "externaldrive.badge.exclamationmark")
+            .font(.headline)
+          Text("Reconnect \(names). Mac Relay will catch up automatically.")
+            .fixedSize(horizontal: false, vertical: true)
+          Button("Pause backup") { vm.pausePhotosPipeline() }.disabled(vm.isRunningPhotosTask)
         } else if vm.photosBackupPaused || vm.photosBackupFailure != nil {
           Label(
             vm.photosBackupPaused ? "Backup paused" : "Backup couldn’t finish",

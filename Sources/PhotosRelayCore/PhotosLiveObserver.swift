@@ -41,32 +41,29 @@ import Foundation
     }
 
     public func photoLibraryDidChange(_ changeInstance: PHChange) {
-      var changedIDs: Set<String> = []
-      var hasDeletions = false
-
-      lock.lock()
-      if let currentFetch = fetchResult,
-        let details = changeInstance.changeDetails(for: currentFetch)
-      {
+      let identifiers = lock.withLock { () -> [String]? in
+        guard let currentFetch = fetchResult,
+          let details = changeInstance.changeDetails(for: currentFetch)
+        else { return nil }
         fetchResult = details.fetchResultAfterChanges
-        for obj in details.insertedObjects {
-          changedIDs.insert(obj.localIdentifier)
-        }
-        for obj in details.changedObjects {
-          changedIDs.insert(obj.localIdentifier)
-        }
-        if !details.removedObjects.isEmpty {
-          hasDeletions = true
-        }
+        return Self.changedIdentifiers(
+          incremental: details.hasIncrementalChanges,
+          removed: !details.removedObjects.isEmpty,
+          inserted: details.insertedObjects.map(\.localIdentifier),
+          updated: details.changedObjects.map(\.localIdentifier))
       }
-      lock.unlock()
+      if let identifiers { onChangedIdentifiers(identifiers) }
+    }
 
-      if hasDeletions {
-        // Empty array signals full inventory reconciliation for deletions
-        onChangedIdentifiers([])
-      } else if !changedIDs.isEmpty {
-        onChangedIdentifiers(Array(changedIDs).sorted())
-      }
+    /// PhotoKit only supplies meaningful object lists for incremental changes.
+    /// An empty list asks the pipeline to reconcile everything. Nil skips a no-op.
+    static func changedIdentifiers(
+      incremental: Bool, removed: @autoclosure () -> Bool,
+      inserted: @autoclosure () -> [String], updated: @autoclosure () -> [String]
+    ) -> [String]? {
+      guard incremental, !removed() else { return [] }
+      let identifiers = Set(inserted()).union(updated())
+      return identifiers.isEmpty ? nil : identifiers.sorted()
     }
   }
 #else

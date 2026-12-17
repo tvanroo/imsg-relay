@@ -12,14 +12,39 @@ import SwiftUI
 #endif
 
 extension RelayViewModel {
+  func deliverWatchedPhotos(_ ids: [String], pipeline: PhotosRelayPipeline) async -> String? {
+    var failure: String?
+    do {
+      let report = try await pipeline.processLiveChanges(localIdentifiers: ids)
+      if report.secondaryDeliveriesFailed > 0 || report.conflictAssets > 0 {
+        failure = "Check the affected copies and retry the backup to catch up."
+      } else if report.pendingAssets > 0 {
+        failure = await pipeline.healthSnapshot().errorMessage
+      }
+    } catch {
+      failure = error.localizedDescription
+    }
+    let unavailable = await pipeline.takeUnavailableStorage()
+    guard !photosBackupPaused else { return nil }
+    if !unavailable.isEmpty {
+      photosDeferred.liveOffline.formUnion(unavailable.intersection(photoRouteIDs))
+      photosDeferred.legacy = false
+      return nil
+    }
+    return failure
+  }
+
   func pausePhotosPipeline() {
     photosThrottleWait = PhotosThrottleWait()
-    photoCatchUpPending = false
+    photosDeferred = PhotosDeferredWork()
     isPhotosPaused = true
     UserDefaults.standard.set(true, forKey: "photosBackfillUserPaused")
     UserDefaults.standard.set(false, forKey: "photosBackfillShouldResume")
     photosPipelineState = .paused
     photosTaskMessage = "Paused by user (checkpoint preserved)"
+    if let watcher = watchedPipeline, watcher !== photosPipeline {
+      Task { await watcher.setUserPaused(true) }
+    }
     if let pipe = photosPipeline {
       Task {
         await pipe.setUserPaused(true)
@@ -43,10 +68,11 @@ extension RelayViewModel {
   }
 
   func cancelPhotosTask() {
-    photosThrottleWait = PhotosThrottleWait()
-    isPhotosPaused = false
     photosTask?.cancel()
     if isRunningPhotosBackup {
+      photosThrottleWait = PhotosThrottleWait()
+      photosDeferred = PhotosDeferredWork(stopped: true)
+      isPhotosPaused = false
       UserDefaults.standard.set(false, forKey: "photosBackfillShouldResume")
       try? PhotosInventoryStore().clearBackfillCheckpoint()
     }

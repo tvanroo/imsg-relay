@@ -376,10 +376,17 @@ extension ConnectionHub {
     if !config.hasCompatiblePrimary(for: source) { return "Primary unavailable" }
     if source != .photos { return "Manual" }
     if vm.photosBackupPaused { return "Paused" }
-    if vm.isRunningPhotosBackup { return "Backing up" }
+    if vm.waitingPhotoStorage.contains(dest.id) { return "Check storage" }
+    if vm.isRunningPhotosBackup && vm.photosDeferred.interrupted.contains(dest.id) {
+      return "Backing up"
+    }
     if vm.photosBackupFailure != nil { return "Check Photos" }
     if !vm.photosAuthorization.canReadAssets { return "Needs access" }
-    if let issue = vm.photosPipelineState.backupInterruption { return issue.badge }
+    if let issue = vm.photosPipelineState.backupInterruption,
+      vm.photosPipelineState != .destinationOffline || vm.waitingPhotoStorage.isEmpty
+    {
+      return issue.badge
+    }
     return vm.multiConfig.photos.liveWatchEnabled ? "Watch enabled" : "Manual"
   }
 

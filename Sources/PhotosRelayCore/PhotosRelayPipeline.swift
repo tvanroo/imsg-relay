@@ -128,6 +128,31 @@ public actor PhotosRelayPipeline: ManagedPipeline {
   private(set) var isPaused = false
   var wasCloudDiskThrottled = false
   var activeLiveCount = 0
+  var unavailableStorage: Set<String> = []
+
+  /// Only retry a transport interruption. The expected volume must pass the identity check. Bad credentials,
+  /// conflicts and unsupported files need a user decision or different input.
+  func noteUnavailableStorage(_ error: Error, id: String) {
+    switch error {
+    case DestinationError.offline, DestinationError.disconnectedMidCopy,
+      DestinationError.unmountedStub,
+      DestinationError.wrongVolumeUUID:
+      unavailableStorage.insert(id)
+    case let error as URLError
+    where [
+      .notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost,
+      .cannotConnectToHost,
+    ].contains(error.code):
+      unavailableStorage.insert(id)
+    default: break
+    }
+  }
+
+  public func takeUnavailableStorage() -> Set<String> {
+    defer { unavailableStorage.removeAll() }
+    return unavailableStorage
+  }
+
   private(set) var retryDelaySeconds: TimeInterval = 0.2
   var activeOperation: String?
   private var liveProcessedCount: Int?
@@ -316,6 +341,7 @@ extension PhotosRelayPipeline {
   }
 
   func applyDestinationError(_ err: DestinationError) {
+    noteUnavailableStorage(err, id: primaryDestination.id)
     switch err {
     case .httpError(let code, _) where code == 401 || code == 403:
       state = .error

@@ -206,12 +206,18 @@ extension MultiRelayConfig {
   /// Compare against the last saved settings. New routes do not implicitly
   /// opt into historical imports. Only previously selected live copies resume.
   public func needsPhotoCatchUp(after previous: MultiRelayConfig, manuallyPaused: Bool) -> Bool {
-    guard !manuallyPaused, photos.liveWatchEnabled else { return false }
+    !photoCatchUpIDs(after: previous, manuallyPaused: manuallyPaused).isEmpty
+  }
+
+  public func photoCatchUpIDs(after previous: MultiRelayConfig, manuallyPaused: Bool) -> Set<String>
+  {
+    guard !manuallyPaused, photos.liveWatchEnabled else { return [] }
     let old = Set(previous.activeDestinations(for: .photos).map(\.id))
-    return activeDestinations(for: .photos).contains { destination in
-      previous.routes(.photos, to: destination.id)
-        && (!old.contains(destination.id) || !previous.photos.liveWatchEnabled)
-    }
+    return Set(
+      activeDestinations(for: .photos).filter { destination in
+        previous.routes(.photos, to: destination.id)
+          && (!old.contains(destination.id) || !previous.photos.liveWatchEnabled)
+      }.map(\.id))
   }
 
   public var hasAmbiguousStorageIDs: Bool {
