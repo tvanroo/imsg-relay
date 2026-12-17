@@ -76,6 +76,7 @@ public final class MCPStdioTransport: @unchecked Sendable {
     }
   }
 
+  private let dedicated: Bool
   private let server: MCPServer
   private let inputHandle: FileHandle
   private let output: MCPStdioOutput
@@ -91,8 +92,10 @@ public final class MCPStdioTransport: @unchecked Sendable {
     errorHandle: FileHandle = .standardError,
     verbose: Bool = false,
     maxConcurrentRequests: Int = 4,
-    maxLineBytes: Int = 2 * 1024 * 1024
+    maxLineBytes: Int = 2 * 1024 * 1024,
+    dedicated: Bool = true
   ) {
+    self.dedicated = dedicated
     self.server = server
     self.inputHandle = inputHandle
     self.output = MCPStdioOutput(handle: outputHandle)
@@ -104,6 +107,18 @@ public final class MCPStdioTransport: @unchecked Sendable {
 
   public func run() async {
     logDiagnostic("mcp stdio transport started")
+    var monitor: Task<Void, Never>?
+    if dedicated, await server.startLocalNotifications() {
+      monitor = Task { [server, output] in
+        let signal = Data(#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#.utf8)
+        while !Task.isCancelled {
+          do { try await Task.sleep(for: .seconds(2)) } catch { return }
+          if await server.localAccessChanged() {
+            await output.write(MCPStdioReply(signal))
+          }
+        }
+      }
+    }
     let stream = makeLineStream(inputFD: inputHandle.fileDescriptor, maxLineBytes: maxLineBytes)
 
     await withTaskGroup(of: Void.self) { group in
@@ -152,6 +167,9 @@ public final class MCPStdioTransport: @unchecked Sendable {
       await group.waitForAll()
     }
 
+    monitor?.cancel()
+    await monitor?.value
+    if monitor != nil { await server.stopLocalNotifications() }
     logDiagnostic("mcp stdio transport stopped")
   }
 }

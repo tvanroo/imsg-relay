@@ -91,7 +91,7 @@ struct CloudAssistantAccess {
   var summary: String {
     guard canEdit else { return state == .expired ? dateLabel : "Unavailable" }
     let count = allowed.count == 1 ? "1 source" : "\(allowed.count) sources"
-    let reads = allowed.isEmpty ? "No sources shared" : "Read only · " + count
+    let reads = allowed.isEmpty ? "No sources shared" : "Can read " + count
     return [messagingLabel, reads, dateLabel].compactMap { $0 }.joined(separator: " · ")
   }
 

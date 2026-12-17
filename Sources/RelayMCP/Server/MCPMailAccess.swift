@@ -59,6 +59,13 @@ struct MCPMailAccess: Sendable {
       incoming: cloud?.canReceiveMail == false ? [] : permitted.filter { $0.recipient == identity })
   }
 
+  var routeGeneration: UInt64 { get async { await store.routeGeneration } }
+
+  func visibleRoutes(for caller: MCPCallerKind) async -> Set<UUID> {
+    guard let access = try? await access(for: caller) else { return [] }
+    return Set((access.outgoing + access.incoming).map(\.id))
+  }
+
   func descriptors(for caller: MCPCallerKind) async -> [MCPJSONValue] {
     guard let access = try? await access(for: caller) else { return [] }
     return MCPAssistantMailTool.allCases.compactMap { tool in

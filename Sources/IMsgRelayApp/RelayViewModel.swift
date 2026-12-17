@@ -115,7 +115,7 @@ final class RelayViewModel: ObservableObject {
   @Published var isRunningAdditionalSources: Bool = false
   @Published var additionalSourcesResult: String? = nil
   @Published var additionalSourcesVerifiedCounts: [PipelineKind: Int] = [:]
-  @Published var localNetworkStatus: LocalNetworkPermissionState = .unknown
+  @Published var localNetworkCheck = LocalNetworkCheck()
   @Published var lastHealthCheckAt: Date? = nil
   @Published var isBootstrappingPermissions: Bool = false
 

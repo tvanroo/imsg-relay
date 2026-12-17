@@ -256,6 +256,23 @@ struct PairingReviewTests {
     }
   }
 
+  @Test func nativeCallbackNamesTheBrowserDeviceWithoutTrustingAClientName() async throws {
+    try await withModel { model in
+      let tunnel = try #require(model.activeTunnelID)
+      let request = CloudPairingRequest(
+        requestId: "native", pairCode: "", clientId: "Codex", origin: "http://127.0.0.1:49152",
+        requestedSources: [], requestsPhotoPreview: false, expiresAt: Date().addingTimeInterval(120)
+      )
+      model.handleIncomingPairRequest(request, for: tunnel)
+      let review = try #require(model.incomingReview)
+      #expect(
+        review.originCaption
+          == "Local app on the device running your browser. App identity unverified.")
+      #expect(review.request.origin == request.origin)
+      #expect(model.grants.isEmpty)
+    }
+  }
+
   @Test func onlyExactGoogleOriginGetsAccountLinkingCaption() async throws {
     _ = NSApplication.shared
     let panel = PairingReviewPanel { _ in }

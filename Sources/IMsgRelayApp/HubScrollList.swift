@@ -26,6 +26,10 @@ struct HubScrollList<Content: View>: View {
   @Binding var position: String?
   var query = ""
   var scope: HubScope = .all
+  var groupByScope = true
+  private var entries: [HubListEntry] {
+    groupByScope ? HubListEntry.grouped(rows) : rows.map(HubListEntry.item)
+  }
   @ViewBuilder let content: (HubListEntry) -> Content
 
   // Persist only the first visible row when leaving, not a pixel offset or every scroll event.
@@ -35,7 +39,7 @@ struct HubScrollList<Content: View>: View {
     ScrollViewReader { proxy in
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 8) {
-          ForEach(HubListEntry.grouped(rows)) { entry in
+          ForEach(entries) { entry in
             content(entry)
               .id(entry.id)
               .background {
@@ -62,7 +66,7 @@ struct HubScrollList<Content: View>: View {
   }
 
   private func showFirst(in proxy: ScrollViewProxy) {
-    if let id = HubListEntry.grouped(rows).first?.id {
+    if let id = entries.first?.id {
       proxy.scrollTo(id, anchor: .top)
     }
   }

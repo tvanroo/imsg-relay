@@ -117,7 +117,7 @@ struct SourceReadinessSelectionCheck: View {
 }
 
 extension SourceReadinessProbe {
-  /// Runs only on explicit local request. No cloud call, search text, persistent cursor or copied content.
+  /// Runs only on explicit local request. No cloud call, user query, persistent cursor or copied content.
   static func sample(
     reader: any MCPScopedSourceReading, source: MCPSource, selection: MCPResourceSelection,
     contactsAllowed: Bool = false, kind: SourceSampleKind = .item
@@ -125,17 +125,31 @@ extension SourceReadinessProbe {
     guard source.isExpanded, !selection.resourceIDs.isEmpty else {
       return SourceReadiness(.configure, "Save a selection first.")
     }
+    if kind == .voicemail {
+      guard source == .callHistory, selection.resourceIDs == ["phone"],
+        selection.fields == ["incoming", "voicemail"], selection.canReadContent
+      else {
+        return SourceReadiness(.configure, "Review saved Phone and voicemail access first.")
+      }
+    }
     do {
       try Task.checkCancellation()
       let status = await reader.status(for: selection)
       if let problem = SourceReadiness.access(status, source: source) { return problem }
       let request = MCPScopedReadRequest(
         source: source, selection: selection,
-        contactsAllowed: false, limit: 1)
+        contactsAllowed: false, query: kind == .voicemail ? "voicemail" : nil, limit: 1)
       try request.checkDeadline()
-      let page = try await reader.page(request)
+      var page = try await reader.page(request)
+      if kind == .voicemail {
+        page = try await voicemailSamplePage(reader: reader, request: request, firstPage: page)
+      }
       try request.checkDeadline()
       guard let first = page.records.first else {
+        if kind == .voicemail {
+          return SourceReadiness(
+            .empty, "No linked voicemail appeared in recent calls. Check for voicemail in Phone.")
+        }
         return SourceReadiness(
           .empty,
           "No eligible item appeared in this sample. Check the saved selection and local sync.")
@@ -205,6 +219,24 @@ extension SourceReadinessProbe {
     }
   }
 
+  // The call reader searches the linked voicemail label in windows of 25 calls.
+  // Scan at most four windows within the original deadline and open just one match.
+  private static func voicemailSamplePage(
+    reader: any MCPScopedSourceReading, request: MCPScopedReadRequest, firstPage: MCPScopedPage
+  ) async throws -> MCPScopedPage {
+    var page = firstPage
+    for _ in 1..<4 {
+      guard page.records.isEmpty, let cursor = page.nextCursor else { break }
+      try request.checkDeadline()
+      let next = MCPScopedReadRequest(
+        source: request.source, selection: request.selection, query: request.query,
+        cursor: cursor, snapshot: firstPage.snapshot, limit: 1, deadline: request.deadline)
+      page = try await reader.page(next)
+      guard page.snapshot == firstPage.snapshot else { throw ReaderError.busy }
+    }
+    return page
+  }
+
   private static func describe(
     _ record: NormalizedSourceRecord, selection: MCPResourceSelection, kind: SourceSampleKind
   ) -> SourceReadiness {
@@ -244,7 +276,12 @@ extension SourceReadinessProbe {
       return SourceReadiness(
         .limited, "Book metadata is available. No annotation was confirmed for this sample.")
     case .callHistory(_, _, _, _, _, let voicemail) where selection.fields.contains("voicemail"):
-      return content(voicemail?.isEmpty == false, name: "Voicemail text")
+      // A pending Whisper job may still have an Apple transcript in the same field.
+      let text = voicemail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      if text == "Whisper transcription pending" {
+        return SourceReadiness(.limited, "Voicemail transcription is pending. Check again later.")
+      }
+      return content(text.rangeOfCharacter(from: .alphanumerics) != nil, name: "Voicemail text")
     case .podcasts(_, _, _, _, _, let text) where selection.fields.contains("transcripts"):
       return content(text?.isEmpty == false, name: "Cached transcript")
     case .folders(_, let text, _):

@@ -88,7 +88,8 @@ struct AssistantDirectory: View {
   }
 
   var body: some View {
-    let visible = Self.filtered(rows, scope: scope, query: query, roles: roles)
+    let visible = Self.filtered(rows, scope: .all, query: query, roles: roles)
+      .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     VStack(alignment: .leading, spacing: 14) {
       RelayPageHeader(
         title: "AI Assistants",
@@ -103,11 +104,6 @@ struct AssistantDirectory: View {
       }
       if let browserStep { BrowserPairingNotice(step: browserStep) }
       HStack {
-        Picker("Show assistants", selection: $scope) {
-          ForEach([HubScope.all, .local, .cloud], id: \.self) { group in
-            Text(group.rawValue).tag(group)
-          }
-        }.pickerStyle(.segmented).labelsHidden().fixedSize()
         TextField("Search assistants", text: $query).textFieldStyle(.roundedBorder)
           .frame(maxWidth: 245)
       }
@@ -132,7 +128,9 @@ struct AssistantDirectory: View {
           }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
-        HubScrollList(rows: visible, position: $position, query: query, scope: scope) { entry in
+        HubScrollList(
+          rows: visible, position: $position, query: query, scope: .all, groupByScope: false
+        ) { entry in
           switch entry {
           case .header(let group, let count):
             HStack {

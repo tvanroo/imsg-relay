@@ -44,10 +44,11 @@ extension SourceSetupGuide {
     """
   static let step15 =
     """
-    OAuth has a separate approval step in the browser. If your browser asks for a pairing code, enter the code \
-    from the prompt there. Check the request in Mac Relay. If you started it, check that the assistant’s address \
-    matches and choose Confirm Mac. Return to the browser to choose what to share and select Connect for your Mac. \
-    A compatible assistant can save and refresh this sign-in.
+    OAuth requires separate approval in the browser. Keep it open for both steps. If it asks for a pairing code, \
+    enter the code from the prompt there. Step 1. In the small Mac Relay window, check that you started the \
+    request and the assistant’s address matches the browser. Choose Confirm Mac. This alone grants no access. Step \
+    2. Return to the browser, choose what to share and select Connect for your Mac. Check that the assistant \
+    appears in AI Assistants with the access you chose. A compatible assistant can save and refresh this sign-in.
     """
   static let step16 =
     """

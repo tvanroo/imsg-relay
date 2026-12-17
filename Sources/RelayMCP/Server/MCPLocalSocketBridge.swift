@@ -287,7 +287,7 @@ public final class MCPLocalSocketServer: @unchecked Sendable {
         let transport = MCPStdioTransport(
           server: server,
           inputHandle: readHandle,
-          outputHandle: writeHandle
+          outputHandle: writeHandle, dedicated: isLauncher
         )
         await transport.run()
       }

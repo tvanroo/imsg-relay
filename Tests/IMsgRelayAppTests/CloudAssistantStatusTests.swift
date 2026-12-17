@@ -74,8 +74,8 @@ struct CloudAssistantStatusTests {
     }
     #expect(mixed.allowed == [.messages])
     #expect(mixed.status(for: .messages) == "Read only")
-    #expect(mixed.summary.hasPrefix("Read only · 1 source · "))
-    #expect(mixed.matches("read only"))
+    #expect(mixed.summary.hasPrefix("Can read 1 source · "))
+    #expect(mixed.matches("can read"))
     #expect(pending.allowed.isEmpty)
     #expect(pending.summary.hasPrefix("No sources shared · "))
     #expect(!pending.matches("read only"))
@@ -93,7 +93,7 @@ struct CloudAssistantStatusTests {
         connection, sources: "No sources", bridge: "Connected", flows: flows)
       #expect(row.title == grant.connectionLabel)
       #expect(row.destination == nil)
-      #expect(row.detail == connection.summary)
+      #expect(row.detail == "Cloud Bridge · " + connection.summary)
       #expect(row.guidance == connection.guidance)
       #expect(!row.matches("Read only"))
       #expect(!row.matches("Connected"))
@@ -102,7 +102,8 @@ struct CloudAssistantStatusTests {
       access(fixture(pending: true), policy: policy),
       sources: "Messages", bridge: "Connected", flows: flows)
     #expect(partial.matches("Messages"))
-    #expect(partial.matches("Read only"))
+    #expect(partial.matches(flows ? "Source access" : "Can read"))
+    #expect(!partial.matches("Read only"))
     #expect(partial.matches("Needs review"))
     #expect((partial.destination != nil) == flows)
     let blocked = HubRow.localAssistant(
@@ -114,7 +115,8 @@ struct CloudAssistantStatusTests {
     let local = HubRow.localAssistant(
       id: "local", name: "Assistant", installed: true, sources: "Notes", flows: flows)
     #expect(local.matches("Notes"))
-    #expect(local.matches("Read only"))
+    #expect(local.matches(flows ? "Source access" : "Can read"))
+    #expect(!local.matches("Read only"))
     #expect((local.destination != nil) == flows)
   }
 
@@ -122,8 +124,8 @@ struct CloudAssistantStatusTests {
     let grant = fixture(sources: [.messages, .contacts])
     let both = MCPPolicySnapshot(local: grant.sources, remote: grant.sources)
     let one = MCPPolicySnapshot(local: grant.sources, remote: [.contacts])
-    #expect(access(grant, policy: both).summary.hasPrefix("Read only · 2 sources · "))
-    #expect(access(grant, policy: one).summary.hasPrefix("Read only · 1 source · "))
+    #expect(access(grant, policy: both).summary.hasPrefix("Can read 2 sources · "))
+    #expect(access(grant, policy: one).summary.hasPrefix("Can read 1 source · "))
   }
 
   @Test func loweringACeilingDoesNotBlockReviewOfAnotherSource() {

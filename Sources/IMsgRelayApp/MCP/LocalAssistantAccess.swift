@@ -27,7 +27,7 @@ struct LocalAssistantAccess: View {
     let names = MCPSource.allCases.filter(sources.contains).map {
       shared && !$0.isExpanded ? $0.displayName + " (shared)" : $0.displayName
     }
-    return "Read only · " + names.joined(separator: ", ")
+    return "Can read " + names.joined(separator: ", ")
   }
 
   private var localAccess: some View {

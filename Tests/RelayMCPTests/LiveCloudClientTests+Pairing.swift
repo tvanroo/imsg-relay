@@ -7,6 +7,23 @@ import Testing
 @testable import RelayMCP
 
 extension LiveCloudClientTests {
+  @Test func onlyExactNativeLoopbackOriginsAreAccepted() {
+    for port in [1024, 8192, 49152, 65535] {
+      #expect(CloudTunnelClient.isNativePairingOrigin("http://127.0.0.1:\(port)"))
+    }
+    for origin in [
+      "http://127.0.0.1", "http://127.0.0.1:", "http://127.0.0.1:1023",
+      "http://127.0.0.1:65536", "http://127.0.0.1:01024", "http://127.0.0.1:+1024",
+      "http://127.0.0.1:1_024", "http://127.0.0.1:１０２４", "http://127.0.0.1:1234\n",
+      "http://127.0.0.1:1234/", "http://127.0.0.1:1234/callback", "http://127.0.0.1:1234?",
+      "http://127.0.0.1:1234#fragment", "http://user@127.0.0.1:1234", "http://127.0.0.1:1234@host",
+      "http://127.0.0.2:1234", "http://127.1:1234", "http://localhost:1234",
+      "http://[::1]:1234", "http://127.0.0.1.example:1234", "HTTP://127.0.0.1:1234",
+    ] {
+      #expect(!CloudTunnelClient.isNativePairingOrigin(origin))
+    }
+  }
+
   @Test("Only current, consistent encrypted OAuth requests reach consent without credentials")
   func pairingConsentBoundary() async throws {
     let dir = try tempDir("pairing")
@@ -52,6 +69,8 @@ extension LiveCloudClientTests {
       ["expires": .int(expiry - 1)], ["expires": .int(expiry + 1)],
       ["clientId": .string("")], ["clientId": .string("c1\nspoof")],
       ["origin": .string("")], ["origin": .string("http://assistant.example")],
+      ["origin": .string("http://127.0.0.1:1023")],
+      ["origin": .string("http://127.0.0.1:1024/callback")],
       ["origin": .string("https://assistant.example@other.example")],
       ["origin": .string("https://assistant.example/?code=fixture")],
       ["origin": .string("https://assistant.example\u{202E}")],
@@ -60,6 +79,9 @@ extension LiveCloudClientTests {
     ] {
       try await enqueue(bad, replacing: replacement, until: expiry)
     }
+    let native = "44444444-4444-4444-8444-444444444444"
+    let localOrigin = "http://127.0.0.1:49152"
+    try await enqueue(native, replacing: ["origin": .string(localOrigin)], until: expiry)
     // A valid frame at the end of the FIFO proves the rejected frames have been processed.
     let good = "55555555-5555-4555-8555-555555555555"
     try await enqueue(good, replacing: ["pairCode": .string("fixture-only")], until: expiry)
@@ -68,9 +90,13 @@ extension LiveCloudClientTests {
     #expect(
       pairs.get() == [
         CloudPairingRequest(
+          requestId: native, pairCode: "", clientId: client, origin: localOrigin,
+          requestedSources: [], requestsPhotoPreview: false,
+          expiresAt: Date(timeIntervalSince1970: Double(expiry))),
+        CloudPairingRequest(
           requestId: good, pairCode: "", clientId: client, origin: origin,
           requestedSources: [], requestsPhotoPreview: false,
-          expiresAt: Date(timeIntervalSince1970: Double(expiry)))
+          expiresAt: Date(timeIntervalSince1970: Double(expiry))),
       ])
   }
 }

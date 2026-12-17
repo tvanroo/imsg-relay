@@ -61,6 +61,7 @@ struct CopyRouteEditor: View {
   @ObservedObject var voicemail: VoicemailGmailController = .shared
   let endpoint: CopyEndpoint
   let focusedRoute: CopyRoute?
+  let focusedOnly: Bool
   let open: ((EditorTarget) -> Void)?
   @Environment(\.dismiss) private var dismiss
   @State private var draft: MultiRelayConfig
@@ -74,14 +75,17 @@ struct CopyRouteEditor: View {
 
   init(
     vm: RelayViewModel, endpoint: CopyEndpoint, focusedRoute: CopyRoute? = nil,
-    open: ((EditorTarget) -> Void)?
+    focusedOnly: Bool = false, open: ((EditorTarget) -> Void)?
   ) {
-    if let focusedRoute, vm.multiConfig.routePolicy.needsPermissionReview(focusedRoute) {
+    if let focusedRoute,
+      focusedOnly || vm.multiConfig.routePolicy.needsPermissionReview(focusedRoute)
+    {
       _openPermissions = State(initialValue: [focusedRoute])
     } else {
       _openPermissions = State(initialValue: [])
     }
     self.focusedRoute = focusedRoute
+    self.focusedOnly = focusedOnly
     self.vm = vm
     self.endpoint = endpoint
     self.open = open
@@ -90,17 +94,16 @@ struct CopyRouteEditor: View {
   }
 
   var body: some View {
-    let choices = choices(in: draft, includeImpacted: reviewing).prioritizing(focusedRoute)
+    let choices = catalog.choices(in: draft, includeImpacted: reviewing).prioritizing(focusedRoute)
     let review = reviewing ? routeReview(choices) : nil
     let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    let filtered = choices.filter {
-      (direction == .all || (direction == .incoming ? $0.id.to : $0.id.from) == endpoint)
-        && (!blockedOnly || !$0.blockers.isEmpty)
-        && (search.isEmpty || ($0.title + " " + $0.scope).localizedCaseInsensitiveContains(search))
+    let filtered = choices.filter { choice in
+      if focusedOnly { return choice.id == focusedRoute }
+      return choiceMatches(choice, search: search)
     }
     VStack(alignment: .leading, spacing: 12) {
       Text(name(endpoint)).font(.title2.bold()).lineLimit(2).help(name(endpoint))
-      Text(review?.heading ?? "Configure routes")
+      Text(review?.heading ?? (focusedOnly ? "Destination permissions" : "Configure routes"))
         .font(.headline)
       if let review {
         RouteReviewView(review: review, name: name)
@@ -109,33 +112,36 @@ struct CopyRouteEditor: View {
           "Mac Relay can read from a source and write to a destination for saved copies. These switches never give assistants write access."
         )
         .foregroundStyle(.secondary)
-        HStack {
-          if choices.contains(where: { $0.id.from == endpoint }) {
-            permission("Allow reading", key: \.readDisabled, endpoint)
+        if !focusedOnly {
+          HStack {
+            if choices.contains(where: { $0.id.from == endpoint }) {
+              permission("Allow reading", key: \.readDisabled, endpoint)
+            }
+            if choices.contains(where: { $0.id.to == endpoint }) {
+              permission("Allow writing", key: \.writeDisabled, endpoint)
+            }
+            Spacer()
+            let count = choices.filter(\.configured).count
+            Text(count == 1 ? "1 route" : "\(count) routes").foregroundStyle(.secondary)
           }
-          if choices.contains(where: { $0.id.to == endpoint }) {
-            permission("Allow writing", key: \.writeDisabled, endpoint)
+          Divider()
+          HStack {
+            Picker("Direction", selection: $direction) {
+              ForEach(RouteDirection.allCases, id: \.self) { Text($0.rawValue) }
+            }.pickerStyle(.segmented).labelsHidden()
+            Toggle("Blocked", isOn: $blockedOnly)
           }
-          Spacer()
-          let count = choices.filter(\.configured).count
-          Text(count == 1 ? "1 route" : "\(count) routes").foregroundStyle(.secondary)
+          TextField("Find a source or destination", text: $query).textFieldStyle(.roundedBorder)
         }
-        Divider()
-        HStack {
-          Picker("Direction", selection: $direction) {
-            ForEach(RouteDirection.allCases, id: \.self) { Text($0.rawValue) }
-          }.pickerStyle(.segmented).labelsHidden()
-          Toggle("Blocked", isOn: $blockedOnly)
-        }
-        TextField("Find a source or destination", text: $query).textFieldStyle(.roundedBorder)
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 10) {
             if filtered.isEmpty {
-              Text(
-                choices.isEmpty
-                  ? "Add compatible storage or a Google account to create a route."
-                  : "No matching routes.")
-              if !choices.isEmpty {
+              if focusedOnly {
+                Text("This destination is no longer available. Close this window to review access.")
+              } else if choices.isEmpty {
+                Text("Add compatible storage or a Google account to create a route.")
+              } else {
+                Text("No matching routes.")
                 Button("Clear filters") {
                   query = ""
                   direction = .all
@@ -189,6 +195,13 @@ struct CopyRouteEditor: View {
     .interactiveDismissDisabled(draft != original)
   }
 
+  private func choiceMatches(_ choice: RouteChoice, search: String) -> Bool {
+    (direction == .all || (direction == .incoming ? choice.id.to : choice.id.from) == endpoint)
+      && (!blockedOnly || !choice.blockers.isEmpty)
+      && (search.isEmpty
+        || (choice.title + " " + choice.scope).localizedCaseInsensitiveContains(search))
+  }
+
   private func permission<T: Hashable>(
     _ label: String, key: WritableKeyPath<CopyRoutePolicy, Set<T>>, _ item: T
   ) -> some View {
@@ -207,7 +220,21 @@ struct CopyRouteEditor: View {
 }
 
 extension CopyRouteEditor {
-  private func name(_ item: CopyEndpoint) -> String {
+  private var catalog: CopyRouteCatalog {
+    CopyRouteCatalog(vm: vm, voicemail: voicemail, endpoint: endpoint, draft: draft)
+  }
+
+  private func name(_ item: CopyEndpoint) -> String { catalog.name(item) }
+}
+
+@MainActor
+struct CopyRouteCatalog {
+  let vm: RelayViewModel
+  let voicemail: VoicemailGmailController
+  let endpoint: CopyEndpoint
+  let draft: MultiRelayConfig
+
+  func name(_ item: CopyEndpoint) -> String {
     switch item {
     case .google(let id):
       if id == "primary" { return vm.config.userEmail + " · Primary" }
@@ -225,8 +252,7 @@ extension CopyRouteEditor {
     }
   }
 
-  private func choices(in config: MultiRelayConfig, includeImpacted: Bool = false) -> [RouteChoice]
-  {
+  func choices(in config: MultiRelayConfig, includeImpacted: Bool = false) -> [RouteChoice] {
     var rows: [RouteChoice] = []
     func add(
       _ source: CopyEndpoint, _ destination: CopyEndpoint, scope: String, configured: Bool,
@@ -445,7 +471,7 @@ extension CopyRouteEditor {
 
   private func routeReview(_ rows: [RouteChoice]) -> RouteReview {
     RouteReview(
-      before: choices(in: original, includeImpacted: true), after: rows, original: original,
+      before: catalog.choices(in: original, includeImpacted: true), after: rows, original: original,
       draft: draft, endpoint: endpoint, backupPaused: vm.photosBackupPaused, name: name)
   }
 }

@@ -62,6 +62,12 @@ extension RelayMCPViewModel {
 }
 
 enum AssistantSetupPrompt {
+  static let discovery = """
+    Use current Mac Relay permissions for this connection. At each task start, on a permission change or denial, \
+    refresh tools/list and sources_list. Check assistant_routes if offered. Only use actions authorized for the \
+    current task. Never assume a listed source allows sending or that a prior denial is permanent.
+    """
+
   static func setupDeadline(_ request: CloudPairingRequest, trialEndsAt: Date?) -> Date {
     min(request.expiresAt, trialEndsAt ?? request.expiresAt)
   }
@@ -116,6 +122,7 @@ enum AssistantSetupPrompt {
       \(manualSetup(link.address))
       I’ll activate or reconnect on my Mac, choose Continue pairing, review the request and finish in the browser. \
       Don’t start a trial or purchase, ask for secrets, or claim access before sources_list succeeds.
+      \(discovery)
       \(local)
       Public plan and setup information: \(String(link.endpoint.dropLast(4)))/docs
       """
@@ -175,6 +182,7 @@ enum AssistantSetupPrompt {
       After private exchange, use only \(endpoint) for MCP. No manual exchange in chat, shell or a web tool. \
       The setup code can’t be used as a bearer token.
       Don’t repeat the code, ask for secrets in chat, initiate a purchase or give routine security reminders.
+      \(discovery)
       After connecting, call sources_list to confirm access without opening personal items. \(check)
       Reply with only the confirmed connection and sources or one useful next step.
       Technical reference for you only: \(docs)

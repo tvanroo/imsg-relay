@@ -78,6 +78,7 @@ extension RelayMCPViewModel {
       Connect this \(harness.displayName) session to my free local Mac Relay server using its saved mac-relay stdio configuration.
       Call local_pair on that local server once with code \(ticket.code) before \(ticket.expires.ISO8601Format()).
       Never repeat, save or forward this code. Leave configuration, permissions and credentials unchanged.
+      \(AssistantSetupPrompt.discovery)
       Call sources_list to confirm access. Don’t open personal items or exchange messages during setup.
       If no sources are available, tell me to choose AI Assistants → Local access → \(harness.displayName) → Review access.
       If local_pair is missing, ask me to keep Mac Relay open and reload this client's MCP tools.

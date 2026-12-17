@@ -120,7 +120,7 @@ public final class VoiceMemosSourceAdapter: VoiceMemosSourceReading, Sendable {
 
   // Never scan the recordings directory or open audio. Narrow the index to candidate
   // keys first, then decode text only for unambiguous, currently eligible recordings.
-  private func records(names: [String]?) throws -> [NormalizedSourceRecord] {
+  private func records(names: [String]?, limit: Int = 250) throws -> [NormalizedSourceRecord] {
     let deadline = MCPReadBudget.cutoff
     try check(deadline)
     guard recordingsDirectory.isFileURL,
@@ -131,7 +131,8 @@ public final class VoiceMemosSourceAdapter: VoiceMemosSourceReading, Sendable {
     let info = try ReaderPrivacy.regularFile(url)
     let db = try ReadOnlyStore(url, deadline: deadline)
     let columns = try db.columns("ZCLOUDRECORDING")
-    let ids = try candidateKeys(db, columns: columns, names: names, deadline: deadline)
+    let ids = try candidateKeys(
+      db, columns: columns, names: names, limit: limit, deadline: deadline)
     guard !ids.isEmpty else { return [] }
     let rows = try readMetadata(db, columns: columns, ids: ids)
     var records: [NormalizedSourceRecord] = []
@@ -172,7 +173,8 @@ public final class VoiceMemosSourceAdapter: VoiceMemosSourceReading, Sendable {
   }
 
   private func candidateKeys(
-    _ db: ReadOnlyStore, columns: Set<String>, names: [String]?, deadline: ContinuousClock.Instant
+    _ db: ReadOnlyStore, columns: Set<String>, names: [String]?, limit: Int,
+    deadline: ContinuousClock.Instant
   ) throws -> [Int64] {
     var conditions = try Self.eligibility(columns)
     let key = try db.rows(
@@ -187,8 +189,8 @@ public final class VoiceMemosSourceAdapter: VoiceMemosSourceReading, Sendable {
     let rows = try db.rows(
       """
       SELECT Z_PK, ZPATH FROM ZCLOUDRECORDING WHERE \(conditions.joined(separator: " AND "))
-      ORDER BY ZDATE DESC, Z_PK DESC LIMIT 250
-      """, bindings)
+      ORDER BY ZDATE DESC, Z_PK DESC LIMIT ?
+      """, bindings + [.int(Int64(limit))], limit: limit)
     var candidates: [(id: Int64, name: String)] = []
     for row in rows {
       try check(deadline)
@@ -288,5 +290,39 @@ public final class VoiceMemosSourceAdapter: VoiceMemosSourceReading, Sendable {
       }
     }
     return filters
+  }
+}
+
+extension VoiceMemosSourceAdapter {
+  package enum ReadinessSample: Sendable {
+    case empty, metadataOnly, audioOnly, transcriptOnly, separate, both
+  }
+
+  /// Only report availability. Use the same eligibility checks and sanitized projection as MCP.
+  /// A local file is a setup hint, never a prerequisite for reading metadata or transcripts.
+  package func readinessSample() throws -> ReadinessSample {
+    let deadline = MCPReadBudget.cutoff
+    let sample = try records(names: nil, limit: 16)
+    guard !sample.isEmpty else { return .empty }
+    var foundAudio = false
+    var foundText = false
+    for record in sample {
+      try check(deadline)
+      guard case .voiceMemo(_, let transcript) = record.payload else { continue }
+      let file = recordingsDirectory.appendingPathComponent(record.rawRecordKey, isDirectory: false)
+      let audio =
+        ((try? ReaderPrivacy.regularFile(file).st_size) ?? 0) > 0
+        && FileManager.default.isReadableFile(atPath: file.path)
+      try check(deadline)
+      if audio && transcript != nil { return .both }
+      foundAudio = foundAudio || audio
+      foundText = foundText || transcript != nil
+    }
+    switch (foundAudio, foundText) {
+    case (true, true): return .separate
+    case (true, false): return .audioOnly
+    case (false, true): return .transcriptOnly
+    case (false, false): return .metadataOnly
+    }
   }
 }

@@ -49,6 +49,7 @@ struct SourceReadinessView: View {
   @ObservedObject var relayVM: RelayViewModel
   let source: MCPSource
   var remote = false
+  var showsAccessSummary = true
   enum Presentation {
     case source
     case batch(SourceReadiness?)
@@ -88,7 +89,9 @@ struct SourceReadinessView: View {
         voicemail
       }
       if case .source = presentation, result != nil {
-        Label(assistantAccess, systemImage: "person.crop.circle.badge.checkmark")
+        if showsAccessSummary {
+          Label(assistantAccess, systemImage: "person.crop.circle.badge.checkmark")
+        }
         if source == .callHistory {
           Text(
             mcpVM.contactsAuthorized

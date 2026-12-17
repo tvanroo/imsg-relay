@@ -53,7 +53,7 @@ struct SourceReadinessProbe: Sendable {
       return SourceReadiness(
         .reachable, "The Notes database is readable. Confirm an eligible note in the app.")
     case .voiceMemos:
-      return voiceMemos()
+      return try Self.voiceMemos(VoiceMemosSourceAdapter())
     case .contacts:
       return try contacts()
     case .photos:
@@ -109,44 +109,26 @@ struct SourceReadinessProbe: Sendable {
     return SourceReadiness(status == .limited || preview == nil ? .limited : .ready, detail)
   }
 
-  private func voiceMemos() -> SourceReadiness {
-    let root = URL(fileURLWithPath: AdditionalSourcesConfig.defaultVoiceMemosPath)
-    let indexReadable =
-      (try? LiveScopedReaders.checkDatabase(
-        root.appendingPathComponent("CloudRecordings.db"), table: "ZCLOUDRECORDING",
-        columns: ["ZPATH"])) != nil
-    let contents = FileManager.default.enumerator(
-      at: root, includingPropertiesForKeys: nil,
-      options: [.skipsHiddenFiles, .skipsPackageDescendants, .skipsSubdirectoryDescendants])
-    var media = false
-    if let contents {
-      for case let url as URL in contents.prefix(64) {
-        guard ["aac", "m4a", "mp4", "wav", "caf"].contains(url.pathExtension.lowercased()),
-          let info = try? url.resourceValues(forKeys: [
-            .isRegularFileKey, .isSymbolicLinkKey, .isUbiquitousItemKey,
-          ]),
-          info.isRegularFile == true, info.isSymbolicLink == false, info.isUbiquitousItem != true,
-          FileManager.default.isReadableFile(atPath: url.path)
-        else { continue }
-        media = true
-        break
-      }
-    }
-    if media && indexReadable {
+  static func voiceMemos(_ adapter: VoiceMemosSourceAdapter) throws -> SourceReadiness {
+    let detail: String
+    switch try adapter.readinessSample() {
+    case .empty:
       return SourceReadiness(
-        .reachable,
-        "The index is readable and the folder includes an audio file. Check a known recording and transcript in Voice Memos."
-      )
-    }
-    if media {
+        .empty, "No eligible recording appeared in this sample. Check Voice Memos on this Mac.")
+    case .both:
       return SourceReadiness(
-        .limited, "An audio file is present. The metadata index couldn’t be confirmed.")
+        .ready,
+        "A Voice Memo in this sample has metadata, a local audio file and a readable transcript.")
+    case .separate:
+      detail = "The local audio file and readable transcript belong to different recordings."
+    case .audioOnly:
+      detail = "This sample has metadata and a local audio file but no readable transcript."
+    case .transcriptOnly:
+      detail = "This sample has metadata and a readable transcript but no local audio file."
+    case .metadataOnly:
+      detail = "Only recording metadata was available in this sample."
     }
-    if indexReadable {
-      return SourceReadiness(
-        .limited, "The index is readable. No local audio file was found in this sample.")
-    }
-    return .sample(false, detail: "")
+    return SourceReadiness(.limited, detail + " Check the recording in Voice Memos on this Mac.")
   }
 
   private func immich() async -> (TCCAuthorizationStatus, SourceReadiness) {

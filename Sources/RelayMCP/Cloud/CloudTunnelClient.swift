@@ -349,8 +349,19 @@ extension CloudTunnelClient {
         requestsAssistantSend: scope.send, requestsAssistantReceive: scope.receive))
   }
 
+  // The gateway checks the native callback path. Only the exact loopback origin
+  // reaches this Mac. A port identifies a listener, never an app identity.
+  package static func isNativePairingOrigin(_ origin: String) -> Bool {
+    let prefix = "http://127.0.0.1:"
+    guard origin.utf8.count <= prefix.utf8.count + 5, origin.hasPrefix(prefix),
+      let port = UInt16(origin.dropFirst(prefix.count)), port >= 1024
+    else { return false }
+    return origin.utf8.elementsEqual("\(prefix)\(port)".utf8)
+  }
+
   private static func isPairingOrigin(_ origin: String) -> Bool {
-    // Match the gateway's HTTPS redirect origin only, excluding credentials, paths and query data.
+    if isNativePairingOrigin(origin) { return true }
+    // Other redirect origins require HTTPS, excluding credentials, paths and query data.
     guard origin.utf8.count <= 512,
       origin.range(
         of: #"\Ahttps://(?:[A-Za-z0-9][A-Za-z0-9.-]*|\[[A-Fa-f0-9:.]+\])(?::[0-9]{1,5})?\z"#,

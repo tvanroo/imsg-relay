@@ -273,7 +273,8 @@ extension RelayMCPViewModel {
   }
 
   func saveRemote(
-    _ draft: AssistantDraft, grant: CloudAuthorizedGrant, original: MCPPolicySnapshot
+    _ draft: AssistantDraft, grant: CloudAuthorizedGrant, original: MCPPolicySnapshot,
+    extending source: MCPSource? = nil
   ) async -> CloudAssistantSave {
     guard let deviceID = cloudState.deviceId, grant.isActive(on: deviceID, at: Date()),
       grants.contains(grant), !isCloudBusy, policyStore.reload() == original,
@@ -283,8 +284,13 @@ extension RelayMCPViewModel {
     defer { isCloudBusy = false }
     let endpoint = activeEndpointResolution.apiOrigin
     do {
-      // Suspend these reads first. No older selection can take effect during a retry.
-      policy = try policyStore.setSelections([:], for: grant.identity)
+      if let source {
+        guard draft.onlyAddsReadAccess(to: source, grant: grant, policy: original)
+        else { return .changed }
+      } else {
+        // Suspend these reads first. No older selection can take effect during a retry.
+        policy = try policyStore.setSelections([:], for: grant.identity)
+      }
       policy = try policyStore.update { try draft.prepare(&$0, remote: true) }
     } catch {
       return .retry(policy, "Couldn’t save on this Mac. Check your choices and try again.")

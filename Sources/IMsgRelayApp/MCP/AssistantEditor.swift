@@ -194,6 +194,7 @@ struct AssistantSourcePicker: View {
   let bookmarks: [String: Data]
   let saved: MCPResourceSelection?
   let contactsAllowed: Bool
+  var chooseItemsOnly = false
   @State private var expanded = false
   @State private var catalog: [MCPReaderResource]?
   private var choices: [MCPReaderResource] { catalog ?? [] }
@@ -213,44 +214,51 @@ struct AssistantSourcePicker: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      HStack {
-        Label(source.displayName, systemImage: source.systemImage)
-        Spacer()
-        Picker(
-          source.displayName,
-          selection: Binding(
-            get: { draft.level(source) },
-            set: { level in
-              draft.set(level, for: source)
-              expanded = level != .off
-            }
-          )
-        ) {
-          ForEach(SourceAccess.allCases.filter { $0 <= maximum }, id: \.self) { level in
-            Text(level.title).tag(level)
-          }
-        }
-        .labelsHidden().accessibilityLabel("Read access to " + source.displayName).frame(width: 134)
-        .disabled(maximum == .off)
+      if chooseItemsOnly {
+        options.task(id: attempt) { await load() }
+      } else {
+        levelControl
       }
-      Text(summary).font(.caption).foregroundStyle(.secondary)
-      if let selection {
-        if selection.exceedsLimit(for: source), let limit = MCPResourceSelection.limit(for: source)
-        {
-          let extra = selection.resourceIDs.count - limit
-          Label(
-            extra == 1 ? "Deselect 1 item to save." : "Deselect \(extra) items to save.",
-            systemImage: "hand.raised"
-          )
-          .font(.caption).foregroundStyle(.orange)
-        } else if !draft.isComplete(source) {
-          Label("Choose items and any required categories below.", systemImage: "hand.raised")
-            .font(.caption).foregroundStyle(.orange)
-        }
-        DisclosureGroup("Customize \(source.displayName)", isExpanded: $expanded) {
-          if expanded {
-            options.task(id: attempt) { await load() }
+    }
+  }
+
+  @ViewBuilder private var levelControl: some View {
+    HStack {
+      Label(source.displayName, systemImage: source.systemImage)
+      Spacer()
+      Picker(
+        source.displayName,
+        selection: Binding(
+          get: { draft.level(source) },
+          set: { level in
+            draft.set(level, for: source)
+            expanded = level != .off
           }
+        )
+      ) {
+        ForEach(SourceAccess.allCases.filter { $0 <= maximum }, id: \.self) { level in
+          Text(level.title).tag(level)
+        }
+      }
+      .labelsHidden().accessibilityLabel("Read access to " + source.displayName).frame(width: 134)
+      .disabled(maximum == .off)
+    }
+    Text(summary).font(.caption).foregroundStyle(.secondary)
+    if let selection {
+      if selection.exceedsLimit(for: source), let limit = MCPResourceSelection.limit(for: source) {
+        let extra = selection.resourceIDs.count - limit
+        Label(
+          extra == 1 ? "Deselect 1 item to save." : "Deselect \(extra) items to save.",
+          systemImage: "hand.raised"
+        )
+        .font(.caption).foregroundStyle(.orange)
+      } else if !draft.isComplete(source) {
+        Label("Choose items and any required categories below.", systemImage: "hand.raised")
+          .font(.caption).foregroundStyle(.orange)
+      }
+      DisclosureGroup("Customize \(source.displayName)", isExpanded: $expanded) {
+        if expanded {
+          options.task(id: attempt) { await load() }
         }
       }
     }

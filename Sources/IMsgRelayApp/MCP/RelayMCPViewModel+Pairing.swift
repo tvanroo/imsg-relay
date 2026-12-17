@@ -13,7 +13,10 @@ struct PairingReview: Equatable {
   let policyVersion: Int
 
   var originCaption: String {
-    request.origin == "https://oauth-redirect.googleusercontent.com"
+    if CloudTunnelClient.isNativePairingOrigin(request.origin) {
+      return "Local app on the device running your browser. App identity unverified."
+    }
+    return request.origin == "https://oauth-redirect.googleusercontent.com"
       ? "Google account linking" : "Assistant address"
   }
 }

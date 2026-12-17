@@ -21,21 +21,18 @@ extension RelayViewModel {
   }
 
   func requestLocalNetworkPermission() {
+    guard localNetworkCheck.begin() else { return }
     Task {
       #if os(macOS)
         NSApp.activate(ignoringOtherApps: true)
       #endif
-      let state = await LocalNetworkPermissionChecker.checkAndPrompt(timeoutSeconds: 5.0)
-      localNetworkStatus = state
-      if state == .denied {
-        lastError =
-          "Local Network access was denied. Enable Mac Relay in System Settings -> Privacy & Security -> Local Network."
-      } else if state == .granted {
-        lastError = nil
+      let result = await LocalNetworkPermissionChecker.checkAndPrompt(timeoutSeconds: 5.0)
+      localNetworkCheck.finish(result)
+      if result == .granted {
         appendUnifiedEvent(
           PipelineEvent(
             pipelineID: "permissions", level: .info,
-            summary: "Local Network (LAN) access granted"))
+            summary: "Local Network check passed"))
       }
     }
   }

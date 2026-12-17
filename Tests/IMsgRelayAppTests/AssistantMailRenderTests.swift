@@ -177,6 +177,37 @@ struct AssistantMailRenderTests {
     }
   }
 
+  @Test func localNetworkStates() throws {
+    guard let path = ProcessInfo.processInfo.environment["MR_ASSISTANT_MAIL_UI"] else { return }
+    let id = UUID().uuidString
+    let store = try #require(UserDefaults(suiteName: id))
+    defer { store.removePersistentDomain(forName: id) }
+    var check = LocalNetworkCheck(defaults: store)
+    let initial = check
+    _ = check.begin()
+    check.finish(.granted)
+    let restored = LocalNetworkCheck(defaults: store)
+    _ = check.begin()
+    check.finish(.unknown)
+    let inconclusive = check
+    _ = check.begin()
+    check.finish(.denied)
+    let denied = check
+    for dark in [false, true] {
+      let rows = VStack(alignment: .leading, spacing: 14) {
+        ForEach([initial, restored, inconclusive, denied].indices, id: \.self) { index in
+          LocalNetworkCheckRow(
+            check: [initial, restored, inconclusive, denied][index], run: {}, settings: {})
+          Divider()
+        }
+      }.padding().frame(width: dark ? 350 : 640)
+      try render(
+        rows, dark: dark,
+        to: URL(fileURLWithPath: path)
+          .appendingPathComponent(dark ? "lan-compact.png" : "lan.png"))
+    }
+  }
+
   private func render(_ view: some View, dark: Bool, to url: URL) throws {
     _ = NSApplication.shared
     let frame = NSRect(x: 0, y: 0, width: dark ? 670 : 850, height: 720)

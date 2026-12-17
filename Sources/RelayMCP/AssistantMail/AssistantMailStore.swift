@@ -140,6 +140,8 @@ public actor AssistantMailStore {
 
   private let disk: AssistantMailDisk
   private let clock: @Sendable () -> Date
+  // An in-process hint only. Authorization still checks the current routes on disk.
+  private(set) var routeGeneration: UInt64 = 0
   private var suspended: Bool
   private var cleanup: Task<Void, Never>?
   private var scheduled: Date?
@@ -220,6 +222,7 @@ public actor AssistantMailStore {
   }
 
   public func suspend() {
+    defer { routeGeneration &+= 1 }
     suspended = true
   }
 
@@ -257,6 +260,7 @@ public actor AssistantMailStore {
   public func reconcile(
     _ routes: [AssistantMailRoute], paused: Set<MCPAssistantIdentity> = []
   ) throws -> [AssistantMailRoute] {
+    defer { routeGeneration &+= 1 }
     suspended = true
     guard routes.count <= Self.maximumRoutes else { throw AssistantMailError.full }
     let applied = try update(admin: true) { state, _ in
@@ -283,6 +287,7 @@ public actor AssistantMailStore {
     sender: MCPAssistantIdentity, senderName: String, recipient: MCPAssistantIdentity,
     recipientName: String, senderRole: String? = nil, recipientRole: String? = nil
   ) throws -> AssistantMailRoute {
+    defer { routeGeneration &+= 1 }
     let draft = AssistantMailRoute(
       sender: sender, senderName: senderName, recipient: recipient, recipientName: recipientName,
       senderRole: senderRole, recipientRole: recipientRole)
@@ -299,6 +304,7 @@ public actor AssistantMailStore {
   }
 
   private func remove(where predicate: (AssistantMailRoute) -> Bool) throws {
+    defer { routeGeneration &+= 1 }
     do {
       try update(admin: true) { state, _ in
         let count = state.routes.count

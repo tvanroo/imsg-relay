@@ -8,6 +8,7 @@ struct SourceSettings: View {
   @ObservedObject var vm: RelayViewModel
   @ObservedObject var mcpVM: RelayMCPViewModel
 
+  @ObservedObject private var voicemail = VoicemailGmailController.shared
   @State private var editing: AssistantTarget?
   @State private var filter = SourceAssistantFilter()
 
@@ -27,79 +28,36 @@ struct SourceSettings: View {
         Text(source.descriptionText).foregroundStyle(.secondary)
         if source == .folders { FolderAccessView(mcpVM: mcpVM) }
         if LiveScopedReaders.isSupportedInBuild(source) {
-          SourceReadinessView(mcpVM: mcpVM, relayVM: vm, source: source, remote: true)
+          SourceReadinessView(
+            mcpVM: mcpVM, relayVM: vm, source: source, remote: true, showsAccessSummary: false)
         }
       }
       if source == .callHistory {
         VoicemailTranscriptionView()
-        RelayCard(title: "Saved copies", systemImage: "square.on.square", tint: .blue) {
-          Text("Choose which Gmail accounts receive voicemail.")
-          NavigationLink("Google accounts", value: EditorTarget(.messagesGmail))
-        }
-      } else if !source.isExpanded {
-        RelayCard(title: "Saved copies", systemImage: "square.on.square", tint: .blue) {
-          if source == .messages || source == .contacts {
-            Text(
-              source == .messages
-                ? """
-                Each inbox has its own conversation and attachment settings. \
-                All texts in a chosen conversation are eligible, including RCS.
-                """
-                : "Google Contacts sync is separate from chat selection and local backups.")
-            NavigationLink("Google accounts", value: EditorTarget(.messagesGmail))
-          }
-          if source == .immich {
-            if let destination = vm.multiConfig.assistantImmichDestination {
-              NavigationLink(
-                "Manage " + destination.name, value: EditorTarget(.destinations, destination.id))
-            }
-          } else if source != .messages {
-            NavigationLink(
-              source == .photos ? "Photos settings and backfill" : "Mac backups",
-              value: EditorTarget(source == .photos ? .photosArchive : .additionalSources))
-            if let archive = CopyEndpoint(source: source.rawValue)?.archiveSource {
-              NavigationLink("Edit archive flows", value: EditorTarget(archive: archive))
-            }
-          }
-        }
       }
       RelayCard(
-        title: "Assistant access · Read only",
+        title: "Permissions",
         subtitle:
-          "Assistants can’t send, edit or delete through this connection. Saved copies are separate.",
-        systemImage: "eye", tint: .indigo
+          "Choose which connections can use \(source.displayName) and what each one can do.",
+        systemImage: "person.2", tint: .indigo
       ) {
-        LabeledContent("On this Mac") {
+        if supported {
+          SourceDefaultAccess(model: mcpVM, source: source)
+          connectionAccess
+        } else if mcpVM.policy.local.contains(source) {
           SourceAccessControl(mcpVM: mcpVM, source: source, remote: false)
-        }
-        LabeledContent("Cloud Bridge") {
-          SourceAccessControl(mcpVM: mcpVM, source: source, remote: true)
-        }
-        if LiveScopedReaders.isSupportedInBuild(source) {
-          Text(
-            source.isExpanded || mcpVM.policy.usesIndividualLocalAccess
-              ? """
-              These limits apply before an assistant’s own selections. \
-              Lowering a limit can remove access. Raising it requires a fresh selection.
-              """
-              : """
-              All local clients share this permission. \
-              Cloud assistants also need your approval. Turning off local access disables cloud access.
-              """
-          )
-          .foregroundStyle(.secondary)
-          assistantAccess
         }
         if let error = mcpVM.mcpErrorMessage ?? mcpVM.cloudErrorMessage {
           Text(error).foregroundStyle(.orange)
         }
-        HStack {
-          NavigationLink("Local assistants", value: EditorTarget(.localMCP))
-          NavigationLink("Cloud assistants", value: EditorTarget(.cloudBridge))
-        }
+        destinationSettings
       }
     }
-    .task { await mcpVM.refreshTCCStatuses(from: vm) }
+    .task(id: source) {
+      filter = SourceAssistantFilter()
+      await mcpVM.refreshTCCStatuses(from: vm)
+      if !Task.isCancelled { await mcpVM.refreshAssistantDirectory() }
+    }
     .sheet(
       item: $editing, onDismiss: { mcpVM.localAccessDraft = nil },
       content: { target in
@@ -107,15 +65,45 @@ struct SourceSettings: View {
       })
   }
 
-  @ViewBuilder private var assistantAccess: some View {
+  @ViewBuilder private var destinationSettings: some View {
+    if source == .callHistory || !source.isExpanded {
+      DisclosureGroup("Destination settings") {
+        HStack {
+          if [.messages, .contacts, .callHistory].contains(source) {
+            NavigationLink("Google accounts", value: EditorTarget(.messagesGmail))
+          }
+          if source == .immich, let library = vm.multiConfig.assistantImmichDestination {
+            NavigationLink("Manage " + library.name, value: EditorTarget(.destinations, library.id))
+          }
+          if let archive = CopyEndpoint(source: source.rawValue)?.archiveSource {
+            NavigationLink("Edit archive flows", value: EditorTarget(archive: archive))
+            NavigationLink(
+              source == .photos ? "Photos settings and backfill" : "Mac backups",
+              value: EditorTarget(source == .photos ? .photosArchive : .additionalSources))
+          }
+        }
+        if source == .messages {
+          Text("Each Gmail inbox has its own filters. Messages includes iMessage, SMS and RCS.")
+        } else if source == .contacts {
+          Text("Google Contacts sync and local backups have separate settings.")
+        }
+      }.font(.callout)
+    }
+  }
+
+  @ViewBuilder private var connectionAccess: some View {
     let rows = SourceAssistantRow.rows(
       for: source, policy: mcpVM.policy, detections: mcpVM.harnessDetections,
       grants: mcpVM.grants, deviceID: mcpVM.cloudState.deviceId, now: Date())
     let matches = filter.matches(rows)
-    if !rows.isEmpty || filter.active {
+    let destinations = SourceDestinationRows.entries(source: source, vm: vm, voicemail: voicemail)
+    let copies = destinations.filter { $0.matches(filter) }
+    let total = rows.count + destinations.count
+    let shown = matches.count + copies.count
+    if total > 0 || filter.active {
       Divider()
       HStack {
-        TextField("Find an assistant", text: $filter.query).textFieldStyle(.roundedBorder)
+        TextField("Find a connection", text: $filter.query).textFieldStyle(.roundedBorder)
         Picker("Access", selection: $filter.status) {
           Text("All").tag(SourceAssistantRow.Status?.none)
           ForEach(SourceAssistantRow.Status.allCases, id: \.self) { status in
@@ -126,18 +114,27 @@ struct SourceSettings: View {
       }
       HStack {
         Text(
-          matches.isEmpty ? "No matching assistants." : "Showing \(matches.count) of \(rows.count)"
-        )
-        .foregroundStyle(.secondary)
+          shown == 0 ? "No matching connections." : "Showing \(shown) of \(total)"
+        ).foregroundStyle(.secondary)
         if filter.active {
           Button("Clear filters") { filter = SourceAssistantFilter() }
+        }
+        Spacer()
+        if !rows.isEmpty {
+          Text("Assistant reads").foregroundStyle(.secondary)
+          SourceAssistantBulkControl(
+            mcpVM: mcpVM, source: source, rows: matches, filtered: filter.active)
         }
       }.font(.callout)
       LazyVStack(alignment: .leading, spacing: 10) {
         ForEach(matches) { row in
           assistantButton(row)
         }
+        SourceDestinationRows(vm: vm, rows: copies)
       }
+    } else {
+      Text("No connections yet. Connect an assistant in AI Assistants.")
+        .foregroundStyle(.secondary)
     }
   }
 
@@ -163,7 +160,7 @@ struct SourceSettings: View {
           Text(row.detail).font(.callout).foregroundStyle(.secondary)
         }
         Spacer()
-        Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
+        Text("Permissions…").foregroundStyle(Color.accentColor)
       }
       .contentShape(Rectangle())
     }

@@ -87,14 +87,9 @@ struct OverviewDashboardView: View {
             action: { vm.openPhotosSettings() }
           )
           Divider()
-          PermissionRow(
-            granted: vm.localNetworkStatus == .granted,
-            title: localNetworkPermissionTitle,
-            secondaryLabel: vm.localNetworkStatus == .granted ? nil : "Prompt / Check LAN",
-            secondaryAction: { vm.requestLocalNetworkPermission() },
-            actionLabel: "Open Settings",
-            action: { vm.openLocalNetworkSettings() }
-          )
+          LocalNetworkCheckRow(
+            check: vm.localNetworkCheck, run: vm.requestLocalNetworkPermission,
+            settings: vm.openLocalNetworkSettings)
         }
 
         Divider().padding(.vertical, 2)
@@ -201,17 +196,6 @@ struct OverviewDashboardView: View {
     }
     .sheet(isPresented: $showThrottleSheet) {
       RelayThrottleSettingsSheet(vm: vm)
-    }
-  }
-
-  private var localNetworkPermissionTitle: String {
-    switch vm.localNetworkStatus {
-    case .granted:
-      return "Local Network (LAN): Authorized (LAN Immich / Bonjour / SMB reachable)"
-    case .denied:
-      return "Local Network (LAN): Denied — enable Mac Relay in System Settings -> Local Network"
-    case .unknown:
-      return "Local Network (LAN): Click Prompt / Check LAN to verify local server access"
     }
   }
 }

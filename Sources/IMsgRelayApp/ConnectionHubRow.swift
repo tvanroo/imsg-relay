@@ -54,7 +54,10 @@ extension HubRow {
     return Self(
       id: "local/" + id, scope: .local, icon: "desktopcomputer", tint: .indigo,
       title: showRoute ? (sources ?? name) : name,
-      detail: sources.map { "Read only · " + (flows ? "Local MCP" : $0) } ?? "No read access",
+      detail: [
+        "Local MCP", sources.map { flows ? "Source access" : "Can read " + $0 } ?? "No read access",
+        messaging ? "Assistant messaging" : nil,
+      ].compactMap { $0 }.joined(separator: " · "),
       status: !installed ? "Check setup" : sources == nil && !messaging ? "Blocked" : "Configured",
       target: EditorTarget(.localMCP, id), destination: showRoute ? name : nil)
   }
@@ -68,10 +71,10 @@ extension HubRow {
     let detail =
       access.allowed.isEmpty
       ? (paired.isEmpty ? access.summary : paired + "No sources shared · " + access.dateLabel)
-      : (flows ? "" : sources + " · ") + "Read only · " + paired + access.dateLabel
+      : (flows ? "Source access · " : "Can read " + sources + " · ") + paired + access.dateLabel
     return Self(
       id: "cloud/" + grant.grantId, scope: .cloud, icon: "lock.icloud", tint: .teal,
-      title: showRoute ? sources : grant.connectionLabel, detail: detail,
+      title: showRoute ? sources : grant.connectionLabel, detail: "Cloud Bridge · " + detail,
       status: access.badge(bridge: bridge), target: EditorTarget(.cloudBridge, grant.grantId),
       destination: showRoute ? grant.connectionLabel : nil, guidance: access.guidance)
   }

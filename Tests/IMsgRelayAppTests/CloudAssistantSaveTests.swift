@@ -7,7 +7,7 @@ import Testing
 
 @testable import IMsgRelayApp
 
-private struct SyntheticDeviceKey: KeychainBackend {
+struct SyntheticDeviceKey: KeychainBackend {
   let key = Curve25519.Signing.PrivateKey()
   func copyMatching(service: String, account: String, returnType: KeychainReturnType)
     -> (status: Int32, data: Data?)

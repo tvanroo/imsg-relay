@@ -47,6 +47,9 @@ public actor MCPServer {
 
   private var activeProtocolVersion: MCPProtocolVersion = .v20260728
   private var isInitialized: Bool = false
+  var notificationSession = false
+  private(set) var initializedVersion: MCPProtocolVersion?
+  let accessMonitor: MCPAccessMonitor?
 
   public init(
     service: any ReadModelServiceProtocol,
@@ -58,7 +61,15 @@ public actor MCPServer {
   ) {
     self.localPairing = localPairing
     self.service = service
-    self.mail = MCPMailAccess(store: assistantMail, policy: policyStore)
+    let mail = MCPMailAccess(store: assistantMail, policy: policyStore)
+    self.mail = mail
+    self.accessMonitor = policyStore.flatMap {
+      caller.isRemote
+        ? nil
+        : MCPAccessMonitor(
+          policy: $0, caller: caller, mail: mail,
+          pairing: localPairing)
+    }
     if let policyStore {
       self.policyReloadHandler = { _ = policyStore.reload() }
     } else {
@@ -76,6 +87,7 @@ public actor MCPServer {
   ) {
     self.service = service
     self.policyReloadHandler = policyReloadHandler
+    self.accessMonitor = nil
     self.localPairing = nil
     self.mail = nil
     self.callerProvider = callerProvider
@@ -91,6 +103,7 @@ public actor MCPServer {
     self.policyReloadHandler = tunnelParent.policyReloadHandler
     self.callerProvider = { permissions.caller }
     self.configuration = tunnelParent.configuration
+    self.accessMonitor = nil
     self.localPairing = nil
     self.mail = tunnelParent.mail?.scoped(to: permissions, sessionIsCurrent: sessionIsCurrent)
   }
@@ -223,6 +236,7 @@ public actor MCPServer {
 
       case "initialize":
         let result = try handleInitialize(params: params)
+        if notificationSession { await accessMonitor?.reset() }
         return makeResultEnvelope(id: id, result: result)
 
       case "ping":
@@ -262,12 +276,14 @@ public actor MCPServer {
     }
     let metaVersion = try validateMeta(in: params, requireFor2026: false)
     activeProtocolVersion = metaVersion
+    initializedVersion = nil
 
     var result: [String: MCPJSONValue] = [
       "protocolVersion": .string(MCPProtocolVersion.v20260728.rawValue),
       "capabilities": .object([
         "tools": .object(["listChanged": .bool(false)])
       ]),
+      "instructions": .string(Self.accessInstructions),
       "serverInfo": .object([
         "name": .string(configuration.serverName),
         "version": .string(configuration.serverVersion),
@@ -304,12 +320,15 @@ public actor MCPServer {
     }
 
     activeProtocolVersion = negotiated
+    isInitialized = false
+    initializedVersion = negotiated
 
     var result: [String: MCPJSONValue] = [
       "protocolVersion": .string(negotiated.rawValue),
       "capabilities": .object([
-        "tools": .object(["listChanged": .bool(false)])
+        "tools": .object(["listChanged": .bool(notificationSession && negotiated == .v20251125)])
       ]),
+      "instructions": .string(Self.accessInstructions),
       "serverInfo": .object([
         "name": .string(configuration.serverName),
         "version": .string(configuration.serverVersion),
