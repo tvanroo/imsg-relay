@@ -96,15 +96,11 @@ enum AssistantSetupPrompt {
 
   private static func manualSetup(_ address: String) -> String {
     """
-    If you can’t install a connector from chat, guide me through your custom app settings instead. \
-    Show this exact Server URL as one plain code line to paste, without punctuation. Never fetch it as a web page.
+    Reuse a working Mac Relay connection first. Otherwise start OAuth through this app’s remote MCP connector.
+    If chat can’t add it, give one verified step for this app’s custom MCP settings. Don’t guess menu names or \
+    switch apps. If needed, ask which app and device I use. Show the exact Server URL on its own line for me \
+    to paste. Never fetch it as a web page.
     \(address)
-    In Gemini, say “Open https://gemini.google.com/apps on a computer. Under Custom apps, add an app. \
-    If you see Customize, use Connectors → + Custom → Cloud MCP. Paste the Server URL, leave Advanced settings \
-    blank and choose Next. Keep that page open and check Mac Relay on your Mac.” \
-    If Google shows 403 before Mac Relay opens, stop and check personal account eligibility at \
-    https://support.google.com/gemini/answer/17209137. Don’t tell me custom apps are unavailable just because \
-    chat can’t install one. For other assistants, give only their relevant settings.
     """
   }
 
@@ -184,7 +180,7 @@ enum AssistantSetupPrompt {
       Don’t repeat the code, ask for secrets in chat, initiate a purchase or give routine security reminders.
       \(discovery)
       After connecting, call sources_list to confirm access without opening personal items. \(check)
-      Reply with only the confirmed connection and sources or one useful next step.
+      Resume my request within current permissions. If blocked, give one useful next step.
       Technical reference for you only: \(docs)
       Setup help for me: https://mac-relay.com/guides/
       """

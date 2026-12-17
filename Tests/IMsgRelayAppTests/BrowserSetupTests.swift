@@ -19,9 +19,10 @@ struct BrowserSetupTests {
     let prompt = AssistantSetupPrompt.waiting(
       for: setup, availability: .inactive, needsPermission: false)
     #expect(prompt.contains("90-minute") && prompt.contains("$10 USD/year"))
-    #expect(prompt.contains("gemini.google.com/apps"))
-    #expect(prompt.contains("Connectors → + Custom → Cloud MCP"))
-    #expect(prompt.contains("Advanced settings") && prompt.contains("403"))
+    #expect(prompt.contains("Reuse a working Mac Relay connection first"))
+    #expect(prompt.contains("this app’s custom MCP settings"))
+    #expect(!prompt.contains("Gemini") && !prompt.contains("ChatGPT"))
+    #expect(prompt.components(separatedBy: setup.address).count == 2)
     #expect(prompt.components(separatedBy: "\n").contains(server + "/" + reference))
     #expect(!prompt.contains(secret) && !prompt.contains("mrx1-"))
     #expect(throws: URLError.self) {
