@@ -148,6 +148,12 @@ struct SourceReadinessView: View {
   private func repair(_ action: SourceReadiness.Repair) -> some View {
     switch action {
     case .libraryPrivacy:
+      Text(
+        source == .photos
+          ? "Sharing Photos with an assistant allows reading only. Mac Relay can change your library if you sync from Immich."
+          : "Sharing Contacts with an assistant allows reading only. Two-way Google sync can add or update contacts on this Mac."
+      )
+      .font(.callout).foregroundStyle(.secondary)
       if permission == .notDetermined {
         Button("Request \(source.displayName) Access") {
           requestingAccess = true

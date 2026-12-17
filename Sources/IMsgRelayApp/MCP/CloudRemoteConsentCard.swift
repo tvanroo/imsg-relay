@@ -16,13 +16,16 @@ struct CloudRemoteConsentCard: View {
     RelayCard(
       title: "Cloud permissions",
       subtitle:
-        "Choose which sources you can share. Each assistant has its own access settings.",
+        "Choose what assistants can read. Each assistant needs its own approval.",
       systemImage: "lock.shield",
       tint: .teal
     ) {
       VStack(alignment: .leading, spacing: 10) {
         Text(
           """
+          Search only lets assistants find items by their visible details. Full content also lets them read \
+          eligible text. Neither allows changes.
+
           Cloud Bridge processes results in memory. Your assistant receives approved results and may retain them. \
           Saved copies are separate.
           """

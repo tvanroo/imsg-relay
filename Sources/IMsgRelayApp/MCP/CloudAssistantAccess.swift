@@ -79,8 +79,9 @@ struct CloudAssistantAccess {
 
   var summary: String {
     guard canEdit else { return state == .expired ? dateLabel : "Unavailable" }
-    let count = allowed.isEmpty ? "No sources shared" : "\(allowed.count) allowed"
-    return count + " · " + dateLabel
+    guard !allowed.isEmpty else { return "No sources shared · " + dateLabel }
+    let count = allowed.count == 1 ? "1 source" : "\(allowed.count) sources"
+    return "Read only · " + count + " · " + dateLabel
   }
 
   func matches(_ query: String) -> Bool {
@@ -95,7 +96,7 @@ struct CloudAssistantAccess {
     guard LiveScopedReaders.isSupportedInBuild(source) else { return "Unavailable in this version" }
     if allowed.contains(source) {
       guard let selection = policy.effectiveSelection(for: grant.caller, source: source) else {
-        return "Allowed"
+        return "Read only"
       }
       let level = selection.canReadContent ? "Full content" : "Search only"
       return "\(level) · \(selection.resourceIDs.count) selected"

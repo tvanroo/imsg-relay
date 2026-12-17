@@ -88,16 +88,23 @@ func bridgeHelperBuildsLinkRichLinkFrameworks() throws {
 }
 
 @Test
-func executablePlistDeclaresContactsUsageDescription() throws {
+func permissionPromptsSeparateAssistantReadsFromSyncChanges() throws {
   let plist = try readRepositoryFile("Sources/imsg/Resources/Info.plist")
   let generator = try readRepositoryFile("scripts/generate-version.sh")
-  let key = "NSContactsUsageDescription"
-  let description = "Resolve contact names for Messages conversations."
-
-  #expect(plist.contains("<key>\(key)</key>"))
-  #expect(plist.contains("<string>\(description)</string>"))
-  #expect(generator.contains("<key>\(key)</key>"))
-  #expect(generator.contains("<string>\(description)</string>"))
+  let app = try readRepositoryFile("scripts/build-app.sh")
+  let prompts = [
+    "NSContactsUsageDescription":
+      "Mac Relay reads contacts for names in Messages, backups and Google sync. "
+      + "Approved assistants can only read contacts. Two-way sync can add or update contacts on this Mac.",
+    "NSPhotoLibraryUsageDescription":
+      "Mac Relay reads photos and videos for backups and searches. Approved assistants can only read. "
+      + "Syncing from Immich can add photos, videos and albums or update photo details.",
+  ]
+  for (key, description) in prompts {
+    for file in [plist, generator, app] {
+      #expect(file.contains("<key>\(key)</key>\n  <string>\(description)</string>"))
+    }
+  }
 }
 
 private func readRepositoryFile(_ path: String) throws -> String {

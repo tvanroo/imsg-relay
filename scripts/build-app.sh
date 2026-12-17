@@ -274,9 +274,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
     <true/>
   </dict>
   <key>NSContactsUsageDescription</key>
-  <string>Mac Relay reads your Apple Contacts to resolve names/emails on relayed messages, perform light 1-way enrichment to Google Contacts, and create optional contact backups.</string>
+  <string>Mac Relay reads contacts for names in Messages, backups and Google sync. Approved assistants can only read contacts. Two-way sync can add or update contacts on this Mac.</string>
   <key>NSPhotoLibraryUsageDescription</key>
-  <string>Mac Relay reads your Apple Photos library to archive bit-exact originals, edits, and metadata sidecars to your configured destinations.</string>
+  <string>Mac Relay reads photos and videos for backups and searches. Approved assistants can only read. Syncing from Immich can add photos, videos and albums or update photo details.</string>
 </dict>
 </plist>
 EOF

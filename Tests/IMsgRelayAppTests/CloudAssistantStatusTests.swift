@@ -73,9 +73,21 @@ struct CloudAssistantStatusTests {
       #expect(row.canEdit)
     }
     #expect(mixed.allowed == [.messages])
-    #expect(mixed.status(for: .messages) == "Allowed")
+    #expect(mixed.status(for: .messages) == "Read only")
+    #expect(mixed.summary.hasPrefix("Read only · 1 source · "))
+    #expect(mixed.matches("read only"))
     #expect(pending.allowed.isEmpty)
+    #expect(pending.summary.hasPrefix("No sources shared · "))
+    #expect(!pending.matches("read only"))
     #expect(!mixed.matches("new permission"))
+  }
+
+  @Test func readSummaryCountsOnlyCurrentlyAllowedSources() {
+    let grant = fixture(sources: [.messages, .contacts])
+    let both = MCPPolicySnapshot(local: grant.sources, remote: grant.sources)
+    let one = MCPPolicySnapshot(local: grant.sources, remote: [.contacts])
+    #expect(access(grant, policy: both).summary.hasPrefix("Read only · 2 sources · "))
+    #expect(access(grant, policy: one).summary.hasPrefix("Read only · 1 source · "))
   }
 
   @Test func loweringACeilingDoesNotBlockReviewOfAnotherSource() {

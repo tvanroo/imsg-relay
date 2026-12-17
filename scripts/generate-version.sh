@@ -43,9 +43,9 @@ cat > "$PLIST_OUTPUT" <<PLIST
   <key>NSAppleEventsUsageDescription</key>
   <string>Send messages via Messages.app.</string>
   <key>NSContactsUsageDescription</key>
-  <string>Resolve contact names for Messages conversations.</string>
+  <string>Mac Relay reads contacts for names in Messages, backups and Google sync. Approved assistants can only read contacts. Two-way sync can add or update contacts on this Mac.</string>
   <key>NSPhotoLibraryUsageDescription</key>
-  <string>Mac Relay reads your Apple Photos library to archive bit-exact originals, edits, and metadata sidecars to your configured destinations.</string>
+  <string>Mac Relay reads photos and videos for backups and searches. Approved assistants can only read. Syncing from Immich can add photos, videos and albums or update photo details.</string>
   <key>NSLocalNetworkUsageDescription</key>
   <string>Mac Relay connects to local LAN servers and NAS shares (such as Immich or NFS/SMB destinations) to archive and sync your photos and backups.</string>
   <key>NSAppTransportSecurity</key>
