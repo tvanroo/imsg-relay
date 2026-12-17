@@ -61,7 +61,7 @@ Restart a local assistant if prompted. For remote changes, wait for Cloud Bridge
 | Mail | Selected mailboxes and downloaded messages. Protected or partial items may be unavailable. |
 | Podcasts | Playback position, saved state and cached transcripts. Playing Next is unavailable. |
 | Books | Selected titles, highlights and notes separately |
-| Folders and vaults | Choose a local folder. If access expires, choose it again and review each assistant’s selection. Cloud placeholders, links and locked PDFs are excluded. |
+| Folders and vaults | Choose a local folder for each assistant. Search only shows file details. Full content also allows reading text, Markdown and eligible PDFs. Hidden folders, app packages, links and cloud-only files are skipped. If access expires, choose the folder again and reapprove each assistant. |
 
 ## Check what will change
 

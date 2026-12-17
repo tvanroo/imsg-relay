@@ -7,6 +7,7 @@
   /// terms or body fields. A missing, slow or oversized index uses a local directory walk.
   enum FoldersIndex {
     static func candidates(_ root: URL, deadline: ContinuousClock.Instant) -> [[String]]? {
+      guard !Task.isCancelled, ContinuousClock.now < deadline else { return nil }
       let terms = ["txt", "md", "markdown", "pdf"].map { "kMDItemFSName == '*." + $0 + "'c" }
       guard let query = MDQueryCreate(nil, terms.joined(separator: " || ") as CFString, nil, nil)
       else { return nil }
@@ -19,18 +20,23 @@
         guard !Task.isCancelled, ContinuousClock.now < cutoff else { return nil }
         CFRunLoopRunInMode(.defaultMode, 0.002, true)
       }
+      MDQueryDisableUpdates(query)
       let count = MDQueryGetResultCount(query)
       guard (1...250).contains(count) else { return nil }
       let base = root.pathComponents
       var paths = [[String]]()
       for index in 0..<count {
-        guard let raw = MDQueryGetAttributeValueOfResultAtIndex(query, kMDItemPath, index),
+        guard !Task.isCancelled, ContinuousClock.now < cutoff,
+          let raw = MDQueryGetAttributeValueOfResultAtIndex(query, kMDItemPath, index),
           let path = Unmanaged<AnyObject>.fromOpaque(raw).takeUnretainedValue() as? String
         else { return nil }
+        guard path.utf8.count < Int(MAXPATHLEN), path.hasPrefix("/") else { return nil }
         let parts = (path as NSString).pathComponents
         guard parts.starts(with: base), parts.count > base.count else { continue }
         let relative = Array(parts.dropFirst(base.count))
-        if relative.allSatisfy(FoldersAccess.validComponent) { paths.append(relative) }
+        if relative.count <= 32, relative.allSatisfy(FoldersAccess.validComponent) {
+          paths.append(relative)
+        }
       }
       return paths.isEmpty ? nil : paths.sorted { $0.lexicographicallyPrecedes($1) }
     }
@@ -52,75 +58,118 @@
       root: FoldersAccess.Entry, request: MCPScopedReadRequest,
       visit: ([String], FoldersAccess.Entry?) throws -> Bool
     ) throws -> Bool {
+      try request.checkDeadline()
       if stack.isEmpty { stack.append(Frame(component: "", stamp: root.stamp)) }
-      while let frame = stack.last {
+      guard stack.count <= 32, stack.first?.component == "", root.isCurrent else {
+        throw MCPErrorPayload.cursorInvalid()
+      }
+
+      // Reopen the entire active branch before returning anything. A nested folder may
+      // have changed even if the root and the deepest directory are unchanged.
+      var streams = [DirectoryStream]()
+      var replayBudget = 10000
+      var directory = root
+      for (depth, frame) in stack.enumerated() {
         try request.checkDeadline()
-        let path = stack.dropFirst().map(\.component)
-        guard let directory = root.descendant(path), directory.isDirectory,
-          directory.stamp == frame.stamp
+        guard directory.isDirectory, directory.stamp == frame.stamp,
+          frame.offset >= 0, (0...replayBudget).contains(frame.consumed),
+          frame.consumed > 0 || frame.offset == 0
         else { throw MCPErrorPayload.cursorInvalid() }
-        let fd = directory.descriptor
-        guard lseek(fd, frame.offset, SEEK_SET) == frame.offset else {
-          throw MCPErrorPayload.cursorInvalid()
+        let stream = try DirectoryStream(directory, offset: frame.offset)
+        streams.append(stream)
+        replayBudget -= frame.consumed
+        var replay = Frame(component: frame.component, stamp: frame.stamp, offset: frame.offset)
+        var last: String?
+        for _ in 0..<frame.consumed {
+          guard let name = try stream.next(&replay, request: request)
+          else { throw MCPErrorPayload.cursorInvalid() }
+          last = name
         }
-        let (names, next) = try Self.names(fd)
-        if names.isEmpty {
+        // Darwin can use a smaller initial buffer after reopening. Replay across
+        // buffer boundaries, then save the current stream's actual buffer position.
+        stack[depth] = replay
+        if depth + 1 < stack.count {
+          guard let last, last.utf8.elementsEqual(stack[depth + 1].component.utf8),
+            let child = directory.descendant([last])
+          else { throw MCPErrorPayload.cursorInvalid() }
+          directory = child
+        }
+      }
+
+      var remaining = 250
+      while let stream = streams.last {
+        try request.checkDeadline()
+        let index = stack.count - 1
+        guard stream.directory.isCurrent else { throw MCPErrorPayload.cursorInvalid() }
+        guard let name = try stream.next(&stack[index], request: request) else {
+          guard stream.directory.isCurrent else { throw MCPErrorPayload.cursorInvalid() }
+          streams.removeLast()
           stack.removeLast()
           continue
         }
-        let index = stack.count - 1
-        guard frame.consumed <= names.count else { throw MCPErrorPayload.cursorInvalid() }
-        var descended = false
-        for name in names.dropFirst(frame.consumed) {
-          try request.checkDeadline()
-          let child = directory.descendant([name])
-          stack[index].consumed += 1
-          if let child, child.isDirectory, path.count < 31 {
-            stack.append(Frame(component: name, stamp: child.stamp))
-            descended = true
-          }
-          if try !visit(path + [name], child) { return false }
-          if descended { break }
-        }
-        guard directory.isCurrent else { throw MCPErrorPayload.cursorInvalid() }
-        if !descended {
-          guard next >= 0, next != frame.offset else { throw ReaderError.unsupported }
-          stack[index].offset = next
-          stack[index].consumed = 0
-        }
+        let path = stack.dropFirst().map(\.component) + [name]
+        let child = stream.directory.descendant([name])
+        let descend = child?.isDirectory == true && stack.count < 32
+        if descend, let child { stack.append(Frame(component: name, stamp: child.stamp)) }
+        let more = try visit(path, child)
+        try request.checkDeadline()
+        guard (child ?? stream.directory).isCurrent else { throw MCPErrorPayload.cursorInvalid() }
+        remaining -= 1
+        guard more, remaining > 0 else { return false }
+        if descend, let child { streams.append(try DirectoryStream(child, offset: 0)) }
       }
       return true
     }
 
-    /// Darwin's readdir buffers a group of names. Preserve its underlying seek offset
-    /// at a buffer boundary. A telldir cookie would expire when the stream closes.
-    private static func names(_ descriptor: Int32) throws -> ([String], Int64) {
-      let copy = dup(descriptor)
-      guard copy >= 0 else { throw ReaderError.unavailable }
-      guard let stream = fdopendir(copy) else {
-        close(copy)
-        throw ReaderError.unavailable
-      }
-      defer { closedir(stream) }
-      var results = [String]()
-      var next: Int64?
-      while true {
-        errno = 0
-        guard let entry = readdir(stream) else {
-          guard errno == 0 else { throw ReaderError.unavailable }
-          break
+    /// Each stream lives for one synchronous page. Save the underlying buffer start
+    /// and replay just its consumed prefix, since telldir cookies expire on closedir.
+    private final class DirectoryStream {
+      let directory: FoldersAccess.Entry
+      private let stream: UnsafeMutablePointer<DIR>
+      private var bufferEnd: Int64?
+
+      init(_ directory: FoldersAccess.Entry, offset: Int64) throws {
+        self.directory = directory
+        guard lseek(directory.descriptor, offset, SEEK_SET) == offset else {
+          throw MCPErrorPayload.cursorInvalid()
         }
-        let position = lseek(copy, 0, SEEK_CUR)
-        if let next, position != next, !results.isEmpty { break }
-        next = position
-        let count = Int(entry.pointee.d_namlen)
-        let name = withUnsafeBytes(of: entry.pointee.d_name) { bytes in
-          String(bytes: bytes.prefix(count), encoding: .utf8) ?? ""
+        let copy = dup(directory.descriptor)
+        guard copy >= 0 else { throw ReaderError.unavailable }
+        guard let stream = fdopendir(copy) else {
+          close(copy)
+          throw ReaderError.unavailable
         }
-        if name != ".", name != ".." { results.append(name) }
-        guard results.count <= 10000 else { throw ReaderError.tooLarge }
+        self.stream = stream
       }
-      return (results, next ?? 0)
+
+      deinit { closedir(stream) }
+
+      func next(_ frame: inout Frame, request: MCPScopedReadRequest) throws -> String? {
+        while true {
+          try request.checkDeadline()
+          errno = 0
+          guard let entry = readdir(stream) else {
+            guard errno == 0 else { throw ReaderError.unavailable }
+            return nil
+          }
+          let position = lseek(directory.descriptor, 0, SEEK_CUR)
+          guard position >= 0 else { throw ReaderError.unsupported }
+          if let bufferEnd, position != bufferEnd {
+            frame.offset = bufferEnd
+            frame.consumed = 0
+          }
+          bufferEnd = position
+          let count = Int(entry.pointee.d_namlen)
+          guard let start = MemoryLayout<dirent>.offset(of: \.d_name),
+            start + count <= Int(entry.pointee.d_reclen)
+          else { throw ReaderError.unavailable }
+          let bytes = UnsafeRawBufferPointer(start: UnsafeRawPointer(entry) + start, count: count)
+          let name = String(bytes: bytes, encoding: .utf8) ?? ""
+          if name == "." || name == ".." { continue }
+          frame.consumed += 1
+          return name
+        }
+      }
     }
   }
 #endif

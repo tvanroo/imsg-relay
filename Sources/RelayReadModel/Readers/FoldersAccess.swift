@@ -48,13 +48,17 @@
       let scope = try resolve(bookmark)
       defer { scope.release() }
       let url = scope.url
-      guard url.isFileURL, url.path.hasPrefix("/"), url.pathComponents.count > 1,
-        url.pathComponents.dropFirst().allSatisfy(Self.validComponent),
-        (try? url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true,
-        let root = Entry(parent: nil, url: url), root.isDirectory
+      guard FolderRootPolicy.accepts(url),
+        let root = Entry(
+          parent: nil, url: url, grant: ReaderPrivacy.key(id, bookmark.base64EncodedString())),
+        root.isDirectory
       else { throw ReaderError.denied }
       let result = try body(root)
-      guard root.isCurrent else { throw MCPErrorPayload.itemUnavailable() }
+      // Recheck enclosing directories once per scope. The walk already checks
+      // the open branch after each entry, including the selected directory.
+      guard root.isCurrent, FolderRootPolicy.accepts(url) else {
+        throw MCPErrorPayload.itemUnavailable()
+      }
       return result
     }
 
@@ -62,7 +66,8 @@
       !value.isEmpty
         && value.caseInsensitiveCompare("9K33E3U3T4.net.shinyfrog.bear") != .orderedSame
         && !value.hasPrefix(".") && !value.contains("/")
-        && !value.contains("\0") && !value.contains("\\") && !value.contains(":")
+        && value.rangeOfCharacter(from: .controlCharacters) == nil && !value.contains("\\")
+        && !value.contains(":")
     }
 
     final class Entry {
@@ -72,7 +77,12 @@
       let isDirectory: Bool
       private let parent: Entry?
 
-      init?(parent: Entry?, url: URL) {
+      // Pin each ancestor by identity. A sibling edit changes the directory's
+      // change time, but does not replace the directory or its grant.
+      private let lineage: String
+      var itemStamp: String { ReaderPrivacy.key(lineage, stamp) }
+
+      init?(parent: Entry?, url: URL, grant: String = "") {
         let relative = parent == nil ? url.path : url.lastPathComponent
         let directoryFD = parent?.descriptor ?? AT_FDCWD
         var before = stat()
@@ -101,6 +111,10 @@
         self.info = after
         self.isDirectory = directory
         self.parent = parent
+        let created = after.st_birthtimespec
+        self.lineage = ReaderPrivacy.key(
+          parent?.lineage ?? grant,
+          "\(after.st_dev):\(after.st_ino):\(created.tv_sec):\(created.tv_nsec)")
       }
 
       deinit { close(descriptor) }
@@ -145,6 +159,35 @@
         guard count == size, isCurrent else { throw ReaderError.unavailable }
         return data
       }
+    }
+  }
+
+  /// Inspect only the chosen path and its enclosing directories, never siblings.
+  public enum FolderRootPolicy {
+    public static func accepts(_ url: URL) -> Bool {
+      let parts = url.pathComponents
+      guard url.isFileURL, url.path.hasPrefix("/"), parts.count > 1,
+        parts.dropFirst().allSatisfy(FoldersAccess.validComponent),
+        (try? url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true
+      else { return false }
+      var current = URL(fileURLWithPath: "/", isDirectory: true)
+      for (index, part) in parts.enumerated().dropFirst() {
+        current.appendPathComponent(part, isDirectory: true)
+        var info = stat()
+        guard lstat(current.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+          info.st_flags & UInt32(SF_DATALESS) == 0
+        else { return false }
+        // macOS hides the mount parent and the canonical temporary directory
+        // parent. Neither container itself can be picked as a root.
+        if index == 1, parts.count > 2, part == "Volumes" || part == "private" { continue }
+        guard info.st_flags & UInt32(UF_HIDDEN) == 0,
+          let flags = try? current.resourceValues(forKeys: [
+            .isAliasFileKey, .isPackageKey, .isHiddenKey,
+          ]),
+          flags.isAliasFile == false, flags.isPackage == false, flags.isHidden == false
+        else { return false }
+      }
+      return true
     }
   }
 #endif

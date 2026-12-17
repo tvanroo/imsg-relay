@@ -119,18 +119,8 @@ struct FolderAccessView: View {
     guard panel.runModal() == .OK else { return [:] }
     var additions: [String: Data] = [:]
     for url in panel.urls {
-      let values = try url.resourceValues(forKeys: [
-        .isAliasFileKey, .isSymbolicLinkKey, .isHiddenKey, .isPackageKey, .isDirectoryKey,
-        .volumeIsLocalKey,
-      ])
-      guard values.volumeIsLocal == true, url.pathComponents.count > 1,
-        url.pathComponents.dropFirst().allSatisfy({
-          !$0.hasPrefix(".")
-            && $0.caseInsensitiveCompare("9K33E3U3T4.net.shinyfrog.bear") != .orderedSame
-        }),
+      guard FolderRootPolicy.accepts(url),
         url.resolvingSymlinksInPath().standardizedFileURL.path == url.standardizedFileURL.path,
-        values.isDirectory == true, values.isAliasFile != true, values.isSymbolicLink != true,
-        values.isHidden != true, values.isPackage != true,
         !choices.contains(where: {
           $0.id != replacing && $0.title == url.path(percentEncoded: false)
         }),

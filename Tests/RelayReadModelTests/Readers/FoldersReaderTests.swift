@@ -301,4 +301,97 @@
       return bytes as Data
     }
   }
+
+  extension FoldersReaderTests {
+    @Test func changedRootWithSameLeafRequiresNewSearch() async throws {
+      let roots = try Roots()
+      let reader = roots.reader()
+      let manager = FileManager.default
+      let child = roots.vault.appendingPathComponent("Nested")
+      try manager.createDirectory(at: child, withIntermediateDirectories: false)
+      try Data("fixture".utf8).write(to: child.appendingPathComponent("Note.md"))
+      let checks = MCPAuthorizationChecks()
+      let page = try await MCPReadBudget.$checks.withValue(checks) {
+        try await reader.page(request())
+      }
+      let key = try #require(page.records.first?.rawRecordKey)
+      let moved = roots.directory.appendingPathComponent("Previous")
+      try manager.moveItem(at: roots.vault, to: moved)
+      try manager.createDirectory(at: roots.vault, withIntermediateDirectories: false)
+      try manager.moveItem(at: moved.appendingPathComponent("Nested"), to: child)
+      #expect(try await reader.read(rawRecordKey: key, request: request(full: true)) == nil)
+      await #expect(throws: MCPErrorPayload.serviceUnavailable()) { try await checks.verify() }
+      #expect(roots.openings.active == 0)
+    }
+
+    @Test func changedBookmarkInvalidatesOldItemsAndPages() async throws {
+      let roots = try Roots()
+      let reader = FoldersReader(
+        access: FoldersAccess { _ in .init(url: roots.vault, release: {}) },
+        spotlight: { _, _ in [["A.txt"], ["B.txt"]] })
+      for name in ["A.txt", "B.txt"] {
+        try Data("fixture".utf8).write(to: roots.vault.appendingPathComponent(name))
+      }
+      let first = try await reader.page(request(limit: 1))
+      let cursor = try #require(first.nextCursor)
+      let key = try #require(first.records.first?.rawRecordKey)
+      var changed = request(full: true).selection
+      changed.bookmarks["one"] = Data([3])
+      let replacement = MCPScopedReadRequest(source: .folders, selection: changed)
+      #expect(try await reader.read(rawRecordKey: key, request: replacement) == nil)
+      let stale = MCPScopedReadRequest(
+        source: .folders, selection: changed, cursor: cursor, snapshot: first.snapshot)
+      await #expect(throws: MCPErrorPayload.cursorInvalid()) { try await reader.page(stale) }
+      let fresh = try await reader.page(replacement)
+      let newKey = try #require(fresh.records.first?.rawRecordKey)
+      #expect(try await reader.read(rawRecordKey: newKey, request: replacement) != nil)
+    }
+
+    @Test func malformedGrantCannotRead() async throws {
+      let roots = try Roots()
+      let reader = roots.reader()
+      try Data("fixture".utf8).write(to: roots.vault.appendingPathComponent("Note.md"))
+      let page = try await reader.page(request())
+      let key = try #require(page.records.first?.rawRecordKey)
+      var grant = request(full: true).selection
+      grant.fields = ["unexpected"]
+      let malformed = MCPScopedReadRequest(source: .folders, selection: grant)
+      #expect(await reader.status(for: grant) == .denied)
+      await #expect(throws: ReaderError.denied) { try await reader.page(malformed) }
+      #expect(try await reader.read(rawRecordKey: key, request: malformed) == nil)
+      #expect(roots.openings.active == 0)
+    }
+
+    @Test func nestedRootInPackageAndHiddenAncestorAreRejected() async throws {
+      let roots = try Roots()
+      defer { withExtendedLifetime(roots) {} }
+      for name in ["Archive.app", "Invisible"] {
+        let parent = roots.directory.appendingPathComponent(name)
+        let child = parent.appendingPathComponent("Contents")
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+        if name == "Invisible" {
+          try #require(chflags(parent.path, UInt32(UF_HIDDEN)) == 0)
+        }
+        let access = FoldersAccess { _ in .init(url: child, release: {}) }
+        let reader = FoldersReader(access: access, spotlight: { _, _ in nil })
+        #expect(await reader.status(for: request().selection) == .denied)
+      }
+    }
+
+    @Test func stableSpotlightNominations() async throws {
+      let roots = try Roots()
+      for name in ["B.md", "A.md", "Unsafe\nname.md"] {
+        try Data("fixture".utf8).write(to: roots.vault.appendingPathComponent(name))
+      }
+      let reader = roots.reader { _, _ in
+        [["B.md"], ["Unsafe\nname.md"], ["A.md"], ["B.md"]]
+      }
+      #expect(try await reader.page(request()).records.map(\.title) == ["A", "B"])
+      for nominations in [[], Array(repeating: ["B.md"], count: 251)] {
+        let fallback = roots.reader { _, _ in nominations }
+        #expect(try await fallback.page(request()).records.map(\.title).sorted() == ["A", "B"])
+      }
+      #expect(roots.openings.active == 0)
+    }
+  }
 #endif
