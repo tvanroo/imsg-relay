@@ -73,7 +73,12 @@
     private let file: URL
     private var ledger: Ledger
     private var active = false
-    private var decisions = [String: (revision: UUID, fingerprint: String, allow: Bool)]()
+    private struct Decision: Sendable, Equatable {
+      let revision: UUID
+      let stamp: String
+      let digest: Data?
+    }
+    private var decisions = [String: Decision]()
     // Pruning needs a complete pass. After a restart, defer it to the next full pass.
     private var unseen: Set<String>?
     private var currentReview: VoicemailAudioReview?
@@ -226,9 +231,8 @@
     }
 
     public func decide(_ review: VoicemailAudioReview, approvedDigest: Data?) {
-      decisions[review.reference] = (
-        review.revision, approvedDigest?.base64EncodedString() ?? "", approvedDigest != nil
-      )
+      decisions[review.reference] = Decision(
+        revision: review.revision, stamp: review.fingerprint, digest: approvedDigest)
     }
 
   }
@@ -288,27 +292,37 @@
             let review = VoicemailAudioReview(
               id: item.id, revision: consent.revision, reference: ref,
               fingerprint: stamp, date: item.date)
-            guard let decision = decisions[ref], decision.revision == consent.revision else {
+            // A replaced or unreadable recording must not block unrelated copies on retry.
+            guard let decision = decisions[ref], decision.revision == consent.revision,
+              decision.stamp == stamp
+            else {
+              decisions[ref] = nil
               progress.needsReview = progress.needsReview ?? review
               progress.pending += 1
               continue
             }
-            if decision.allow {
-              let bytes = try await playback(review)
-              guard Data(SHA256.hash(data: bytes)).base64EncodedString() == decision.fingerprint
+            if let digest = decision.digest {
+              let bytes = try? await playback(review)
+              try Task.checkCancellation()
+              guard decisions[ref] == decision else { throw Failure.expired }
+              guard let bytes, Data(SHA256.hash(data: bytes)) == digest
               else {
                 decisions[ref] = nil
-                throw Failure.expired
+                progress.needsReview = progress.needsReview ?? review
+                progress.pending += 1
+                continue
               }
               audio = bytes
             }
           }
           let mime = try content.message(reference: ref, audio: audio)
+          // The user can switch back to transcripts only while a transport awaits Gmail.
+          let approval = audio == nil ? nil : decisions[ref]
           // Label changes and IMAP envelope writes must never reserve the message.
           let check: Authorize = {
             try await self.validateWrite(
               item, stamp: stamp, reference: ref, cached: cached,
-              consent: consent, allowed: allowed, reserve: false)
+              consent: consent, approval: approval, allowed: allowed, reserve: false)
           }
           let client = transport(
             WriteChecks(
@@ -316,7 +330,7 @@
               beforeInsert: {
                 try await self.validateWrite(
                   item, stamp: stamp, reference: ref, cached: cached,
-                  consent: consent, allowed: allowed, reserve: true)
+                  consent: consent, approval: approval, allowed: allowed, reserve: true)
               }))
           try await check()
           let labels = try await client.ensureLabels(names: [labelName], clientID: clientID)
@@ -389,9 +403,10 @@
     private func validateWrite(
       _ item: LocalVoicemail, stamp: String?, reference: String,
       cached: (whisper: String?, pending: Bool, withholdAudio: Bool), consent: VoicemailCopyConsent,
-      allowed: Recheck, reserve: Bool
+      approval: Decision?, allowed: Recheck, reserve: Bool
     ) async throws {
       guard await allowed(), !Task.isCancelled, ledger.receipts[reference] == nil,
+        approval == nil || decisions[reference] == approval,
         item.date >= consent.since || ledger.history[reference] == consent.historyRevision,
         let current = try source.entry(id: item.id), current.date == item.date,
         current.duration == item.duration, current.caller == item.caller,

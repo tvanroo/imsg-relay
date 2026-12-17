@@ -5,43 +5,6 @@
   import Testing
   @testable import RelayReadModel
 
-  private actor SyntheticMailbox {
-    enum Scenario: Sendable {
-      case normal, offline, uncertain
-      case delete(URL)
-    }
-    var copies = [Data]()
-    var requestedLabels = [String]()
-    func requested(_ names: [String]) { requestedLabels += names }
-    func record(_ data: Data) { copies.append(data) }
-
-    struct Client: GmailAPIClient {
-      let check: VoicemailGmailArchive.Authorize
-      let mailbox: SyntheticMailbox
-      let scenario: Scenario
-      func ensureLabels(names: [String], clientID: String) async throws -> [String: String] {
-        #expect(names.count == 1)
-        await mailbox.requested(names)
-        if case .offline = scenario { throw URLError(.notConnectedToInternet) }
-        if case .delete(let db) = scenario {
-          try ReaderFixture.database(db, "UPDATE ZSTOREDMESSAGE SET ZDATEDELETED=123")
-        }
-        return [try #require(names.first): "label"]
-      }
-
-      func importMessage(rawMime: Data, labelIDs: [String], threadID: String?, clientID: String)
-        async throws -> GmailImportResult
-      {
-        #expect(labelIDs == ["label"])
-        #expect(threadID == nil)
-        try await check()
-        await mailbox.record(rawMime)
-        if case .uncertain = scenario { throw URLError(.timedOut) }
-        return GmailImportResult(messageID: "copy", threadID: "thread")
-      }
-    }
-  }
-
   @Suite("Voicemail Gmail copies")
   struct VoicemailGmailTests {
     private func archive(
@@ -275,8 +238,15 @@
       #expect(textOnly.contains("Apple transcript\nUnavailable"))
       #expect(textOnly.contains("Whisper transcript\nLocal words"))
     }
+  }
 
-    @Test func explicitAudioReviewAndStaleProcess() async throws {
+  extension VoicemailGmailTests {
+    enum ReviewCase: CaseIterable, Sendable {
+      case approved, replaced, withdrawn, withdrawnAtInsert
+    }
+
+    @Test(arguments: ReviewCase.allCases)
+    func explicitAudioReviewAndStaleProcess(scenario: ReviewCase) async throws {
       let fixture = try VoicemailFixture()
       defer { fixture.cleanup() }
       let item = try #require(try fixture.source.entry(id: fixture.id))
@@ -289,6 +259,38 @@
       let bytes = try await first.playback(review)
       #expect(await client.copies.isEmpty)
       await first.decide(review, approvedDigest: Data(SHA256.hash(data: bytes)))
+      if scenario == .withdrawn || scenario == .withdrawnAtInsert {
+        let withdrawal: SyntheticMailbox.Scenario =
+          scenario == .withdrawn
+          ? .withdraw(first, review) : .withdrawAtInsert(first, review)
+        await #expect(throws: VoicemailGmailArchive.Failure.self) {
+          _ = try await process(first, client, consent, scenario: withdrawal)
+        }
+        #expect(await client.copies.isEmpty)
+        #expect(try await process(first, client, consent).confirmed == 1)
+        let message = try #require(await client.copies.first)
+        #expect(!String(decoding: message, as: UTF8.self).contains("voicemail.m4a"))
+        return
+      }
+      if scenario == .replaced {
+        await #expect(throws: URLError.self) {
+          _ = try await process(first, client, consent, scenario: .offline)
+        }
+        try Data("incomplete".utf8).write(to: #require(item.audioURL))
+        try insertExcludedRows(fixture, from: 2, through: 2)
+        try ReaderFixture.database(
+          fixture.source.database, "UPDATE ZSTOREDMESSAGE SET ZDATEDELETED=NULL")
+        let retry = try await process(first, client, consent)
+        let changed = try #require(retry.needsReview)
+        #expect(changed != review && retry.confirmed == 1 && retry.pending == 1)
+        await first.decide(changed, approvedDigest: nil)
+        #expect(try await process(first, client, consent).confirmed == 2)
+        let copies = await client.copies
+        #expect(
+          copies.count == 2
+            && copies.allSatisfy { !String(decoding: $0, as: UTF8.self).contains("voicemail.m4a") })
+        return
+      }
       #expect(try await process(first, client, consent).confirmed == 1)
       let mime = String(decoding: try #require(await client.copies.first), as: UTF8.self)
       #expect(mime.contains("voicemail.m4a"))
@@ -404,8 +406,7 @@
       // One new transcript with no recording, followed by 25 deleted records.
       try insertExcludedRows(fixture, from: 10002, through: 10027)
       try ReaderFixture.database(
-        fixture.source.database,
-        "UPDATE ZSTOREDMESSAGE SET ZDATEDELETED=NULL WHERE Z_PK=10002")
+        fixture.source.database, "UPDATE ZSTOREDMESSAGE SET ZDATEDELETED=NULL WHERE Z_PK=10002")
       let newest = try await process(store, client, consent)
       #expect(newest.needsReview == next.needsReview)
       #expect(newest.confirmed == 1)
@@ -440,9 +441,7 @@
       #expect(try await process(replay, client, consent).confirmed == 1)
       #expect(await client.copies.count == 1)
     }
-  }
 
-  extension VoicemailGmailTests {
     @Test func previewMeasuresReadyCopiesAndDefersWaitingJobs() async throws {
       let fixture = try VoicemailFixture()
       defer { fixture.cleanup() }
