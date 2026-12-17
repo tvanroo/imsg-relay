@@ -223,7 +223,7 @@ extension CloudTunnelClient {
       if valid.kind == .call {
         await handleCall(valid, plaintext: pt, received: received, on: s)
       } else {
-        try await handlePairRequest(valid, plaintext: pt)
+        try await handlePairRequest(valid, plaintext: pt, on: s)
       }
     } catch {}
   }
@@ -316,20 +316,41 @@ extension CloudTunnelClient {
     try await s.conn.send(.text(wire))
   }
 
-  private func handlePairRequest(_ env: BridgeEnvelope, plaintext: Data) async throws {
+  private func handlePairRequest(_ env: BridgeEnvelope, plaintext: Data, on session: Session)
+    async throws
+  {
     let json = try MCPJSONValue.parse(plaintext, rejectDuplicateKeys: true)
-    guard let root = json.objectValue, let cid = json["clientId"]?.stringValue,
-      let origin = json["origin"]?.stringValue, let exp = json["expires"]?.intValue
-    else { throw CloudTunnelError.invalidCallPayload("Missing pair_request fields.") }
+    // The gateway binds its five-minute OAuth consent ticket to this signed envelope.
+    guard let root = json.objectValue, let rid = env.rid, root["requestId"]?.stringValue == rid,
+      let exp = root["expires"]?.intValue, exp == env.until,
+      let cid = root["clientId"]?.stringValue,
+      cid.range(of: #"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z"#, options: .regularExpression) != nil,
+      let origin = root["origin"]?.stringValue, Self.isPairingOrigin(origin)
+    else { throw CloudTunnelError.invalidCallPayload("Invalid pairing request.") }
     guard let sources = try? CloudGrantConsent.sourceSet(root["sources"] ?? .array([])),
       let canPreview = CloudCallPermissions.previewScope(root["scope"])
     else { throw CloudTunnelError.invalidCallPayload("Invalid pairing permissions.") }
-    let rid = json["requestId"]?.stringValue ?? env.rid ?? ""
+    let remaining = exp - Int64(now().timeIntervalSince1970)
+    guard (1...300).contains(remaining), isCurrent(env),
+      activeSession?.ephem.publicKey.rawRepresentation == session.ephem.publicKey.rawRepresentation
+    else { return }
+    // Only display consent metadata. Even a legacy frame must never supply a pairing secret.
     await onPairRequest?(
       CloudPairingRequest(
-        requestId: rid, pairCode: json["pairCode"]?.stringValue ?? "", clientId: cid,
+        requestId: rid, pairCode: "", clientId: cid,
         origin: origin, requestedSources: sources, requestsPhotoPreview: canPreview,
         expiresAt: Date(timeIntervalSince1970: Double(exp))))
+  }
+
+  private static func isPairingOrigin(_ origin: String) -> Bool {
+    // Match the gateway's HTTPS redirect origin only, excluding credentials, paths and query data.
+    guard origin.utf8.count <= 512,
+      origin.range(
+        of: #"\Ahttps://(?:[A-Za-z0-9][A-Za-z0-9.-]*|\[[A-Fa-f0-9:.]+\])(?::[0-9]{1,5})?\z"#,
+        options: .regularExpression) != nil,
+      let components = URLComponents(string: origin), let host = components.host, !host.isEmpty
+    else { return false }
+    return (1...65535).contains(components.port ?? 443)
   }
 
   private func emitPresence(_ status: BridgePresenceStatus, on s: Session) async throws {

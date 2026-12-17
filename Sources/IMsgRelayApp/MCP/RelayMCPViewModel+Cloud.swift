@@ -99,7 +99,8 @@ extension RelayMCPViewModel {
         slots = []
         grants = []
         clearPairingRequest()
-        dismissIncomingPairRequest()
+        clearIncomingPairRequest()
+        clearBrowserHandoff()
         tunnelState = .disconnected
         isTunnelConnected = false
         cloudStatusMessage = "Unbound this Mac from Slot \(slotSummary.slot)."
@@ -147,7 +148,9 @@ extension RelayMCPViewModel {
         activeEndpointResolution.apiOrigin == endpoint, request.expiresAt > Date()
       else { return nil }
       activePairingRequest = request
-      startPairingCountdown(until: request.expiresAt)
+      clearIncomingPairRequest()
+      clearBrowserHandoff()
+      startPairingCountdown(request)
       cloudErrorMessage = nil
       return request
     } catch {
@@ -156,23 +159,26 @@ extension RelayMCPViewModel {
     }
   }
 
-  func confirmActivePairing(approved: Bool) async {
-    guard let deviceID = cloudState.deviceId, let request = activePairingRequest else { return }
+  func confirmActivePairing(_ request: CloudPairingRequest, approved: Bool) async {
+    guard isUsingMockCloudClient, !isCloudBusy, !isTornDown,
+      let deviceID = cloudState.deviceId, request == activePairingRequest,
+      !request.requestId.isEmpty, request.expiresAt > Date()
+    else { return }
     isCloudBusy = true
     defer { isCloudBusy = false }
-
     do {
       try await cloudClient.confirmPairing(
-        deviceId: deviceID,
-        requestId: request.requestId,
-        approved: approved
-      )
+        deviceId: deviceID, requestId: request.requestId, approved: approved)
+      guard !isTornDown, deviceID == cloudState.deviceId, request == activePairingRequest else {
+        return
+      }
       clearPairingRequest()
       await refreshCloudStatus()
-      cloudStatusMessage =
-        approved ? "Paired. Review access under Connected assistants." : "Denied pairing request."
     } catch {
-      cloudErrorMessage = error.localizedDescription
+      guard !isTornDown, deviceID == cloudState.deviceId, request == activePairingRequest else {
+        return
+      }
+      cloudErrorMessage = "Couldn’t update the preview. Try again."
     }
   }
 
@@ -328,6 +334,7 @@ extension RelayMCPViewModel {
     remoteStatus = status
     slots = status.devices
     grants = status.grants.filter { $0.isActive(on: deviceID, at: now) }
+    reconcileBrowserHandoff()
     verifyCachedEntitlementIfPresent(knownGraceEnd: knownGrace)
     if !cloudBridgeEnvironment.isLive {
       isTunnelConnected = false
@@ -371,13 +378,14 @@ extension RelayMCPViewModel {
     )
   }
 
-  private func startPairingCountdown(until expiresAt: Date) {
+  private func startPairingCountdown(_ request: CloudPairingRequest) {
+    let expiresAt = request.expiresAt
     pairingCountdownTask?.cancel()
     pairingSecondsRemaining = max(0, Int(ceil(expiresAt.timeIntervalSinceNow)))
     pairingCountdownTask = Task { [weak self] in
       while !Task.isCancelled {
-        try? await Task.sleep(for: .seconds(1))
-        guard let self, let request = self.activePairingRequest else { break }
+        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        guard let self, self.activePairingRequest == request else { return }
         let remaining = max(0, Int(ceil(request.expiresAt.timeIntervalSinceNow)))
         self.pairingSecondsRemaining = remaining
         if remaining == 0 {

@@ -104,8 +104,8 @@ struct CloudPairingAndGrantsCard: View {
           HStack {
             Text(request.origin)
             Spacer()
-            Button("Deny") { Task { await mcpVM.confirmActivePairing(approved: false) } }
-            Button("Approve") { Task { await mcpVM.confirmActivePairing(approved: true) } }
+            Button("Deny") { Task { await mcpVM.confirmActivePairing(request, approved: false) } }
+            Button("Approve") { Task { await mcpVM.confirmActivePairing(request, approved: true) } }
           }.disabled(mcpVM.isCloudBusy)
         }
 

@@ -61,8 +61,9 @@ struct CloudBridgeView: View {
         CloudGetStartedCard(mcpVM: mcpVM)
       }
 
-      if let incoming = mcpVM.incomingPairRequest {
-        CloudIncomingPairRequestCard(request: incoming, mcpVM: mcpVM)
+      if let review = mcpVM.incomingReview {
+        CloudIncomingPairRequestCard(review: review, mcpVM: mcpVM)
+          .id(review.id)
       }
 
       CloudActivationCard(mcpVM: mcpVM)
@@ -81,6 +82,10 @@ struct CloudBridgeView: View {
       .font(.caption.weight(.medium))
       .foregroundStyle(.secondary)
       .padding(.horizontal, 4)
+    }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
+    { _ in
+      Task { await mcpVM.refreshAfterBrowserConsent() }
     }
     .onAppear {
       if mcpVM.cloudBridgeEnvironment != .production || !mcpVM.customEndpointURLInput.isEmpty {

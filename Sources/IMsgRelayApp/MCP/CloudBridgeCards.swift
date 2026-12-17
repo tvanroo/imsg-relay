@@ -139,87 +139,86 @@ struct CloudEnvironmentCard: View {
 }
 
 struct CloudIncomingPairRequestCard: View {
-  let request: CloudPairingRequest
+  let review: PairingReview
   @ObservedObject var mcpVM: RelayMCPViewModel
 
-  private var requestedSourcesLabel: String {
-    let names = request.requestedSources.map(\.displayName).sorted()
-    return names.isEmpty ? "None specified" : names.joined(separator: ", ")
-  }
+  private var request: CloudPairingRequest { review.request }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 8) {
-        Label("Inbound Remote Client Pairing Request", systemImage: "bell.badge.fill")
-          .font(.subheadline.weight(.semibold))
-          .foregroundStyle(.orange)
-        Spacer()
-        RelayPill(
-          text: mcpVM.incomingPairSecondsRemaining > 0
-            ? "Expires in \(mcpVM.incomingPairSecondsRemaining)s" : "Expired",
-          tint: mcpVM.incomingPairSecondsRemaining > 0 ? .orange : .red
+    VStack(alignment: .leading, spacing: 10) {
+      Label("Connect this assistant?", systemImage: "macbook.and.iphone")
+        .font(.headline)
+      PairingOrigin(address: request.origin)
+      if mcpVM.incomingPairSecondsRemaining > 0 {
+        Text(
+          """
+          Confirm this Mac, then choose what the assistant can read in your browser. \
+          It can’t send messages or change your data through Mac Relay.
+          """
         )
-      }
-
-      VStack(alignment: .leading, spacing: 4) {
-        Text("Origin: \(request.origin)")
-          .font(.caption.weight(.medium))
-        Text("Client ID: \(request.clientId)")
-          .font(.caption2.monospaced())
-          .foregroundStyle(.secondary)
-        Text("Requested Sources: \(requestedSourcesLabel)")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        if !request.pairCode.isEmpty {
-          Text("Pairing Code: \(request.pairCode)")
-            .font(.caption.monospaced())
-            .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+        if !request.requestedSources.isEmpty {
+          Text(
+            "Requested: \(request.requestedSources.map(\.displayName).sorted().joined(separator: ", "))"
+          )
+          .fixedSize(horizontal: false, vertical: true)
         }
-      }
-
-      Text(
-        """
-        Approve only a client you recognize. Approved results reach the assistant. Review expanded sources \
-        separately in Connected assistants after pairing.
-        """
-      )
-      .font(.callout)
-      if request.requestsPhotoPreview {
-        RelayPill(
-          text: "Requests photo previews, which may include location metadata",
-          tint: .orange,
-          systemImage: "photo.badge.exclamationmark"
-        )
-      }
-
-      HStack(spacing: 8) {
-        Button("Deny") {
-          Task { await mcpVM.confirmIncomingPairing(approved: false) }
+        if request.requestsPhotoPreview {
+          Label(
+            "If you allow photo previews, they may include location data.", systemImage: "location"
+          )
+          .fixedSize(horizontal: false, vertical: true)
+        }
+        Text("If you didn’t start this request, choose Deny.")
+          .font(.callout)
+        Text("Expires in \(mcpVM.incomingPairSecondsRemaining)s")
+          .font(.callout.monospacedDigit())
+        HStack(spacing: 12) {
+          Button("Deny") {
+            Task { await mcpVM.confirmIncomingPairing(review, approved: false) }
+          }
+          Button("Confirm Mac") {
+            Task { await mcpVM.confirmIncomingPairing(review, approved: true) }
+          }
+          .buttonStyle(.borderedProminent)
         }
         .disabled(mcpVM.isCloudBusy)
-
-        Button("Approve Client") {
-          Task { await mcpVM.confirmIncomingPairing(approved: true) }
-        }
-        .buttonStyle(.borderedProminent)
-        .disabled(mcpVM.incomingPairSecondsRemaining == 0 || mcpVM.isCloudBusy)
-
-        Spacer()
-
-        if mcpVM.incomingPairSecondsRemaining == 0 {
-          Button("Dismiss") {
-            mcpVM.dismissIncomingPairRequest()
-          }
-          .controlSize(.small)
-        }
+      } else {
+        Text("This request expired. Start again in your browser to connect.")
+          .fixedSize(horizontal: false, vertical: true)
+        Button("Dismiss") { mcpVM.dismissIncomingPairRequest(review) }
       }
     }
-    .padding(12)
-    .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
-    .overlay(
-      RoundedRectangle(cornerRadius: 10)
-        .stroke(Color.orange.opacity(0.35), lineWidth: 1)
-    )
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(14)
+    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+  }
+}
+
+// SwiftUI can add visual hyphens mid-hostname. Wrap the exact selectable address instead.
+private struct PairingOrigin: NSViewRepresentable {
+  let address: String
+
+  func makeNSView(context: Context) -> NSTextField {
+    let field = NSTextField(wrappingLabelWithString: address)
+    field.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .medium)
+    field.isSelectable = true
+    field.lineBreakMode = .byCharWrapping
+    field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    return field
+  }
+
+  func updateNSView(_ field: NSTextField, context: Context) {
+    if field.stringValue != address { field.stringValue = address }
+  }
+
+  func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextField, context: Context) -> CGSize?
+  {
+    guard let width = proposal.width, width > 0, width.isFinite, let cell = nsView.cell else {
+      return nil
+    }
+    let bounds = CGRect(x: 0, y: 0, width: width, height: CGFloat.greatestFiniteMagnitude)
+    return CGSize(width: width, height: ceil(cell.cellSize(forBounds: bounds).height))
   }
 }
 

@@ -100,7 +100,9 @@ final class RelayMCPViewModel: ObservableObject {
   var grantExpiryTask: Task<Void, Never>?
   @Published var activePairingRequest: CloudPairingRequest? = nil
   @Published var pairingSecondsRemaining: Int = 0
-  @Published var incomingPairRequest: CloudPairingRequest? = nil
+  @Published var incomingReview: PairingReview?
+  var browserHandoff: PairingReview?
+  var initialPairingGrants: Set<String> = []
   @Published var incomingPairSecondsRemaining: Int = 0
   @Published var licenseCodeInput: String = ""
   @Published var selectedActivationSlot: Int? = nil

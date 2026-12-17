@@ -195,7 +195,11 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
 
   public func confirmPairing(deviceId: String, requestId: String, approved: Bool) async throws {
     let body: [String: Any] = ["requestId": try validateDevice(id: requestId), "approve": approved]
-    _ = try await req("POST", "/v1/pair/confirm", body, try deviceAuth(deviceId), .pairConfirm)
+    let result = try await req(
+      "POST", "/v1/pair/confirm", body, try deviceAuth(deviceId), .pairConfirm)
+    guard result["approved"]?.boolValue == approved else {
+      throw badRes("The pairing decision was not confirmed.")
+    }
   }
 
   public func listGrants(deviceId: String) async throws -> [CloudAuthorizedGrant] {

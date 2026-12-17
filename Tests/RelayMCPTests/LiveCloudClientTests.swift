@@ -45,7 +45,7 @@ private actor MockTransport: CloudHTTPTransport {
   func send(_ r: URLRequest) async throws -> CloudHTTPResponse { try await handler(r) }
 }
 
-private actor InMemoryWS: CloudWebSocketConnection {
+actor InMemoryWS: CloudWebSocketConnection {
   private var q: [CloudWebSocketMessage] = []
   private var w: [CheckedContinuation<CloudWebSocketMessage, Error>] = []
   private var closed = false
@@ -76,7 +76,7 @@ private actor InMemoryWS: CloudWebSocketConnection {
   }
 }
 
-private final class InMemoryWSFactory: CloudWebSocketFactory, @unchecked Sendable {
+final class InMemoryWSFactory: CloudWebSocketFactory, @unchecked Sendable {
   private let box: LockBox<[InMemoryWS]>
   let protos = LockBox<[[String]]>([])
   init(_ conns: [InMemoryWS]) { self.box = LockBox(conns) }
@@ -130,7 +130,7 @@ private func signEnt(
   return try EntitlementVerifier.sign(claims: c, kid: "ent-k1", privateKey: issuer)
 }
 
-private func waitUntil(_ pred: @escaping @Sendable () async -> Bool) async -> Bool {
+func waitUntil(_ pred: @escaping @Sendable () async -> Bool) async -> Bool {
   let end = Date().addingTimeInterval(3)
   while Date() < end {
     if await pred() { return true }
@@ -139,13 +139,15 @@ private func waitUntil(_ pred: @escaping @Sendable () async -> Bool) async -> Bo
   return await pred()
 }
 
-private func sealFrame(
+func sealFrame(
   _ kind: BridgeFrameKind, rid: String, pt: String, to: Curve25519.KeyAgreement.PublicKey,
-  by: Curve25519.Signing.PrivateKey, seq: Int? = nil
+  by: Curve25519.Signing.PrivateKey, seq: Int? = nil,
+  until: Int64 = Int64(Date().timeIntervalSince1970) + 60, policyVersion: Int64 = 1
 ) throws -> String {
   let env = try BridgeEnvelopeCrypto.sealEncrypted(
-    kind: kind, rid: rid, deviceId: testDevId, epoch: seq == nil ? 1 : 2, policyVersion: 1,
-    until: Int64(Date().timeIntervalSince1970) + 60, replyGroup: kind == .call ? testReplyGrp : nil,
+    kind: kind, rid: rid, deviceId: testDevId, epoch: seq == nil ? 1 : 2,
+    policyVersion: policyVersion,
+    until: until, replyGroup: kind == .call ? testReplyGrp : nil,
     plaintext: Data(pt.utf8), recipientPublicKey: to, signingPrivateKey: by)
   var obj: [String: Any] = [
     "type": "message", "from": "group", "dataType": "json",
@@ -170,7 +172,7 @@ private func openFrame(
   return (obj, opened, text)
 }
 
-private func makeTunnel(
+func makeTunnel(
   dir: URL, url: String, epoch: Int, gwKey: Curve25519.Signing.PublicKey,
   keepAwake: KeepAwakeController? = nil,
   ws: any CloudWebSocketFactory = URLSessionCloudWebSocketFactory(),
@@ -192,14 +194,14 @@ private func makeTunnel(
   return (tun, try store.publicKey())
 }
 
-private func tempDir(_ tag: String) throws -> URL {
+func tempDir(_ tag: String) throws -> URL {
   let d = FileManager.default.temporaryDirectory.appendingPathComponent(
     "mr-\(tag)-\(UUID().uuidString)")
   try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
   return d
 }
 
-private func openPresenceHPKE(_ wire: String, macPub: Curve25519.Signing.PublicKey) throws
+func openPresenceHPKE(_ wire: String, macPub: Curve25519.Signing.PublicKey) throws
   -> Curve25519.KeyAgreement.PublicKey
 {
   let res = try openFrame(wire, macPub: macPub, devId: testDevId)
@@ -319,6 +321,16 @@ struct LiveCloudClientTests {
     await #expect(throws: CloudBridgeError.seatLimitReached) { try await act() }
     set(401, #"{"error":"invalid_credentials"}"#)
     await #expect(throws: CloudBridgeError.invalidCredentials) { try await act() }
+    for response in [#"{"approved":false}"#, #"{"approved":"true"}"#, "{}"] {
+      set(200, response)
+      await #expect(throws: LiveCloudClientError.self) {
+        try await client.confirmPairing(
+          deviceId: testDevId, requestId: "22222222-3333-4444-8555-666666666666", approved: true)
+      }
+    }
+    set(200, #"{"approved":false}"#)
+    try await client.confirmPairing(
+      deviceId: testDevId, requestId: "22222222-3333-4444-8555-666666666666", approved: false)
     set(410, #"{"error":"expired"}"#)
     await #expect(throws: CloudBridgeError.pairingExpired) {
       try await client.confirmPairing(
@@ -403,10 +415,12 @@ struct LiveCloudClientTests {
         .call, rid: "44444444-4444-4444-8444-444444444444",
         pt: #"{"name":"sources_list","returnKey":"\#(retB64)"}"#, to: macHpke, by: wrongSign))
     let pairRid = "55555555-5555-4555-8555-555555555555"
+    let pairExpiry = Int64(Date().timeIntervalSince1970) + 60
     let pairPT =
       #"{"requestId":"\#(pairRid)","clientId":"c1","origin":"https://claude.ai","#
-      + #""scope":["mcp:read","media:preview"],"sources":["messages"],"expires":1770000300}"#
-    let pairWire = try sealFrame(.pairRequest, rid: pairRid, pt: pairPT, to: macHpke, by: gwSign)
+      + #""scope":["mcp:read","media:preview"],"sources":["messages"],"expires":\#(pairExpiry)}"#
+    let pairWire = try sealFrame(
+      .pairRequest, rid: pairRid, pt: pairPT, to: macHpke, by: gwSign, until: pairExpiry)
     await conn1.pushInbound(pairWire)
     #expect(await waitUntil { !pairs.get().isEmpty })
     await conn1.pushInbound(pairWire)

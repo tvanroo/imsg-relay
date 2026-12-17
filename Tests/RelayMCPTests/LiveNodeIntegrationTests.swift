@@ -367,6 +367,9 @@ extension LiveNodeIntegrationTests {
     if let pairingInbox {
       let pending = try await pairingInbox.waitForRequest()
       try #require(pending.clientId == clientId)
+      #expect(pending.requestedSources.isEmpty)
+      #expect(pending.pairCode.isEmpty)
+      let beforeConfirmation = try await bridgeClient.fetchStatus(deviceId: deviceId)
       let unconfirmed = try await http.postForm(
         url: baseURL.appendingPathComponent("authorize"),
         headers: approvalHeaders, body: formBody(approval))
@@ -374,6 +377,9 @@ extension LiveNodeIntegrationTests {
       #expect(unconfirmed.header("Location") == nil)
       try await bridgeClient.confirmPairing(
         deviceId: deviceId, requestId: pending.requestId, approved: true)
+      let afterConfirmation = try await bridgeClient.fetchStatus(deviceId: deviceId)
+      let accessUnchanged = beforeConfirmation.grants == afterConfirmation.grants
+      #expect(accessUnchanged)
     }
     // An overbroad selection must not issue a code or consume the consent ticket.
     let rejected = try await http.postForm(

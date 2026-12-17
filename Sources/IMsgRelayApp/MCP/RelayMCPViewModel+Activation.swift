@@ -138,8 +138,9 @@ extension RelayMCPViewModel {
     verifiedEntitlement = nil
     slots = []
     grants = []
-    activePairingRequest = nil
-    incomingPairRequest = nil
+    clearPairingRequest()
+    clearIncomingPairRequest()
+    clearBrowserHandoff()
     tunnelState = .disconnected
     refreshKeepAwakeConditions()
     cloudErrorMessage = nil

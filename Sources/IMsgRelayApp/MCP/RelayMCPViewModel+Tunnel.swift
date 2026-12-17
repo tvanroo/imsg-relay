@@ -169,6 +169,7 @@ extension RelayMCPViewModel {
 
   func handleWillSleep() {
     isSystemSleeping = true
+    clearIncomingPairRequest()
     keepAwakeController.handleWillSleep()
     keepAwakeState = keepAwakeController.state
     enqueueTunnelOperationDetached { [weak self] in
@@ -200,50 +201,14 @@ extension RelayMCPViewModel {
     resetCloudAccessSync()
     localMCPSocketServer?.stop()
     localMCPSocketServer = nil
-    pairingCountdownTask?.cancel()
-    pairingCountdownTask = nil
+    clearPairingRequest()
+    clearBrowserHandoff()
     clearIncomingPairRequest()
     keepAwakeController.teardown()
     keepAwakeState = keepAwakeController.state
     enqueueTunnelOperationDetached { [weak self] in
       await self?.stopCloudTunnelNow()
     }
-  }
-
-  func confirmIncomingPairing(approved: Bool) async {
-    guard let deviceID = cloudState.deviceId,
-      let request = incomingPairRequest,
-      !request.requestId.isEmpty
-    else { return }
-    isCloudBusy = true
-    defer { isCloudBusy = false }
-
-    do {
-      try await cloudClient.confirmPairing(
-        deviceId: deviceID,
-        requestId: request.requestId,
-        approved: approved
-      )
-      if activePairingRequest?.requestId.isEmpty == true
-        || activePairingRequest?.pairCode == request.pairCode
-      {
-        clearPairingRequest()
-      }
-      clearIncomingPairRequest()
-      await refreshCloudStatus()
-      cloudStatusMessage =
-        approved
-        ? "Paired. Review access under Connected assistants." : "Denied remote client pairing."
-    } catch CloudBridgeError.pairingNotFound, CloudBridgeError.pairingExpired {
-      clearIncomingPairRequest()
-      cloudErrorMessage = "Pairing request expired or was no longer valid."
-    } catch {
-      cloudErrorMessage = error.localizedDescription
-    }
-  }
-
-  func dismissIncomingPairRequest() {
-    clearIncomingPairRequest()
   }
 
   // MARK: - Internal Tunnel & Pairing Helpers
@@ -263,6 +228,8 @@ extension RelayMCPViewModel {
   }
 
   func stopCloudTunnelNow() async {
+    clearIncomingPairRequest()
+    clearBrowserHandoff()
     let existing = cloudTunnel
     cloudTunnel = nil
     activeTunnelID = nil
@@ -304,7 +271,8 @@ extension RelayMCPViewModel {
         webSocketFactory: webSocketFactory,
         onPairRequest: { [weak self] request in
           await MainActor.run {
-            self?.handleIncomingPairRequest(request)
+            guard self?.cloudState.deviceId == deviceID else { return }
+            self?.handleIncomingPairRequest(request, for: tunnelID)
           }
         },
         onStateChange: { [weak self] nextState in
@@ -330,37 +298,10 @@ extension RelayMCPViewModel {
     for tunnelID: UUID
   ) {
     guard activeTunnelID == tunnelID else { return }
+    if newState != .connected { clearIncomingPairRequest() }
     tunnelState = newState
     isTunnelConnected = (newState == .connected)
     refreshKeepAwakeConditions()
-  }
-
-  private func handleIncomingPairRequest(_ request: CloudPairingRequest) {
-    incomingPairRequest = request
-    startIncomingPairCountdown(until: request.expiresAt)
-  }
-
-  private func startIncomingPairCountdown(until expiresAt: Date) {
-    incomingPairCountdownTask?.cancel()
-    incomingPairSecondsRemaining = max(0, Int(ceil(expiresAt.timeIntervalSinceNow)))
-    incomingPairCountdownTask = Task { [weak self] in
-      while !Task.isCancelled {
-        try? await Task.sleep(for: .seconds(1))
-        guard let self, let request = self.incomingPairRequest else { break }
-        let remaining = max(0, Int(ceil(request.expiresAt.timeIntervalSinceNow)))
-        self.incomingPairSecondsRemaining = remaining
-        if remaining == 0 {
-          break
-        }
-      }
-    }
-  }
-
-  private func clearIncomingPairRequest() {
-    incomingPairCountdownTask?.cancel()
-    incomingPairCountdownTask = nil
-    incomingPairRequest = nil
-    incomingPairSecondsRemaining = 0
   }
 
   private func rebuildClientStack() {
