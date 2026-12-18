@@ -108,15 +108,14 @@ enum AssistantSetupPrompt {
 
   private static func browserPrompt(_ link: BrowserSetup, remote: String) -> String {
     """
-    Connect Mac Relay here. Check this session’s tools once.
-    If Mac Relay is available, call sources_list, report only the count and stop. Don’t open items.
-    Otherwise use built-in setup. On this Mac prefer free Local MCP (stdio).
-    For remote MCP (Streamable HTTP, OAuth PKCE), use this full Server URL only in the MCP connector. \(remote)
+    Connect Mac Relay here. Check this session’s tools once. On this Mac prefer free Local MCP.
+    If disconnected, offer this app’s Connect or Reconnect for Mac Relay. Don’t add a duplicate.
+    For custom setup (Streamable HTTP, OAuth PKCE), use this full Server URL only in the MCP connector.
     \(link.address)
-    If blocked, show one verified custom MCP step and the URL alone, or ask which MCP options I see. Stop.
-    Don’t search skills, guess menus or browse the Server URL.
-    I’ll confirm on my Mac, then choose access and Connect in the browser. Don’t activate a trial or buy anything.
-    Verify here after setup. Optional help: \(String(link.endpoint.dropLast(4)))/docs → setupInfo.clients
+    I’ll confirm on my Mac and choose Connect in the browser. Don’t activate a trial or buy anything. \(remote)
+    If blocked, give one verified custom MCP step or ask what options I see. Don’t search skills, guess menus or browse the URL.
+    Help: \(String(link.endpoint.dropLast(4)))/docs → setupInfo.clients
+    Verify here with Mac Relay sources_list. On success report only the count and stop. Don’t open items. On failure report the error without secrets.
     """
   }
 
