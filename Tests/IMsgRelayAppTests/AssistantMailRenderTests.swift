@@ -58,6 +58,11 @@ struct AssistantMailRenderTests {
     if let path = ProcessInfo.processInfo.environment["MR_ASSISTANT_MAIL_UI"] {
       let directory = URL(fileURLWithPath: path, isDirectory: true)
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      for dark in [false, true] {
+        let setup = ConnectAssistantSheet(mcpVM: model, isPresented: .constant(true)) { _ in }
+        let filename = dark ? "connect-dark.png" : "connect-light.png"
+        try render(setup, dark: dark, to: directory.appendingPathComponent(filename))
+      }
       let connection = try #require(model.messageConnections.first)
       for (id, name) in [(flow.id.uuidString, "flow"), (connection.hubID, "permissions")] {
         let view = AssistantMailEditor(vm: model, target: id) { _ in }

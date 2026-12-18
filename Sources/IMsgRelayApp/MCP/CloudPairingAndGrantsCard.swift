@@ -70,7 +70,7 @@ struct CloudPairingAndGrantsCard: View {
       let help = AssistantSetupPrompt.instructions(for: current, needsPermission: needsPermission)
       instructionsOnly = PairingClipboard.copy(
         help, into: board, expected: expected, expires: Date().addingTimeInterval(600))
-      if urlOnly && live {
+      if setup != nil && live {
         _ = direct.finishCopy()
         copiedSummary = "Review the request on this Mac, then choose what to share in your browser."
         expanded = false
@@ -141,7 +141,7 @@ struct CloudPairingAndGrantsCard: View {
       link = setup
       copiedURL = urlOnly
       instructionsOnly = !live && setup == nil
-      if urlOnly && live {
+      if setup != nil && live {
         _ = direct.finishCopy()
         copiedSummary = "Review the request on this Mac, then choose what to share in your browser."
         expanded = false
@@ -324,9 +324,10 @@ struct CloudPromptCard<History: View>: View {
     case .connected:
       return "Paste the prompt into one assistant. It includes a one-time code to connect this Mac."
     case .disconnected:
-      return "You can start setup now. Reconnect Cloud Bridge when prompted on this Mac."
+      return "Paste the prompt into your assistant. Reconnect Cloud Bridge only for remote access."
     case .inactive:
-      return "Start setup now. Choose a 90-minute test drive or activate Cloud Bridge on this Mac."
+      return
+        "Paste the prompt into your assistant. Only remote setup needs Cloud Bridge or a 90-minute test drive."
     case .preview:
       return "Preview mode provides setup help without a live pairing code."
     }

@@ -123,9 +123,9 @@ enum AssistantSetupPrompt {
     Otherwise use built-in setup. On this Mac prefer free Local MCP (stdio).
     For remote MCP (Streamable HTTP, OAuth PKCE), use this full Server URL only in the MCP connector. \(remote)
     \(link.address)
-    If blocked, give one verified setup step or ask which MCP options I see. Stop.
+    If blocked, show one verified custom MCP step and the URL alone, or ask which MCP options I see. Stop.
     Don’t search skills, guess menus or browse the Server URL.
-    Optional help only: \(String(link.endpoint.dropLast(4)))/docs → setupInfo.clients
+    Verify here after setup. Optional help: \(String(link.endpoint.dropLast(4)))/docs → setupInfo.clients
     """
   }
 
