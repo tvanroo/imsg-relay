@@ -72,6 +72,7 @@ struct AssistantDirectory: View {
   @Binding var scope: HubScope
   @Binding var position: String?
   let open: (EditorTarget) -> Void
+  var connect: (() -> Void)?
 
   static func filtered(
     _ rows: [HubRow], scope: HubScope, query: String, roles: [String: AssistantRoleTarget] = [:]
@@ -95,12 +96,11 @@ struct AssistantDirectory: View {
         title: "AI Assistants",
         subtitle: "Choose what each assistant can read and who it can message."
       ) {
-        Menu {
-          Button("Local access…") { open(EditorTarget(.localMCP)) }
-          Button("Cloud Bridge…") { open(EditorTarget(.cloudBridge)) }
+        Button {
+          connect?()
         } label: {
           Label("Connect assistant", systemImage: "plus")
-        }.menuStyle(.button).buttonStyle(.borderedProminent).fixedSize()
+        }.buttonStyle(.borderedProminent).fixedSize()
       }
       if let browserStep { BrowserPairingNotice(step: browserStep) }
       HStack {
@@ -117,7 +117,7 @@ struct AssistantDirectory: View {
             .headline)
           if rows.isEmpty {
             Text(
-              "Use Local MCP for apps on this Mac or Cloud Bridge for web and mobile assistants."
+              "Choose Connect assistant and paste the prompt into your assistant."
             )
             .foregroundStyle(.secondary).multilineTextAlignment(.center)
           } else {

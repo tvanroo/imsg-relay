@@ -73,7 +73,7 @@ enum AssistantSetupPrompt {
   }
 
   private static let local = """
-    If you support local stdio on this Mac, offer free Local MCP via AI Assistants → Local access → \
+    Prefer free Local MCP for local stdio on this Mac. Setup: AI Assistants → Connect assistant → Advanced → Local access → \
     your assistant → Copy AI Prompt. Use that route if it’s all you support.
     """
 
@@ -113,15 +113,20 @@ enum AssistantSetupPrompt {
       : availability == .inactive
         ? "Mac Relay will offer a 90-minute test drive, an existing plan or Cloud Bridge for \(CloudBridgePricing.annualRate)."
         : "Reconnect Cloud Bridge on this Mac. A new purchase is not required to reconnect."
-    return """
-      Help me connect Mac Relay with OAuth. Start before \(link.expires.ISO8601Format()). \(next)
-      \(manualSetup(link.address))
-      I’ll activate or reconnect on my Mac, choose Continue pairing, review the request and finish in the browser. \
-      Don’t start a trial or purchase, ask for secrets, or claim access before sources_list succeeds.
-      \(discovery)
-      \(local)
-      Public plan and setup information: \(String(link.endpoint.dropLast(4)))/docs
-      """
+    return browserPrompt(link, remote: next)
+  }
+
+  private static func browserPrompt(_ link: BrowserSetup, remote: String) -> String {
+    """
+    Connect Mac Relay here. Check this session’s tools once.
+    If Mac Relay is available, call sources_list, report only the count and stop. Don’t open items.
+    Otherwise use built-in setup. On this Mac prefer free Local MCP (stdio).
+    For remote MCP (Streamable HTTP, OAuth PKCE), use this full Server URL only in the MCP connector. \(remote)
+    \(link.address)
+    If blocked, give one verified setup step or ask which MCP options I see. Stop.
+    Don’t search skills, guess menus or browse the Server URL.
+    Optional help only: \(String(link.endpoint.dropLast(4)))/docs → setupInfo.clients
+    """
   }
 
   static func valid(_ request: CloudPairingRequest) -> Bool {
@@ -153,18 +158,7 @@ enum AssistantSetupPrompt {
       request.requestsAssistantReceive ? "assistant:receive" : nil,
     ].compactMap { $0 }.joined(separator: " ")
     if let link {
-      return """
-        Connect Mac Relay here. \(status) Reuse a working connection first. Otherwise use Streamable HTTP MCP \
-        with OAuth and PKCE. Keep the full Server URL for OAuth. Never browse it.
-        \(link.address)
-        If chat can’t add it, give one verified step for this app’s custom MCP settings and show the URL alone.
-        Don’t switch apps or guess menus. If unsure, ask which app and device I use.
-        I’ll choose Confirm Mac and finish in the browser. No manual code entry for OAuth.
-        Built-in private exchange only (before \(deadline.ISO8601Format())): \(request.pairCode)
-        After private exchange, use only \(endpoint) for MCP. Never repeat the code, use it as a token or exchange it manually.
-        Setup details: \(String(endpoint.dropLast(4)))/docs → setupInfo.connection
-        Check tools/list and sources_list without opening items. Refresh after permission changes and resume my task.
-        """
+      return browserPrompt(link, remote: trialEndsAt == nil ? "" : status)
     }
     let check =
       request.requestsAssistantSend || request.requestsAssistantReceive

@@ -66,6 +66,7 @@ struct SettingsView: View {
   @State private var connectionSearch = ""
   @State private var assistantSearch = ""
   @State private var assistantScope = HubScope.all
+  @State private var connectingAssistant = false
   @State private var assistantPosition: String?
   @State private var flowSearch = ""
   @State private var connectionPosition: String?
@@ -178,8 +179,34 @@ struct SettingsView: View {
                   messaging: mcpVM.messagingLabels, browserStep: mcpVM.browserStep,
                   roles: mcpVM.assistantRoleTargets, saveRole: mcpVM.saveAssistantRole,
                   query: $assistantSearch, scope: $assistantScope, position: $assistantPosition,
-                  open: { path.append($0) }
+                  open: { path.append($0) }, connect: { connectingAssistant = true }
                 )
+                .onChange(of: mcpVM.incomingReview) { _, review in
+                  if review != nil { connectingAssistant = false }
+                }
+                .sheet(isPresented: $connectingAssistant) {
+                  ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                      Text("Use free Local MCP on this Mac or Cloud Bridge for remote assistants.")
+                      CloudPairingAndGrantsCard(mcpVM: mcpVM, showsHistory: false)
+                      DisclosureGroup("Advanced") {
+                        HStack {
+                          Button("Local access…") {
+                            connectingAssistant = false
+                            path.append(EditorTarget(.localMCP))
+                          }
+                          Button("Cloud Bridge settings…") {
+                            connectingAssistant = false
+                            path.append(EditorTarget(.cloudBridge))
+                          }
+                        }
+                      }
+                    }.padding()
+                  }
+                  .frame(width: 580, height: 420)
+                  Button("Done") { connectingAssistant = false }
+                    .keyboardShortcut(.cancelAction).padding()
+                }
                 .frame(width: size.size.width, height: size.size.height)
                 .onReceive(
                   NotificationCenter.default.publisher(
