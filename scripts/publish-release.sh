@@ -393,7 +393,11 @@ case "$MODE" in
     fi
 
     echo "==> Creating immutable GitHub Release '${TAG}' on '${REPO}'..."
-    gh release create "$TAG" "$DMG_PATH" "${DMG_PATH}.sha256" \
+    release_flags=()
+    if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      release_flags=(--prerelease --latest=false)
+    fi
+    gh release create ${release_flags[@]+"${release_flags[@]}"} "$TAG" "$DMG_PATH" "${DMG_PATH}.sha256" \
       -R "$REPO" \
       --verify-tag \
       --title "Mac Relay ${TAG} (macOS Apple Silicon)" \

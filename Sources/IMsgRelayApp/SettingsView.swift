@@ -115,36 +115,8 @@ struct SettingsView: View {
 
         Divider()
 
-        VStack(alignment: .leading, spacing: 8) {
-          HStack {
-            Text("Mac Relay \(updater.currentVersionLabel)")
-              .font(.caption2.monospaced())
-              .foregroundStyle(.secondary)
-            Spacer()
-          }
-
-          Button {
-            updater.checkForUpdates()
-          } label: {
-            Label("Check for Updates", systemImage: "arrow.triangle.2.circlepath")
-              .frame(maxWidth: .infinity)
-          }
-          .buttonStyle(.bordered)
-          .controlSize(.small)
-          .disabled(!updater.canCheckForUpdates)
-
-          Toggle(
-            "Auto-update",
-            isOn: Binding(
-              get: { updater.automaticallyChecksForUpdates },
-              set: { updater.setAutomaticUpdatesEnabled($0) }
-            )
-          )
-          .toggleStyle(.switch)
-          .controlSize(.mini)
-          .font(.caption)
-        }
-        .padding(12)
+        UpdateControls(updater: updater)
+          .padding(12)
       }
       .navigationSplitViewColumnWidth(min: 190, ideal: 215, max: 250)
     } detail: {

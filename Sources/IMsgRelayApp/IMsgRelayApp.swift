@@ -16,6 +16,16 @@ final class AppUpdaterModel: ObservableObject {
   @Published var automaticallyChecksForUpdates: Bool = true
   @Published var automaticallyDownloadsUpdates: Bool = true
 
+  private let channelDelegate = ChannelDelegate()
+  @Published private(set) var releaseChannel: ReleaseChannel = .stable
+
+  func setReleaseChannel(_ channel: ReleaseChannel) {
+    guard channel != releaseChannel else { return }
+    channelDelegate.channel = channel
+    releaseChannel = channel
+    controller?.updater.resetUpdateCycle()
+  }
+
   private let controller: SPUStandardUpdaterController?
   private var canCheckObservation: NSKeyValueObservation?
 
@@ -26,11 +36,12 @@ final class AppUpdaterModel: ObservableObject {
   }
 
   init() {
+    releaseChannel = channelDelegate.channel
     #if os(macOS)
       if Bundle.main.bundlePath.hasSuffix(".app") {
         let ctrl = SPUStandardUpdaterController(
           startingUpdater: true,
-          updaterDelegate: nil,
+          updaterDelegate: channelDelegate,
           userDriverDelegate: nil
         )
         ctrl.updater.updateCheckInterval = 3600

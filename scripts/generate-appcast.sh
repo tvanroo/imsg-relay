@@ -7,6 +7,8 @@ cd "$ROOT_DIR"
 VERSION="${VERSION:-1.0.0}"
 BUILD_NUMBER="${BUILD_NUMBER:-1000}"
 FEED_ENV="staging"
+LANE="stable"
+CHANNEL_TAG=""
 DMG_PATH=""
 OUT_PATH=""
 ENCLOSURE_URL=""
@@ -27,6 +29,7 @@ Usage: scripts/generate-appcast.sh [options]
 
 Options:
   --env <staging|prod>     Feed environment & Ed25519 key selection (default: staging)
+  --channel <name>         stable (default) or development (signed preview feed)
   --dmg <path>             Path to stapled release DMG (default: dist/Mac-Relay-<version>-arm64.dmg)
   --version <ver>          Marketing version / sparkle:shortVersionString (default: 1.0.0)
   --build-number <int>     Numeric build / sparkle:version > 1 (default: 1000)
@@ -39,6 +42,7 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --channel) [[ $# -ge 2 ]] || die "--channel requires a value"; LANE="$2"; shift 2 ;;
     --env) [[ $# -ge 2 ]] || die "--env requires a value"; FEED_ENV="$2"; shift 2 ;;
     --dmg) [[ $# -ge 2 ]] || die "--dmg requires a value"; DMG_PATH="$2"; shift 2 ;;
     --version) [[ $# -ge 2 ]] || die "--version requires a value"; VERSION="$2"; shift 2 ;;
@@ -55,6 +59,20 @@ done
 if ! [[ "$BUILD_NUMBER" =~ ^[0-9]+$ ]] || (( 10#$BUILD_NUMBER <= 1 )); then
   die "--build-number must be an integer > 1"
 fi
+
+case "$LANE" in
+  stable)
+    [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "stable requires a release version"
+    ;;
+  development)
+    [[ "$FEED_ENV" == prod ]] || die "development updates require the installed app signing key"
+    [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-dev\.[1-9][0-9]*$ ]] || die "expected X.Y.Z-dev.N"
+    [[ -z "$OUT_PATH" ]] || [[ "$(basename "$OUT_PATH")" == appcast-development.xml ]] || die "wrong development feed path"
+    OUT_PATH="${OUT_PATH:-$ROOT_DIR/dist/appcast-development.xml}"
+    CHANNEL_TAG='<sparkle:channel>development</sparkle:channel>'
+    ;;
+  *) die "invalid release channel" ;;
+esac
 
 if [[ -z "$TAG" ]]; then
   TAG="mac-relay-v${VERSION}"
@@ -83,6 +101,9 @@ else
   KEY_NAME="SPARKLE_PROD_EDDSA_KEY"
   EXPECTED_PUB_B64="$PROD_PUBKEY_B64"
   CHANNEL_LINK="https://mac-relay.com/appcast.xml"
+  if [[ "$LANE" == development ]]; then
+    CHANNEL_LINK="https://mac-relay.com/appcast-development.xml"
+  fi
   DEFAULT_URL="https://github.com/tvanroo/imsg-relay/releases/download/${TAG}/${DMG_BASENAME}"
 fi
 
@@ -130,7 +151,7 @@ cat > "$OUT_PATH" <<EOF
     <description>Mac Relay release feed</description>
     <language>en</language>
     <item>
-      <title>Version ${VERSION}</title>
+      <title>Version ${VERSION}</title>${CHANNEL_TAG}
       <pubDate>${PUB_DATE}</pubDate>
       <sparkle:version>${BUILD_NUMBER}</sparkle:version>
       <sparkle:shortVersionString>${VERSION}</sparkle:shortVersionString>
