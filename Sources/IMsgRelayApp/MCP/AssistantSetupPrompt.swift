@@ -125,6 +125,7 @@ enum AssistantSetupPrompt {
     \(link.address)
     If blocked, show one verified custom MCP step and the URL alone, or ask which MCP options I see. Stop.
     Don’t search skills, guess menus or browse the Server URL.
+    I’ll confirm on my Mac, then choose access and Connect in the browser. Don’t activate a trial or buy anything.
     Verify here after setup. Optional help: \(String(link.endpoint.dropLast(4)))/docs → setupInfo.clients
     """
   }

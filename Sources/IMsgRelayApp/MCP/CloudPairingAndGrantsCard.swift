@@ -57,7 +57,7 @@ struct CloudPairingAndGrantsCard: View {
     availability.isConnected && mcpVM.policy.supportedRemoteSources.isEmpty && !direct.allowsMail
   }
 
-  private func copySetup(urlOnly: Bool) {
+  private func copySetup(urlOnly: Bool, exchangeOnly: Bool = false) {
     guard !preparing, !mcpVM.isTornDown else { return }
     let board = NSPasteboard.general
     let expected = board.changeCount
@@ -87,7 +87,7 @@ struct CloudPairingAndGrantsCard: View {
       defer { preparing = false }
       guard !Task.isCancelled else { return }
       let access =
-        urlOnly
+        !exchangeOnly
         ? CloudDirectAccess(
           sources: [], preview: false,
           assistantSend: selection.access.assistantSend,
@@ -99,7 +99,8 @@ struct CloudPairingAndGrantsCard: View {
         copyIssue = "Check Cloud Bridge and try copying again."
         return
       }
-      let setup = try? await BrowserSetup.create(endpoint: endpoint, request: request)
+      let setup =
+        exchangeOnly ? nil : try? await BrowserSetup.create(endpoint: endpoint, request: request)
       guard !Task.isCancelled, !mcpVM.isTornDown else { return }
       guard session == pairingSession, current == availability, !mcpVM.cloudAccessSync.busy,
         selection == direct, policy == mcpVM.policy, !live || mcpVM.activePairingRequest == request
@@ -107,8 +108,8 @@ struct CloudPairingAndGrantsCard: View {
         copyIssue = "The connection or permissions changed. Review them and copy again."
         return
       }
-      if setup == nil && urlOnly {
-        copyIssue = "Couldn’t create a setup URL. Check your connection or use Copy AI Prompt."
+      if setup == nil && (urlOnly || (live && !exchangeOnly)) {
+        copyIssue = "Couldn’t create a setup URL. Retry or use Advanced → Local access on this Mac."
         return
       }
       let text: String?
@@ -188,6 +189,10 @@ struct CloudPairingAndGrantsCard: View {
     }
     var recopy: (() -> Void)?
     if link != nil { recopy = { copyAddress() } }
+    var liveDirectCopy: (() -> Void)?
+    if availability.isConnected && !needsPermission {
+      liveDirectCopy = { copySetup(urlOnly: false, exchangeOnly: true) }
+    }
     return CloudPromptCard(
       availability: availability, policy: mcpVM.policy,
       direct: Binding(
@@ -201,7 +206,7 @@ struct CloudPairingAndGrantsCard: View {
       preparing: preparing, busy: mcpVM.isCloudBusy || mcpVM.cloudAccessSync.busy,
       secondsRemaining: seconds, copiedSummary: copiedSummary,
       copyIssue: copyIssue, copiedURL: copiedURL, instructionsOnly: instructionsOnly,
-      copyURL: copyLink,
+      copyDirect: liveDirectCopy, copyURL: copyLink,
       copyExistingURL: recopy,
       generateAndCopyPrompt: { copySetup(urlOnly: false) },
       startAnother: {
@@ -300,6 +305,7 @@ struct CloudPromptCard<History: View>: View {
   let copyIssue: String?
   var copiedURL = false
   var instructionsOnly = false
+  var copyDirect: (() -> Void)?
   var copyURL: (() -> Void)?
   var copyExistingURL: (() -> Void)?
   let generateAndCopyPrompt: () -> Void
@@ -353,10 +359,6 @@ struct CloudPromptCard<History: View>: View {
             Button("Start over", action: startAnother)
           }
         } else {
-          if availability.isConnected {
-            DirectPairingPicker(policy: policy, draft: $direct, expanded: $expanded)
-              .disabled(preparing || busy)
-          }
           HStack {
             Button(action: generateAndCopyPrompt) {
               Label(preparing ? "Preparing…" : "Copy AI Prompt", systemImage: "sparkles")
@@ -373,10 +375,19 @@ struct CloudPromptCard<History: View>: View {
           }
           if copyURL != nil {
             Text(
-              "Use the URL for custom connectors. In Gemini, choose Connectors → + Custom → Cloud MCP."
+              "Use Copy MCP URL if your assistant asks for a server URL. Choose OAuth."
             )
             .font(.callout).foregroundStyle(.secondary)
           }
+        }
+        if let copyDirect, copiedSummary == nil {
+          DisclosureGroup("Advanced · Private code exchange") {
+            Text(
+              "Only for clients with built-in private exchange. OAuth permissions are chosen in the browser."
+            )
+            DirectPairingPicker(policy: policy, draft: $direct, expanded: $expanded)
+            Button("Copy private exchange prompt", action: copyDirect)
+          }.disabled(preparing || busy)
         }
         history()
       }
