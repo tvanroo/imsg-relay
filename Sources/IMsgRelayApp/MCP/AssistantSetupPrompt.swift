@@ -109,14 +109,15 @@ enum AssistantSetupPrompt {
   private static func browserPrompt(_ link: BrowserSetup, remote: String) -> String {
     """
     Connect Mac Relay here. Check this session’s tools once. On this Mac prefer free Local MCP.
-    If disconnected, offer Connect or Reconnect. Don’t add a duplicate.
+    If saved, offer Connect or Reconnect. Don’t add a duplicate.
+    If new, create a Custom Connector in this chat. Show the Connect button here.
     Use this full Server URL only in the MCP connector (Streamable HTTP, OAuth PKCE).
     \(link.address)
-    I’ll approve access on my Mac and choose Connect in the browser. Don’t activate a trial or buy anything. \(remote)
-    If blocked, use Help for one verified custom MCP step. Don’t search skills, guess menus or browse the URL.
-    Help: \(String(link.endpoint.dropLast(4)))/docs → setupInfo.clients
-    Call sources_list here. On success report only the count and stop. Don’t open items.
-    On failure report the error without secrets.
+    If Dot or ChatGPT needs manual setup, show https://chatgpt.com/plugins → Add → Add custom MCP server. \
+    Name Mac Relay. Give the URL on its own line. Keep OAuth. Skip Advanced. Create as a plugin.
+    I’ll approve on my Mac and choose Connect in the browser. Don’t activate a trial or buy anything. \(remote)
+    Call sources_list here. On success report only the count and stop. Don’t open items. \
+    On failure report the error without secrets. Never browse the Server URL.
     """
   }
 
@@ -164,7 +165,7 @@ enum AssistantSetupPrompt {
       One-time setup code (use before \(deadline.ISO8601Format())): \(request.pairCode)
       Use built-in private exchange first. Fallback: OAuth with PKCE (\(scopes)). I’ll enter the code in the browser. \
       Mac Relay opens a review window on my Mac. Have me compare the \
-      assistant address, choose Confirm Mac and return to the browser to select sources. Save the sign-in \
+      assistant address, approve access on my Mac and choose Connect in the browser. Save the sign-in \
       using the client’s secure credential store so I can reconnect without this code.
       Only a client with built-in private exchange and secure storage may exchange \
       the code at \(exchange.absoluteString) and save the returned credential privately. \

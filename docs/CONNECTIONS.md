@@ -56,9 +56,19 @@ Open **AI Assistants → Local access**, expand the source and choose **Check Se
 
 **On this Mac** use free Local MCP. Choose the individual assistant in Local access, select **Copy AI Prompt** and approve any setup preview for that client. Paste the prompt into that assistant on this Mac. The one-time code confirms its saved configuration. New connections start with no sources selected. Existing connections keep their permissions.
 
-**On the web or your phone** a remote MCP client needs Cloud Bridge. Open **AI Assistants → Connect assistant → Cloud Bridge**. If your assistant asks for a **Server URL**, choose **Copy MCP URL**. Paste the whole line in that field before the countdown ends. Keep the browser open and check the request on your Mac. The link works without entering a separate code. If it expires, replace the entire link.
+**For assistants that run elsewhere**, open **AI Assistants → Connect assistant**. Remote MCP uses Cloud Bridge. If your assistant asks for a **Server URL**, choose **Copy MCP URL**. Paste the whole line in that field before the countdown ends. Keep the browser open and check the request on your Mac. The link works without entering a separate code. If it expires, replace the entire link.
 
-For guided setup, choose **Copy AI Prompt**. If your assistant can’t install the connector from chat, use its custom connector settings. When Cloud Bridge is inactive you can choose a 90-minute test drive, activate an existing plan or sign up for $10 a year on your Mac.
+**Dot and ChatGPT** use [ChatGPT Plugins](https://chatgpt.com/plugins). For a new connection, choose **Add (+) → Add custom MCP server** if available. In Mac Relay, expand **Set up Dot or ChatGPT**.
+
+| Field | Enter |
+| --- | --- |
+| Name | Mac Relay |
+| Server URL | Choose **Copy Server URL** in Mac Relay and paste the whole line. |
+| Authentication | OAuth |
+
+Leave Description and Advanced OAuth settings blank. Read the warning and check the box if you agree. Choose **Create as a plugin → Continue to Mac Relay**. If the connector you want is already installed, use its connection settings instead of creating it again.
+
+For guided setup in other clients, choose **Copy AI Prompt**. If your assistant can’t install the connector from chat, use its custom connector settings. When Cloud Bridge is inactive you can choose a 90-minute test drive, activate an existing plan or sign up for $10 a year on your Mac.
 
 A setup code works once for up to ten minutes. Paste the prompt only into the intended assistant. If an older setup screen asks for a code, enter it on the Mac Relay authorization page. The client saves its own sign-in. New browser sign-ins can stay connected while the client refreshes them. After 30 days without a refresh, pair again. A client that supports private direct exchange can obtain a separate credential for up to 30 days, subject to the test drive or subscription. A field that accepts only a fixed bearer token cannot redeem a setup code. Never paste a saved credential into chat.
 
@@ -66,20 +76,22 @@ A code issued by an older version may still work for a previously paired direct 
 
 **End Test Drive** stops remote access on this Mac and clears the trial’s remote permissions, including photo previews. Local assistant permissions and saved copies stay in place. If Cloud Bridge can’t confirm the early stop, use **Try again** when you’re online. The original end time still applies. Copying a new prompt does not disconnect an assistant that already paired.
 
-**If your browser asks you to confirm this Mac**, check the address in Mac Relay. Choose **Deny** if you didn’t start the request. **Confirm Mac** lets you continue setup. It grants no access by itself. Return to your browser to choose what the assistant can read. When you come back to Cloud Bridge, check **Connected assistants** for the permissions saved for that connection. If the request expires, restart setup in your browser.
+**Finish pairing.** Match the address in the browser with the one shown on your Mac. Choose **Deny** if you didn’t start the request. Choose what to share and select **Approve access** on your Mac. Choose **Connect** in the browser. Both actions are required, in either order. Older Macs may ask you to select sources in the browser.
+
+Return to the original chat and ask “Use Mac Relay to call sources_list. Return only the count. Don’t open items.” Zero is a valid result when no sources are shared. If the tool is missing, check the connector in that client before changing access.
 
 **Image previews.** If an older setup shares previews, **Turn off shared previews** under **Access on this Mac** stops those images without changing cloud permissions. For a local assistant, choose **Review access** and turn on **Include image previews** under Photos or Immich. Each library has its own switch. **Enable all reads** leaves new previews off. Switching a library off removes its preview permission. In **Cloud permissions**, **Allow cloud photo previews** applies only to remote connections. Previews can include location details. For Apple Photos, Mac Relay uses the date and location currently shown in Photos. Removing a location in Photos removes it from future previews. If the edited photo is unavailable on this Mac, Mac Relay skips the preview. It won’t fetch an original from iCloud or undo a crop.
 
 | To change access for | Open |
 | --- | --- |
 | A local assistant | **AI Assistants → Local access → Local AI clients → Review access…** |
-| A paired remote assistant | Open the assistant in **AI Assistants** or **Cloud Bridge → Connected assistants**. Choose **Review access…** for a request or **Edit access…** to change current permissions. |
+| A paired remote assistant | Open the connection in **AI Assistants** and choose **Edit access…**. |
 
 **Local assistants.** New setups use separate permissions for each assistant. Older setups may still share Messages, Photos, Notes, Voice Memos, Contacts and Immich across local clients. To give one assistant different access, open **Review access**, choose **Separate access by assistant**, review the selections and save. This change is one way. Older clients that Mac Relay cannot identify need their own setup.
 
 **Remote assistants.** Review each assistant under **Cloud Bridge**. A source must be allowed on this Mac, in Cloud permissions and for that assistant. Photo previews require separate permission.
 
-Search for **Needs review** in AI Assistants or Flows to find requests. An assistant can already read Messages while waiting for your decision about Mail. Open its row to check each source. **Pending** means the assistant asked for access. **Review selection** means you need to choose the items again. You can leave either source off.
+Dot and ChatGPT can both appear as ChatGPT. Match the connection ID shown on the Mac during pairing to the last eight characters of the row. Permissions apply only to that connection. Sources you haven’t approved stay off. **Missing selection** means a saved location is unavailable. Use **Edit access** to choose another location or leave it off.
 
 **No access** means no sources are shared with that assistant. **Offline** means the connection cannot currently reach your Mac. If a connection expires while you are viewing it, choose **Connect again…** in Connected assistants or open its row in AI Assistants and choose **Copy AI Prompt**. If the entry has disappeared, use **Connect an assistant** in Cloud Bridge. Check which sources are listed before sharing the prompt.
 

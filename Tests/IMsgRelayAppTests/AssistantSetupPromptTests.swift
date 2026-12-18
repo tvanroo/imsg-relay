@@ -28,7 +28,7 @@ struct AssistantSetupPromptTests {
     #expect(prompt.contains("OAuth with PKCE") && prompt.contains("secure credential store"))
     #expect(prompt.contains("https://example.invalid/pair/exchange"))
     #expect(!prompt.contains("secure bearer-token"))
-    #expect(prompt.contains("choose Confirm Mac and return to the browser to select sources"))
+    #expect(prompt.contains("approve access on my Mac and choose Connect in the browser"))
     #expect(prompt.contains("Connected assistants") && prompt.contains("Edit access"))
     #expect(prompt.contains("free Local MCP"))
     #expect(make(fixture, -60) == nil)

@@ -246,8 +246,8 @@ struct SourceReadinessView: View {
       }
       let approved = mcpVM.grants.contains { mcpVM.effectiveCloudSources(for: $0).contains(source) }
       return approved
-        ? "Review each assistant’s access in Connected Assistants."
-        : "No loaded assistant grant includes this source. Refresh Cloud Bridge and review Connected Assistants."
+        ? "You can change sharing in AI Assistants → Edit access."
+        : "No connected assistant has access to this source. You can share it in AI Assistants → Edit access."
     }
     return mcpVM.localReadSummary(for: source)
   }

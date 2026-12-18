@@ -45,8 +45,7 @@ struct CloudAssistantStatusTests {
         fixture(pending: true, device: "another"),
       ] {
         model.grants = [grant]
-        let pending = model.needsReview(grant)
-        #expect(!pending)
+        #expect(!model.assistantAccess(for: grant).canEdit)
         let recovery = model.recoveryForMissingGrant(grant)
         #expect(recovery != nil)
         #expect(model.effectiveCloudSources(for: grant).isEmpty)
@@ -77,23 +76,26 @@ struct CloudAssistantStatusTests {
     #expect(access(fixture(expired: true), policy: policy).dateLabel.hasPrefix("Expired "))
   }
 
-  @Test func partialRequestsKeepApprovedReadsAndIdentifyPendingSources() {
-    let policy = MCPPolicySnapshot(local: [.messages], remote: [.messages])
+  @Test func legacyRequestsNeverRequireAnotherReviewOrActivateUnapprovedSources() {
+    let policy = MCPPolicySnapshot(local: [.messages, .mail], remote: [.messages, .mail])
     let mixed = access(fixture(pending: true), policy: policy)
     let pending = access(fixture(sources: [], pending: true), policy: policy)
     for row in [mixed, pending] {
-      #expect(row.state == .pending)
-      #expect(row.badge(bridge: "Connected") == "Needs review")
-      #expect(row.badge(bridge: "Offline") == "Needs review")
-      #expect(row.status(for: .mail) == "Pending")
-      #expect(row.matches("  ReVIew  "))
+      #expect(row.status(for: .mail) == "Off")
+      #expect(!row.matches("review"))
       #expect(row.canEdit)
     }
     #expect(mixed.allowed == [.messages])
+    #expect(mixed.state == .ready)
+    #expect(mixed.badge(bridge: "Connected") == "Connected")
+    #expect(mixed.badge(bridge: "Offline") == "Offline")
+    #expect(mixed.guidance == nil)
     #expect(mixed.status(for: .messages) == "Read only")
     #expect(mixed.summary.hasPrefix("Can read 1 source · "))
     #expect(mixed.matches("can read"))
     #expect(pending.allowed.isEmpty)
+    #expect(pending.state == .noSources)
+    #expect(pending.badge(bridge: "Connected") == "No access")
     #expect(pending.summary.hasPrefix("No sources shared · "))
     #expect(!pending.matches("read only"))
     #expect(!mixed.matches("new permission"))
@@ -121,7 +123,8 @@ struct CloudAssistantStatusTests {
     #expect(partial.matches("Messages"))
     #expect(partial.matches(flows ? "Source access" : "Can read"))
     #expect(!partial.matches("Read only"))
-    #expect(partial.matches("Needs review"))
+    #expect(partial.matches("Connected"))
+    #expect(!partial.matches("Needs review"))
     #expect((partial.destination != nil) == flows)
     let blocked = HubRow.localAssistant(
       id: "local", name: "Assistant", installed: true, sources: nil, flows: flows)
@@ -153,7 +156,7 @@ struct CloudAssistantStatusTests {
       #expect(
         row.status(for: .messages)
           == (policy.local.isEmpty ? "Off on this Mac" : "Off in Cloud Bridge"))
-      #expect(row.status(for: .mail) == "Pending")
+      #expect(row.status(for: .mail) == "Off on this Mac")
       let draft = AssistantDraft(grant: grant, policy: policy)
       #expect(draft.enabled.isEmpty)
       #expect(draft.permitted(for: grant, policy: policy))
@@ -167,7 +170,7 @@ struct CloudAssistantStatusTests {
       grant: grant, policy: policy, deviceID: "mac", now: grant.expiresAt)
     #expect(row.state == .expired)
     #expect(!row.canEdit)
-    #expect(!row.needsReview)
+    #expect(row.state != .missingSelection)
     #expect(row.allowed.isEmpty)
     #expect(row.status(for: .mail) == "Expired")
     #expect(row.summary.hasPrefix("Expired"))
@@ -180,11 +183,11 @@ struct CloudAssistantStatusTests {
     let missing = access(fixture(sources: [.messages, .mail]), policy: policy)
     #expect(missing.state == .missingSelection)
     #expect(missing.allowed == [.messages])
-    #expect(missing.status(for: .mail) == "Review selection")
+    #expect(missing.status(for: .mail) == "Missing selection")
     let off = access(fixture(sources: []), policy: policy)
     #expect(off.badge(bridge: "Connected") == "No access")
     #expect(off.canEdit)
-    #expect(!off.needsReview)
+    #expect(off.state == .noSources)
     let ready = access(fixture(), policy: policy)
     #expect(ready.badge(bridge: "Offline") == "Offline")
     #expect(ready.guidance == nil)
@@ -211,7 +214,7 @@ struct CloudAssistantStatusTests {
       #expect(!applied)
       #expect(model.grants.isEmpty)
       #expect(model.recoveryForMissingGrant(first) != nil)
-      #expect(!model.needsReview(first))
+      #expect(model.effectiveCloudSources(for: first).isEmpty)
       let overwritten = await model.refreshCloudStatus { _ in
         model.grants = [next]
         return old
@@ -219,7 +222,7 @@ struct CloudAssistantStatusTests {
       #expect(!overwritten)
       #expect(model.grants == [next])
       #expect(model.recoveryForMissingGrant(first) == nil)
-      #expect(!model.needsReview(first))
+      #expect(model.effectiveCloudSources(for: first).isEmpty)
       let staleError = await model.refreshCloudStatus { _ in
         model.grants = [first]
         throw CloudBridgeError.deviceNotBound

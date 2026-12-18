@@ -389,10 +389,16 @@ struct CloudPromptCard<History: View>: View {
             .font(.callout).foregroundStyle(.secondary)
           }
         }
+        if let copy = copiedSummary != nil && secondsRemaining > 0 ? copyExistingURL : copyURL {
+          DisclosureGroup("Set up Dot or ChatGPT") {
+            DotSetupFields(copyServerURL: copy, preparing: preparing || busy)
+              .padding(.top, 6)
+          }
+        }
         if let copyDirect, copiedSummary == nil || secondsRemaining == 0 {
           DisclosureGroup("Advanced · Private code exchange") {
             Text(
-              "Only for clients with built-in private exchange. OAuth permissions are chosen in the browser."
+              "Only for clients with built-in private exchange. For OAuth, approve access on this Mac."
             )
             DirectPairingPicker(policy: policy, draft: $direct, expanded: $expanded)
             Button("Copy private exchange prompt", action: copyDirect)
@@ -402,6 +408,52 @@ struct CloudPromptCard<History: View>: View {
         history()
       }
     }
+  }
+}
+
+struct DotSetupFields: View {
+  let copyServerURL: () -> Void
+  let preparing: Bool
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      if let plugins = URL(string: "https://chatgpt.com/plugins") {
+        Link("Open ChatGPT Plugins ↗", destination: plugins)
+      }
+      Text("Choose **Add (+) → Add custom MCP server**. Paste the full URL into **Server URL**.")
+      Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 8) {
+        GridRow {
+          Text("Name").foregroundStyle(.secondary)
+          Text("Mac Relay").textSelection(.enabled)
+        }
+        GridRow {
+          Text("Server URL").foregroundStyle(.secondary)
+          Button(preparing ? "Preparing…" : "Copy Server URL", action: copyServerURL)
+            .disabled(preparing)
+            .help("Paste this one-time address into the Server URL field in ChatGPT.")
+        }
+        GridRow {
+          Text("Authentication").foregroundStyle(.secondary)
+          Text("OAuth")
+        }
+      }
+      Text(
+        "Leave Description and Advanced OAuth settings blank. Read the warning and check the box if you agree."
+      )
+      Text(
+        """
+        Choose **Create as a plugin** → **Continue to Mac Relay**. \
+        Approve access once on this Mac and choose **Connect** in the browser.
+        """
+      )
+      Text("Back in the original chat, try this message.")
+      Text("Use Mac Relay to call sources_list. Return only the count. Don’t open items.")
+        .textSelection(.enabled)
+        .padding(9)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
+    }
+    .font(.callout)
+    .fixedSize(horizontal: false, vertical: true)
   }
 }
 

@@ -147,14 +147,23 @@ struct CloudIncomingPairRequestCard: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      Label("Step 1 of 2 · Confirm this Mac", systemImage: "person.badge.key.fill")
-        .font(.title3.bold()).foregroundStyle(Color.accentColor)
+      Label(
+        request.grantId == nil ? "Confirm this Mac" : "Choose access for this assistant",
+        systemImage: "person.badge.key.fill"
+      )
+      .font(.title3.bold()).foregroundStyle(Color.accentColor)
       Text(review.originCaption)
         .font(.callout).foregroundStyle(.secondary)
       PairingOrigin(address: request.origin)
+      if let grantID = request.grantId {
+        Text("Connection ID · \(grantID.suffix(8))")
+          .font(.caption.monospaced()).foregroundStyle(.secondary)
+      }
       if mcpVM.incomingPairSecondsRemaining > 0 {
         Text(
-          "Check that the address matches your browser. Confirm here, then finish in your browser."
+          request.grantId == nil
+            ? "Check that the address matches your browser. Confirm here, then finish in your browser."
+            : "Match the address in your browser. Approve access here once and choose Connect in the browser."
         )
         .fixedSize(horizontal: false, vertical: true)
         if request.grantId != nil {

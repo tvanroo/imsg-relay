@@ -102,6 +102,10 @@ struct AssistantMailRenderTests {
     }
     for dark in [false, true] {
       let style = dark ? "dark" : "light"
+      try render(
+        DotSetupFields(copyServerURL: {}, preparing: false).frame(width: 390).padding(18),
+        dark: dark, size: NSSize(width: 430, height: 480),
+        to: directory.appendingPathComponent("dot-setup-" + style + ".png"))
       let states = VStack(alignment: .leading, spacing: 14) {
         card(.inactive)
         card(.disconnected(trialEndsAt: nil))
@@ -214,9 +218,9 @@ struct AssistantMailRenderTests {
     }
   }
 
-  private func render(_ view: some View, dark: Bool, to url: URL) throws {
+  private func render(_ view: some View, dark: Bool, size: NSSize? = nil, to url: URL) throws {
     _ = NSApplication.shared
-    let frame = NSRect(x: 0, y: 0, width: dark ? 670 : 850, height: 720)
+    let frame = NSRect(origin: .zero, size: size ?? NSSize(width: dark ? 670 : 850, height: 720))
     let window = NSWindow(
       contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
     window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)

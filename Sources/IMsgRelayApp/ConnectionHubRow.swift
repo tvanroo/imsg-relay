@@ -67,7 +67,7 @@ extension HubRow {
   ) -> Self {
     let grant = access.grant
     let showRoute = flows && !access.allowed.isEmpty
-    let paired = access.messagingLabel.map { "Pairing · " + $0 + " · " } ?? ""
+    let paired = access.messagingLabel.map { $0 + " · " } ?? ""
     let detail =
       access.allowed.isEmpty
       ? (paired.isEmpty ? access.summary : paired + "No sources shared · " + access.dateLabel)

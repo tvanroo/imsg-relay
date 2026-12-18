@@ -6,7 +6,7 @@ import RelayReadModel
 /// while an assistant has no access, or while only some reads are approved.
 struct CloudAssistantAccess {
   enum State: Equatable {
-    case unavailable, expired, pending, missingSelection, noSources, ready
+    case unavailable, expired, missingSelection, noSources, ready
   }
 
   let state: State
@@ -36,27 +36,27 @@ struct CloudAssistantAccess {
       LiveScopedReaders.isSupportedInBuild($0) && policy.isAllowed(source: $0, for: caller)
     }
     self.allowed = allowed
-    if grant.pendingApproval {
-      state = .pending
-    } else if grant.sources.contains(where: {
+    // A legacy request is a ceiling, not another step in setup. Only
+    // permissions effective for this particular grant count as shared.
+    if grant.sources.contains(where: {
       $0.isExpanded && LiveScopedReaders.isSupportedInBuild($0) && !allowed.contains($0)
         && policy.remote.contains($0) && policy.local.contains($0)
     }) {
       state = .missingSelection
     } else {
-      let messaging = grant.allowsAssistantSend || grant.allowsAssistantReceive
+      let messaging =
+        !grant.pendingApproval && (grant.allowsAssistantSend || grant.allowsAssistantReceive)
       state = allowed.isEmpty && !messaging ? .noSources : .ready
     }
   }
 
   var canEdit: Bool { state != .unavailable && state != .expired }
-  var needsReview: Bool { state == .pending || state == .missingSelection }
 
   func badge(bridge: String) -> String {
     switch state {
     case .unavailable: "Unavailable"
     case .expired: "Expired"
-    case .pending, .missingSelection: "Needs review"
+    case .missingSelection: "Missing selection"
     case .noSources: "No access"
     case .ready: bridge
     }
@@ -66,9 +66,9 @@ struct CloudAssistantAccess {
     switch state {
     case .unavailable: "This connection is no longer available on this Mac."
     case .expired: "Use Copy AI Prompt to connect this assistant again."
-    case .pending: "Review the request and choose what this assistant can read."
-    case .missingSelection: "Review access and choose which items to share again."
-    case .noSources: "No sources are shared. Edit access to choose what to share."
+    case .missingSelection:
+      "Some saved locations are unavailable. Use Edit access to choose new ones."
+    case .noSources: "Sharing is off. You can choose sources in Edit access."
     case .ready: nil
     }
   }
@@ -79,7 +79,7 @@ struct CloudAssistantAccess {
       switch state {
       case .unavailable: return "Unavailable"
       case .expired: return "Expired"
-      case .ready, .noSources, .pending, .missingSelection: return "Until revoked"
+      case .ready, .noSources, .missingSelection: return "Until revoked"
       }
     }
     let date = grant.expiresAt.formatted(date: .abbreviated, time: .shortened)
@@ -120,12 +120,9 @@ struct CloudAssistantAccess {
       let level = selection.canReadContent ? "Full content" : "Search only"
       return "\(level) · \(selection.resourceIDs.count) selected"
     }
-    if source.isExpanded && grant.pendingApproval && grant.requestedSources.contains(source) {
-      return "Pending"
-    }
     guard policy.local.contains(source) else { return "Off on this Mac" }
     guard policy.remote.contains(source) else { return "Off in Cloud Bridge" }
-    if source.isExpanded && grant.sources.contains(source) { return "Review selection" }
+    if source.isExpanded && grant.sources.contains(source) { return "Missing selection" }
     return "Off"
   }
 }

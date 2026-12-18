@@ -246,10 +246,6 @@ enum CloudAssistantSave {
 }
 
 extension RelayMCPViewModel {
-  func needsReview(_ grant: CloudAuthorizedGrant) -> Bool {
-    grants.contains(grant) && assistantAccess(for: grant).needsReview
-  }
-
   func effectiveCloudSources(for grant: CloudAuthorizedGrant) -> Set<MCPSource> {
     guard grants.contains(grant) else { return [] }
     return assistantAccess(for: grant).allowed

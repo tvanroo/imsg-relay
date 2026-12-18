@@ -74,11 +74,11 @@ struct SourceAssistantListTests {
     }
     let policy = MCPPolicySnapshot(local: [.mail, .messages], remote: [.mail, .messages])
     let mail = list(.mail, policy)
-    #expect(mail.map(\.status) == [.review, .review, .off])
-    #expect(mail.map(\.detail) == ["Cloud · Pending", "Cloud · Review selection", "Cloud · Off"])
-    #expect(SourceAssistantFilter(status: .review).matches(mail).count == 2)
+    #expect(mail.map(\.status) == [.off, .review, .off])
+    #expect(mail.map(\.detail) == ["Cloud · Off", "Cloud · Missing selection", "Cloud · Off"])
+    #expect(SourceAssistantFilter(status: .review).matches(mail).count == 1)
     #expect(list(.messages, policy).map(\.status) == [.allowed, .off, .allowed])
-    #expect(list(.mail, .empty).map(\.status) == [.review, .off, .off])
+    #expect(list(.mail, .empty).map(\.status) == [.off, .off, .off])
     #expect(list(.contacts, policy).isEmpty)
   }
 
@@ -186,7 +186,7 @@ struct SourceAssistantListTests {
     #expect(rows(limited).first?.detail == "Cloud · Search only · 2 selected")
     let changed = grant(1, approved: [.mail], revision: 4, content: [.mail])
     #expect(rows(changed).first?.status == .review)
-    #expect(rows(changed).first?.detail == "Cloud · Review selection")
+    #expect(rows(changed).first?.detail == "Cloud · Missing selection")
     #expect(SourceAssistantFilter(status: .allowed).matches(rows(changed)).isEmpty)
   }
 }

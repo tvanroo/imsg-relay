@@ -12,7 +12,7 @@ struct SourceAssistantRow: Identifiable {
 
   enum Status: String, CaseIterable {
     case allowed = "Allowed"
-    case review = "Needs review"
+    case review = "Check setup"
     case off = "Off"
   }
 
@@ -69,12 +69,11 @@ struct SourceAssistantRow: Identifiable {
     for grant in grants where grant.canReview(source, on: deviceID, at: now) {
       let access = CloudAssistantAccess(grant: grant, policy: policy, deviceID: deviceID, now: now)
       guard access.canEdit else { continue }
-      let needsReview =
-        source.isExpanded
-        && ((grant.pendingApproval && grant.requestedSources.contains(source))
-          || (grant.sources.contains(source) && policy.local.contains(source)
-            && policy.remote.contains(source)))
-      let status: Status = access.allowed.contains(source) ? .allowed : needsReview ? .review : .off
+      let missingSelection =
+        source.isExpanded && grant.sources.contains(source)
+        && policy.local.contains(source) && policy.remote.contains(source)
+      let status: Status =
+        access.allowed.contains(source) ? .allowed : missingSelection ? .review : .off
       let previews = previewDetail(
         status == .allowed,
         previews: policy.isPhotoPreviewAllowed(for: grant.caller, source: source))

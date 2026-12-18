@@ -347,7 +347,8 @@ extension PairingReviewTests {
         grantRevision: 1, catalogRevision: 2)
       let state = CloudAssistantAccess(
         grant: connection, policy: policy, deviceID: "mac", now: Date())
-      #expect(state.needsReview == !matches)
+      #expect(state.state == (matches ? .ready : .missingSelection))
+      #expect(state.badge(bridge: "Connected") == (matches ? "Connected" : "Missing selection"))
       #expect((state.state == .ready) == matches)
       #expect((model.browserHandoff == review) == matches)
       #expect(policy.grantRevision(for: identity) == (matches ? 1 : nil))

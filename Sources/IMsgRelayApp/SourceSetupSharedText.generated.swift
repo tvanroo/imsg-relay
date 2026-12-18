@@ -25,9 +25,8 @@ extension SourceSetupGuide {
     """
   static let step12 =
     """
-    Open AI Assistants → Connect assistant → Cloud Bridge. Turn on this source in Cloud permissions. Open \
-    Connection permissions to choose direct access only for this prompt. You can leave the source off here and \
-    approve it later in Connected assistants. Turn on photo previews separately when pairing.
+    Open AI Assistants → Connect assistant. For Dot, expand Set up Dot or ChatGPT. Choose a source when you \
+    approve access on your Mac. Photo previews have their own setting.
     """
   static let step13 =
     """
@@ -44,11 +43,9 @@ extension SourceSetupGuide {
     """
   static let step15 =
     """
-    OAuth requires separate approval in the browser. Keep it open for both steps. If it asks for a pairing code, \
-    enter the code from the prompt there. Step 1. In the small Mac Relay window, check that you started the \
-    request and the assistant’s address matches the browser. Choose Confirm Mac. This alone grants no access. Step \
-    2. Return to the browser, choose what to share and select Connect for your Mac. Check that the assistant \
-    appears in AI Assistants with the access you chose. A compatible assistant can save and refresh this sign-in.
+    Keep the browser open. If you started this request, match the address in the browser to the one in Mac Relay. \
+    Choose what to share and select Approve access once on your Mac. Select Connect in your browser. You can do \
+    these in either order. Older versions may show the source list in the browser.
     """
   static let step16 =
     """
@@ -74,9 +71,8 @@ extension SourceSetupGuide {
     """
   static let step20 =
     """
-    For a remote assistant, open AI Assistants → Cloud Bridge → Cloud permissions. Under Connected assistants, \
-    choose Review access for a request or Edit access for an existing connection. Allow this source and select \
-    Save access.
+    For a remote assistant, open AI Assistants, select the connection and choose Edit access. Allow this source \
+    and select Save access.
     """
   static let step21 =
     """
@@ -133,8 +129,8 @@ extension SourceSetupGuide {
   static let step65 =
     """
     In a new setup, each local assistant starts with access off. In step 3 of setup or under Local AI clients, \
-    choose Review access for the connected assistant. For a remote assistant, open AI Assistants → Cloud Bridge → \
-    Connected assistants and choose Review access for a request or Edit access for an existing connection.
+    choose Review access for the connected assistant. For a remote assistant, open AI Assistants, select the \
+    connection and choose Edit access.
     """
   static let step66 =
     """

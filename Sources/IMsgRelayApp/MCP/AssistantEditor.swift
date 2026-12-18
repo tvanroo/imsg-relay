@@ -42,15 +42,11 @@ struct AssistantEditor: View {
       Divider()
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
-          if let grant = target.grant {
+          if target.grant != nil {
             Text(
               "Cloud Bridge handles results in memory. Your assistant may keep results it receives."
             )
             .font(.callout).foregroundStyle(.secondary)
-            if mcpVM.needsReview(grant) {
-              Label("Waiting for review on this Mac", systemImage: "hand.raised").foregroundStyle(
-                .orange)
-            }
           } else if case .local(let harness, _) = target,
             mcpVM.localIdentity(for: harness) == nil,
             !draft.selections.isEmpty || draft.individualLocalAccess

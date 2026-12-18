@@ -17,11 +17,10 @@ struct ReadmeGuideView: View {
             For free Local MCP, open AI Assistants → Local access. Under Local AI clients, choose \
             your assistant, review its access and choose Copy AI Prompt.
 
-            For remote access, open AI Assistants → Cloud Bridge. Review Cloud permissions and \
-            Connection permissions, then choose Copy AI Prompt. Paste it into one assistant. \
-            For custom connectors, paste Copy MCP URL into the Server URL field. Keep the browser open, \
-            review the request on your Mac and finish in the browser. The assistant can save its \
-            sign-in securely. Review access under Connected assistants.
+            For remote access, open AI Assistants → Connect assistant. Choose Copy AI Prompt and \
+            paste it into one assistant. For Dot, expand Set up Dot or ChatGPT to copy the Server URL. \
+            Check the address, approve the sources once on this Mac and choose Connect in the browser. \
+            To change sharing later, select the connection in AI Assistants and choose Edit access.
 
             Mac data stays read-only, even with Full content. Assistant messages require a separate \
             one-way flow under Flows → New flow. To let Mac Relay save copies, review \

@@ -311,7 +311,7 @@ struct AssistantPermissionControls: View {
         contactsAllowed: saved.legacy.contains(.contacts)
           && mcpVM.accessLimit(.contacts, remote: remote) != .off)
       if maximum == .off {
-        Text("Off until this assistant’s current request is reviewed.")
+        Text("This source is outside this connection’s permissions.")
           .font(.caption).foregroundStyle(.secondary)
       } else if draft.level(source) > ceiling {
         Text(

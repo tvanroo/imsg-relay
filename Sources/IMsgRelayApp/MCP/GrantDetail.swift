@@ -39,11 +39,11 @@ struct GrantDetail: View {
         ) {
           AssistantReadBoundary()
           if let guidance = access.guidance {
-            Label(guidance, systemImage: access.needsReview ? "hand.raised" : "info.circle")
+            Label(guidance, systemImage: "info.circle")
               .fixedSize(horizontal: false, vertical: true)
           }
           if access.canEdit {
-            Button(access.needsReview ? "Review access…" : "Edit access…") {
+            Button("Edit access…") {
               editing = .remote(grant)
             }
             .buttonStyle(.borderedProminent).disabled(mcpVM.isCloudBusy)
@@ -94,7 +94,7 @@ struct ConnectedAssistants: View {
 
   var body: some View {
     RelayCard(
-      title: "Connected assistants", subtitle: "Review each OAuth or direct connection separately.",
+      title: "Connected assistants", subtitle: "Each connection has its own permissions.",
       systemImage: "person.2", tint: .teal
     ) {
       let now = Date()
@@ -103,7 +103,7 @@ struct ConnectedAssistants: View {
         return access.state == .unavailable ? nil : access
       }
       if connections.isEmpty {
-        Text("No assistants paired with this Mac. After pairing, refresh to review a new request.")
+        Text("No assistants paired with this Mac. After pairing, refresh to see your connections.")
           .foregroundStyle(.secondary)
       } else {
         if connections.count > 6 || !query.isEmpty {
@@ -152,7 +152,9 @@ private struct ConnectedAssistantRow: View {
         .truncationMode(.middle).help(access.grant.connectionLabel)
       Text(access.summary).font(.caption).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
-      if access.needsReview { RelayPill(text: "Needs review", tint: .orange) }
+      if access.state == .missingSelection {
+        RelayPill(text: "Missing selection", tint: .orange)
+      }
     }
     .accessibilityElement(children: .combine)
   }
@@ -160,9 +162,8 @@ private struct ConnectedAssistantRow: View {
   private var actions: some View {
     HStack {
       if access.canEdit {
-        let action = access.needsReview ? "Review access" : "Edit access"
-        Button(action + "…", action: edit).disabled(busy)
-          .accessibilityLabel(action + " for " + access.grant.connectionLabel)
+        Button("Edit access…", action: edit).disabled(busy)
+          .accessibilityLabel("Edit access for " + access.grant.connectionLabel)
       }
       let title = access.canEdit ? "Details" : "Connect again…"
       NavigationLink(title, value: EditorTarget(.cloudBridge, access.grant.grantId))
