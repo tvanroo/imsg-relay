@@ -70,7 +70,7 @@ struct CloudPairingAndGrantsCard: View {
       let help = AssistantSetupPrompt.instructions(for: current, needsPermission: needsPermission)
       instructionsOnly = PairingClipboard.copy(
         help, into: board, expected: expected, expires: Date().addingTimeInterval(600))
-      if setup != nil && live {
+      if urlOnly && live {
         _ = direct.finishCopy()
         copiedSummary = "Review the request on this Mac, then choose what to share in your browser."
         expanded = false
