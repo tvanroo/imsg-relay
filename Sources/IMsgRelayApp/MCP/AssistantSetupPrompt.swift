@@ -115,7 +115,8 @@ enum AssistantSetupPrompt {
     I’ll confirm on my Mac and choose Connect in the browser. Don’t activate a trial or buy anything. \(remote)
     If blocked, give one verified custom MCP step or ask what options I see. Don’t search skills, guess menus or browse the URL.
     Help: \(String(link.endpoint.dropLast(4)))/docs → setupInfo.clients
-    Verify here with Mac Relay sources_list. On success report only the count and stop. Don’t open items. On failure report the error without secrets.
+    Verify here with Mac Relay sources_list. On success report only the count and stop. Don’t open items.
+    On failure report the error without secrets.
     """
   }
 
