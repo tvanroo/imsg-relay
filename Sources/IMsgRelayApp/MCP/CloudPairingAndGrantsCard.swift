@@ -190,7 +190,7 @@ struct CloudPairingAndGrantsCard: View {
     var recopy: (() -> Void)?
     if link != nil { recopy = { copyAddress() } }
     var liveDirectCopy: (() -> Void)?
-    if availability.isConnected && !needsPermission {
+    if availability.isConnected {
       liveDirectCopy = { copySetup(urlOnly: false, exchangeOnly: true) }
     }
     return CloudPromptCard(
@@ -380,13 +380,14 @@ struct CloudPromptCard<History: View>: View {
             .font(.callout).foregroundStyle(.secondary)
           }
         }
-        if let copyDirect, copiedSummary == nil {
+        if let copyDirect, copiedSummary == nil || secondsRemaining == 0 {
           DisclosureGroup("Advanced · Private code exchange") {
             Text(
               "Only for clients with built-in private exchange. OAuth permissions are chosen in the browser."
             )
             DirectPairingPicker(policy: policy, draft: $direct, expanded: $expanded)
             Button("Copy private exchange prompt", action: copyDirect)
+              .disabled(needsPermission)
           }.disabled(preparing || busy)
         }
         history()

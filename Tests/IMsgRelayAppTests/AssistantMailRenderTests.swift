@@ -95,7 +95,8 @@ struct AssistantMailRenderTests {
         direct: .constant(expanded ? draft : empty), expanded: .constant(expanded),
         preparing: false, busy: false, secondsRemaining: copied ? 418 : 0,
         copiedSummary: copied ? draft.summary : nil,
-        copyIssue: nil, copyURL: {}, copyExistingURL: {}, generateAndCopyPrompt: {},
+        copyIssue: nil, copyDirect: availability.isConnected ? {} : nil, copyURL: {},
+        copyExistingURL: {}, generateAndCopyPrompt: {},
         startAnother: {}, history: { EmptyView() }
       )
     }

@@ -94,16 +94,6 @@ enum AssistantSetupPrompt {
       """
   }
 
-  private static func manualSetup(_ address: String) -> String {
-    """
-    Reuse a working Mac Relay connection first. Otherwise start OAuth through this app’s remote MCP connector.
-    If chat can’t add it, give one verified step for this app’s custom MCP settings. Don’t guess menu names or \
-    switch apps. If needed, ask which app and device I use. Show the exact Server URL on its own line for me \
-    to paste. Never fetch it as a web page.
-    \(address)
-    """
-  }
-
   static func waiting(
     for link: BrowserSetup, availability: CloudPromptAvailability, needsPermission: Bool
   ) -> String {
@@ -169,14 +159,14 @@ enum AssistantSetupPrompt {
       : "If no sources are shared, guide me to Cloud Bridge → Connected assistants → Edit access."
     return """
       Connect this assistant to my Mac Relay using Streamable HTTP MCP. \(status)
-      \(manualSetup(endpoint))
+      Server URL: \(endpoint)
       \(local)
       One-time setup code (use before \(deadline.ISO8601Format())): \(request.pairCode)
-      Prefer OAuth with PKCE (\(scopes)). I’ll enter the code in the browser on Mac Relay’s page. \
+      Use built-in private exchange first. Fallback: OAuth with PKCE (\(scopes)). I’ll enter the code in the browser. \
       Mac Relay opens a review window on my Mac. Have me compare the \
       assistant address, choose Confirm Mac and return to the browser to select sources. Save the sign-in \
       using the client’s secure credential store so I can reconnect without this code.
-      If OAuth is unavailable, only a client with built-in private exchange and secure storage may exchange \
+      Only a client with built-in private exchange and secure storage may exchange \
       the code at \(exchange.absoluteString) and save the returned credential privately. \
       After private exchange, use only \(endpoint) for MCP. No manual exchange in chat, shell or a web tool. \
       The setup code can’t be used as a bearer token.
