@@ -6,18 +6,6 @@ import RelayCore
 import RelayReadModel
 import SwiftUI
 
-enum RelayEditor: String, Hashable {
-  case messagesGmail = "Google accounts"
-  case photosArchive = "Apple Photos"
-  case destinations = "Storage"
-  case additionalSources = "Mac backups"
-  case localMCP = "Local MCP"
-  case cloudBridge = "Cloud Bridge"
-  case assistantMail = "Assistant messages"
-  case archiveFlows = "Archive flows"
-  case source = "Source permissions"
-}
-
 struct EditorTarget: Hashable {
   let section: RelayEditor
   let id: String?
