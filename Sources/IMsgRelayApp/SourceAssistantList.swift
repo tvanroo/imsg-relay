@@ -19,6 +19,7 @@ struct SourceAssistantRow: Identifiable {
   let connection: Connection
   let status: Status
   let detail: String
+  var cloudLabel: String? = nil
 
   var id: String {
     switch connection {
@@ -30,13 +31,14 @@ struct SourceAssistantRow: Identifiable {
   var name: String {
     switch connection {
     case .local(let harness): harness.displayName
-    case .cloud(let grant): grant.connectionLabel
+    case .cloud(let grant): cloudLabel ?? grant.connectionLabel
     }
   }
 
   static func rows(
     for source: MCPSource, policy: MCPPolicySnapshot, detections: [HarnessDetectionResult],
-    grants: [CloudAuthorizedGrant], deviceID: String?, now: Date
+    grants: [CloudAuthorizedGrant], deviceID: String?, now: Date,
+    nickname: (CloudAuthorizedGrant) -> String = { _ in "" }
   ) -> [Self] {
     guard LiveScopedReaders.isSupportedInBuild(source) else { return [] }
     func previewDetail(_ allowed: Bool, previews: @autoclosure () -> Bool) -> String {
@@ -67,7 +69,8 @@ struct SourceAssistantRow: Identifiable {
         detail: "Local · \(level) · \(selection.resourceIDs.count) selected")
     }
     for grant in grants where grant.canReview(source, on: deviceID, at: now) {
-      let access = CloudAssistantAccess(grant: grant, policy: policy, deviceID: deviceID, now: now)
+      let access = CloudAssistantAccess(
+        grant: grant, policy: policy, deviceID: deviceID, now: now, nickname: nickname(grant))
       guard access.canEdit else { continue }
       let missingSelection =
         source.isExpanded && grant.sources.contains(source)
@@ -80,7 +83,8 @@ struct SourceAssistantRow: Identifiable {
       rows.append(
         Self(
           connection: .cloud(grant), status: status,
-          detail: "Cloud · " + access.status(for: source) + previews))
+          detail: "Cloud · " + access.status(for: source) + previews,
+          cloudLabel: access.displayLabel))
     }
     return rows
   }

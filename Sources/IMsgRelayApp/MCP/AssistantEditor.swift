@@ -38,7 +38,8 @@ struct AssistantEditor: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text(target.title).font(.title2.weight(.semibold)).lineLimit(2).help(target.title)
+      let title = target.grant.map { mcpVM.assistantAccess(for: $0).displayLabel } ?? target.title
+      Text(title).font(.title2.weight(.semibold)).lineLimit(2).help(title)
       Divider()
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {

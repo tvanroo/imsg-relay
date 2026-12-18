@@ -91,7 +91,7 @@ Return to the original chat and ask “Use Mac Relay to call sources_list. Retur
 
 **Remote assistants.** Review each assistant under **Cloud Bridge**. A source must be allowed on this Mac, in Cloud permissions and for that assistant. Photo previews require separate permission.
 
-Dot and ChatGPT can both appear as ChatGPT. Match the connection ID shown on the Mac during pairing to the last eight characters of the row. Permissions apply only to that connection. Sources you haven’t approved stay off. **Missing selection** means a saved location is unavailable. Use **Edit access** to choose another location or leave it off.
+Dot and ChatGPT can both appear as ChatGPT. Match the connection ID shown on the Mac during pairing to the last eight characters of the row. Open the matching row and choose **Rename…** to add a name such as Dot on this Mac. The original name and ID stay visible. Permissions apply only to that connection. Sources you haven’t approved stay off. **Missing selection** means a saved location is unavailable. Use **Edit access** to choose another location or leave it off.
 
 **No access** means no sources are shared with that assistant. **Offline** means the connection cannot currently reach your Mac. If a connection expires while you are viewing it, choose **Connect again…** in Connected assistants or open its row in AI Assistants and choose **Copy AI Prompt**. If the entry has disappeared, use **Connect an assistant** in Cloud Bridge. Check which sources are listed before sharing the prompt.
 

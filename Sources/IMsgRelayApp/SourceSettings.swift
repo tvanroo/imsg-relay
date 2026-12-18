@@ -94,7 +94,8 @@ struct SourceSettings: View {
   @ViewBuilder private var connectionAccess: some View {
     let rows = SourceAssistantRow.rows(
       for: source, policy: mcpVM.policy, detections: mcpVM.harnessDetections,
-      grants: mcpVM.grants, deviceID: mcpVM.cloudState.deviceId, now: Date())
+      grants: mcpVM.grants, deviceID: mcpVM.cloudState.deviceId, now: Date(),
+      nickname: { mcpVM.nickname(for: $0) })
     let matches = filter.matches(rows)
     let destinations = SourceDestinationRows.entries(source: source, vm: vm, voicemail: voicemail)
     let copies = destinations.filter { $0.matches(filter) }

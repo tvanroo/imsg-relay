@@ -136,6 +136,32 @@ final class CloudBridgeEnvironmentStore {
     self.defaults = defaults
   }
 
+  // This label is only for the Mac UI. Two apps can share a client and callback.
+  private func labelKey(_ grant: CloudAuthorizedGrant, _ environment: CloudBridgeEnvironment)
+    -> String
+  {
+    let fields = [environment.rawValue, grant.deviceId, grant.clientId, grant.grantId]
+    let data = Data(fields.map { "\($0.utf8.count):\($0)" }.joined().utf8)
+    return "macRelay.connectionLabel." + Data(SHA256.hash(data: data)).base64EncodedString()
+  }
+
+  func nickname(for grant: CloudAuthorizedGrant, in environment: CloudBridgeEnvironment) -> String {
+    defaults.string(forKey: labelKey(grant, environment)) ?? ""
+  }
+
+  func setNickname(
+    _ value: String, for grant: CloudAuthorizedGrant, in environment: CloudBridgeEnvironment
+  ) {
+    let key = labelKey(grant, environment)
+    let clean = MessageConnection.label(value, suffix: "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    if clean.isEmpty {
+      defaults.removeObject(forKey: key)
+    } else {
+      defaults.set(String(clean.prefix(32)), forKey: key)
+    }
+  }
+
   func loadEnvironment() -> CloudBridgeEnvironment {
     guard let raw = defaults.string(forKey: Self.environmentDefaultsKey),
       let parsed = CloudBridgeEnvironment(rawValue: raw)

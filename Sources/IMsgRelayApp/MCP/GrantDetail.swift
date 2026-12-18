@@ -7,6 +7,8 @@ struct GrantDetail: View {
   let id: String
   let manage: () -> Void
   @State private var confirming = false
+  @State private var renaming = false
+  @State private var nickname = ""
   @State private var editing: AssistantTarget?
 
   var body: some View {
@@ -17,16 +19,29 @@ struct GrantDetail: View {
       }) {
         let access = mcpVM.assistantAccess(for: grant)
         RelayPageHeader(
-          title: grant.connectionLabel,
+          title: access.displayLabel,
           subtitle: "Cloud Bridge · " + access.dateLabel
         ) {
           if access.canEdit {
+            Button("Rename…") {
+              nickname = mcpVM.nickname(for: grant)
+              renaming = true
+            }
+            .alert("Name on this Mac", isPresented: $renaming) {
+              TextField("Optional name", text: $nickname)
+              Button("Cancel", role: .cancel) {}
+              Button("Save") { mcpVM.renameConnection(grant, to: nickname) }
+                .disabled(nickname.count > 32 || nickname.utf8.count > 160)
+            } message: {
+              Text(
+                "Use up to 32 characters, such as Dot. Leave blank to restore the original name.")
+            }
             Button("Revoke access…", role: .destructive) { confirming = true }
               .disabled(mcpVM.isCloudBusy)
           }
         }
         .confirmationDialog(
-          "Revoke access for " + grant.connectionLabel + "?", isPresented: $confirming
+          "Revoke access for " + access.displayLabel + "?", isPresented: $confirming
         ) {
           Button("Revoke access", role: .destructive) { Task { await mcpVM.revokeGrant(grant) } }
         } message: {
@@ -148,8 +163,8 @@ private struct ConnectedAssistantRow: View {
 
   private var summary: some View {
     VStack(alignment: .leading, spacing: 3) {
-      Text(access.grant.connectionLabel).font(.headline).lineLimit(2)
-        .truncationMode(.middle).help(access.grant.connectionLabel)
+      Text(access.displayLabel).font(.headline).lineLimit(2)
+        .truncationMode(.middle).help(access.displayLabel)
       Text(access.summary).font(.caption).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
       if access.state == .missingSelection {
@@ -163,11 +178,11 @@ private struct ConnectedAssistantRow: View {
     HStack {
       if access.canEdit {
         Button("Edit access…", action: edit).disabled(busy)
-          .accessibilityLabel("Edit access for " + access.grant.connectionLabel)
+          .accessibilityLabel("Edit access for " + access.displayLabel)
       }
       let title = access.canEdit ? "Details" : "Connect again…"
       NavigationLink(title, value: EditorTarget(.cloudBridge, access.grant.grantId))
-        .accessibilityLabel(title + " for " + access.grant.connectionLabel)
+        .accessibilityLabel(title + " for " + access.displayLabel)
     }
   }
 }

@@ -74,9 +74,9 @@ extension HubRow {
       : (flows ? "Source access · " : "Can read " + sources + " · ") + paired + access.dateLabel
     return Self(
       id: "cloud/" + grant.grantId, scope: .cloud, icon: "lock.icloud", tint: .teal,
-      title: showRoute ? sources : grant.connectionLabel, detail: "Cloud Bridge · " + detail,
+      title: showRoute ? sources : access.displayLabel, detail: "Cloud Bridge · " + detail,
       status: access.badge(bridge: bridge), target: EditorTarget(.cloudBridge, grant.grantId),
-      destination: showRoute ? grant.connectionLabel : nil, guidance: access.guidance)
+      destination: showRoute ? access.displayLabel : nil, guidance: access.guidance)
   }
 }
 

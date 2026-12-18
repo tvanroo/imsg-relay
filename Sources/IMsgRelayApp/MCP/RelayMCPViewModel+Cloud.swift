@@ -229,6 +229,7 @@ extension RelayMCPViewModel {
       policy = try policyStore.setSelections([:], for: grant.identity)
       try await cloudClient.revokeGrant(deviceId: deviceID, grantId: grant.grantId)
       grants.removeAll { $0.grantId == grant.grantId && $0.deviceId == deviceID }
+      environmentStore.setNickname("", for: grant, in: cloudBridgeEnvironment)
       markPairingAuditRevoked(grantID: grant.grantId)
       await refreshCloudStatus()
       cloudStatusMessage = "Revoked access for \(grant.connectionLabel)."

@@ -22,7 +22,9 @@ struct CloudAssistantStatusTests {
       pendingApproval: pending)
   }
 
-  private func withModel(_ run: (RelayMCPViewModel) async throws -> Void) async throws {
+  private func withModel(
+    defaults: UserDefaults = .standard, _ run: (RelayMCPViewModel) async throws -> Void
+  ) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -32,10 +34,43 @@ struct CloudAssistantStatusTests {
       receiptStore: HarnessReceiptStore(fileURL: root.appendingPathComponent("receipts.json")),
       identityStore: DeviceIdentityStore(
         stateFileURL: root.appendingPathComponent("identity.json")),
-      cloudClient: MockCloudBridgeClient(), tccChecker: StaticTCCAuthorizationChecker())
+      cloudClient: MockCloudBridgeClient(), tccChecker: StaticTCCAuthorizationChecker(),
+      userDefaults: defaults)
     model.cloudState.deviceId = "mac"
     model.cloudState.selectedSlot = 1
     try await run(model)
+  }
+
+  @Test func separateNamesForConnectionsWithTheSameClientDoNotChangeAccess() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let first = fixture(pending: true)
+    let second = CloudAuthorizedGrant(
+      grantId: "second", clientId: first.clientId, clientName: first.clientName, deviceId: "mac",
+      sources: [], allowsPhotoPreview: false, expiresAt: now.addingTimeInterval(300))
+    try await withModel(defaults: defaults) { model in
+      model.grants = [first, second]
+      let before = model.grantGeneration
+      let policy = model.policy
+      model.renameConnection(first, to: "  Dot  ")
+      let rows = model.assistantRows(immich: nil)
+      #expect(rows.map(\.title) == ["Dot · Assistant · grant", "Assistant · second"])
+      #expect(model.assistantAccess(for: first).matches("Dot"))
+      #expect(model.assistantAccess(for: second).state == .noSources)
+      #expect(model.environmentStore.nickname(for: first, in: .production).isEmpty)
+      #expect(model.nickname(for: fixture(device: "other")).isEmpty)
+      #expect(model.grantGeneration == before)
+      #expect(model.policy == policy)
+      #expect(model.grants == [first, second])
+    }
+    try await withModel(defaults: defaults) { model in
+      model.grants = [second, first]
+      #expect(model.nickname(for: first) == "Dot")
+      #expect(model.nickname(for: second).isEmpty)
+      model.renameConnection(first, to: "")
+      #expect(model.assistantAccess(for: first).displayLabel == first.connectionLabel)
+    }
   }
 
   @Test func inactiveRequestsNeverAskForReview() async throws {

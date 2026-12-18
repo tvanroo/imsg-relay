@@ -12,12 +12,16 @@ struct CloudAssistantAccess {
   let state: State
   let allowed: Set<MCPSource>
   let grant: CloudAuthorizedGrant
+  let displayLabel: String
   private let policy: MCPPolicySnapshot
 
   init(
-    grant: CloudAuthorizedGrant, policy: MCPPolicySnapshot, deviceID: String?, now: Date
+    grant: CloudAuthorizedGrant, policy: MCPPolicySnapshot, deviceID: String?, now: Date,
+    nickname: String = ""
   ) {
     self.grant = grant
+    displayLabel =
+      nickname.isEmpty ? grant.connectionLabel : nickname + " · " + grant.connectionLabel
     self.policy = policy
     guard let deviceID, !deviceID.isEmpty, grant.deviceId == deviceID,
       !grant.isRevoked, grant.revokedAt == nil
@@ -106,7 +110,7 @@ struct CloudAssistantAccess {
   func matches(_ query: String) -> Bool {
     let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !search.isEmpty else { return true }
-    return [grant.connectionLabel, summary, badge(bridge: ""), guidance ?? ""]
+    return [displayLabel, summary, badge(bridge: ""), guidance ?? ""]
       .contains(where: { $0.localizedCaseInsensitiveContains(search) })
   }
 
@@ -128,10 +132,26 @@ struct CloudAssistantAccess {
 }
 
 extension RelayMCPViewModel {
+  func nickname(for grant: CloudAuthorizedGrant) -> String {
+    environmentStore.nickname(for: grant, in: cloudBridgeEnvironment)
+  }
+
+  func renameConnection(_ grant: CloudAuthorizedGrant, to name: String) {
+    guard grant.deviceId == cloudState.deviceId,
+      grants.contains(where: {
+        $0.identity == grant.identity && $0.clientId == grant.clientId
+      })
+    else { return }
+    objectWillChange.send()
+    environmentStore.setNickname(name, for: grant, in: cloudBridgeEnvironment)
+  }
+
   func assistantAccess(for grant: CloudAuthorizedGrant, at now: Date = Date())
     -> CloudAssistantAccess
   {
-    CloudAssistantAccess(grant: grant, policy: policy, deviceID: cloudState.deviceId, now: now)
+    CloudAssistantAccess(
+      grant: grant, policy: policy, deviceID: cloudState.deviceId, now: now,
+      nickname: nickname(for: grant))
   }
 
   func recoveryForMissingGrant(_ grant: CloudAuthorizedGrant) -> String? {
