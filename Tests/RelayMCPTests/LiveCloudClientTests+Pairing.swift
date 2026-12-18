@@ -76,6 +76,16 @@ extension LiveCloudClientTests {
       ["origin": .string("https://assistant.example\u{202E}")],
       ["origin": .string("https://assistant.example:99999")],
       ["scope": .string("mcp:write")],
+      ["grantId": .string(client)],
+      ["setupReference": .string(String(repeating: "a", count: 64))],
+      [
+        "grantId": .string(client), "sources": .array([]), "contentSources": .array([]),
+        "setupReference": .string("short"),
+      ],
+      [
+        "grantId": .string(client), "sources": .array([]),
+        "contentSources": .array([.string("mail")]),
+      ],
     ] {
       try await enqueue(bad, replacing: replacement, until: expiry)
     }
@@ -84,7 +94,14 @@ extension LiveCloudClientTests {
     try await enqueue(native, replacing: ["origin": .string(localOrigin)], until: expiry)
     // A valid frame at the end of the FIFO proves the rejected frames have been processed.
     let good = "55555555-5555-4555-8555-555555555555"
-    try await enqueue(good, replacing: ["pairCode": .string("fixture-only")], until: expiry)
+    try await enqueue(
+      good,
+      replacing: [
+        "pairCode": .string("fixture-only"),
+        "setupReference": .string(String(repeating: "a", count: 64)),
+        "grantId": .string(client), "sources": .array([.string("mail")]),
+        "contentSources": .array([.string("mail")]),
+      ], until: expiry)
     #expect(await waitUntil { pairs.get().last?.requestId == good })
     await tunnel.stop()
     #expect(
@@ -95,8 +112,9 @@ extension LiveCloudClientTests {
           expiresAt: Date(timeIntervalSince1970: Double(expiry))),
         CloudPairingRequest(
           requestId: good, pairCode: "", clientId: client, origin: origin,
-          requestedSources: [], requestsPhotoPreview: false,
-          expiresAt: Date(timeIntervalSince1970: Double(expiry))),
+          requestedSources: [.mail], requestsPhotoPreview: false,
+          expiresAt: Date(timeIntervalSince1970: Double(expiry)), grantId: client,
+          requestedContentSources: [.mail], setupReference: String(repeating: "a", count: 64)),
       ])
   }
 }

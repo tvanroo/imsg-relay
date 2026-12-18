@@ -114,6 +114,10 @@ final class RelayMCPViewModel: ObservableObject {
   @Published var pairingSecondsRemaining: Int = 0
   let pairingPanel: PairingReviewPanel?
   let setupWatcher = SetupWatcher()
+  @Published var pairingSelection = PairingSelection()
+  var pairingResourcesTask: Task<Void, Never>?
+  var nextPairingDraft: BrowserPairingDraft?
+  @Published var partialPairing: PartialPairing?
   @Published var incomingReview: PairingReview?
   @Published var browserHandoff: PairingReview?
   var browserHandoffTask: Task<Void, Never>?

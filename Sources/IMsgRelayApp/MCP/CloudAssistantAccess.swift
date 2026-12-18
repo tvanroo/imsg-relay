@@ -74,6 +74,14 @@ struct CloudAssistantAccess {
   }
 
   var dateLabel: String {
+    // Only this exact Cloud Bridge timestamp denotes an open-ended grant.
+    if grant.expiresAt == Date(timeIntervalSince1970: 253_402_300_799) {
+      switch state {
+      case .unavailable: return "Unavailable"
+      case .expired: return "Expired"
+      case .ready, .noSources, .pending, .missingSelection: return "Until revoked"
+      }
+    }
     let date = grant.expiresAt.formatted(date: .abbreviated, time: .shortened)
     return state == .expired ? "Expired \(date)" : "Expires \(date)"
   }

@@ -204,15 +204,6 @@ public actor LiveCloudBridgeClient: CloudBridgeClientProtocol, CloudTunnelNegoti
       response: res, directAccess: directAccess, oneTime: oneTime, now: now())
   }
 
-  public func confirmPairing(deviceId: String, requestId: String, approved: Bool) async throws {
-    let body: [String: Any] = ["requestId": try validateDevice(id: requestId), "approve": approved]
-    let result = try await req(
-      "POST", "/v1/pair/confirm", body, try deviceAuth(deviceId), .pairConfirm)
-    guard result["approved"]?.boolValue == approved else {
-      throw badRes("The pairing decision was not confirmed.")
-    }
-  }
-
   public func listGrants(deviceId: String) async throws -> [CloudAuthorizedGrant] {
     let status = try await fetchStatus(deviceId: deviceId)
     let date = now()
@@ -335,6 +326,17 @@ private enum RequestAuth {
 }
 
 extension LiveCloudBridgeClient {
+  func sendPairDecision(
+    _ deviceId: String, _ requestId: String, approved: Bool, access: CloudPairingAccess?
+  ) async throws -> MCPJSONValue {
+    var body: [String: Any] = ["requestId": try validateDevice(id: requestId), "approve": approved]
+    body["access"] = access?.body
+    let result = try await req(
+      "POST", "/v1/pair/confirm", body, try deviceAuth(deviceId), .pairConfirm)
+    guard result["approved"]?.boolValue == approved else { throw badRes("Unconfirmed pairing.") }
+    return result
+  }
+
   private func bind(
     _ key: String, _ val: String, _ masked: String, _ slot: Int?, _ deviceId: String,
     _ pub: Curve25519.Signing.PublicKey, _ ep: EndpointKind

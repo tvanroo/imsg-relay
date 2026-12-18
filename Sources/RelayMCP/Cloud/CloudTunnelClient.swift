@@ -336,6 +336,7 @@ extension CloudTunnelClient {
     guard let sources = try? CloudGrantConsent.sourceSet(root["sources"] ?? .array([])),
       let scope = CloudAssistantScope(root["scope"])
     else { throw CloudTunnelError.invalidCallPayload("Invalid pairing permissions.") }
+    let (grant, content) = try CloudPairingRequest.accessMetadata(root, sources: sources)
     let remaining = exp - Int64(now().timeIntervalSince1970)
     guard (1...300).contains(remaining), isCurrent(env),
       activeSession?.ephem.publicKey.rawRepresentation == session.ephem.publicKey.rawRepresentation
@@ -346,7 +347,8 @@ extension CloudTunnelClient {
         requestId: rid, pairCode: "", clientId: cid,
         origin: origin, requestedSources: sources, requestsPhotoPreview: scope.preview,
         expiresAt: Date(timeIntervalSince1970: Double(exp)),
-        requestsAssistantSend: scope.send, requestsAssistantReceive: scope.receive))
+        requestsAssistantSend: scope.send, requestsAssistantReceive: scope.receive, grantId: grant,
+        requestedContentSources: content, setupReference: root["setupReference"]?.stringValue))
   }
 
   // The gateway checks the native callback path. Only the exact loopback origin

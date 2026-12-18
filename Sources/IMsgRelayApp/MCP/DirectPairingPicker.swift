@@ -2,7 +2,7 @@ import RelayMCP
 import RelayReadModel
 import SwiftUI
 
-/// Only the next direct connection uses this draft. Browser consent and paired clients are separate.
+/// The next direct connection uses these choices. They also seed the editable Mac approval for OAuth.
 struct DirectPairingDraft: Equatable {
   private(set) var access = CloudDirectAccess(sources: [], preview: false)
   private(set) var startingPoint: AssistantPermissionPreset?
@@ -142,7 +142,7 @@ struct DirectPairingPicker: View {
         selection: preset,
         emptyTitle: custom ? "Custom" : (draft.startingPoint == nil ? "Choose access" : "Customize")
       )
-      Text(draft.summary).font(.callout).foregroundStyle(.secondary)
+      Text("Direct setup · " + draft.summary).font(.callout).foregroundStyle(.secondary)
       if DirectPairingDraft.eligible(policy).isEmpty {
         Text("No sources are available for direct setup. You can still allow assistant messages.")
           .font(.caption).foregroundStyle(.secondary)
@@ -155,7 +155,7 @@ struct DirectPairingPicker: View {
       Text(
         "In Flows, enable a separate route for each assistant or for Drafts on this Mac. "
           + "Only you can choose a recipient and press Send in Messages or Mail. "
-          + "Browser setup asks for permission separately."
+          + "For browser setup, review the final sources on this Mac."
       )
       .font(.caption).foregroundStyle(.secondary)
     }

@@ -72,7 +72,7 @@ struct CloudPairingAndGrantsCard: View {
         help, into: board, expected: expected, expires: Date().addingTimeInterval(600))
       if urlOnly && live {
         _ = direct.finishCopy()
-        copiedSummary = "Review the request on this Mac, then choose what to share in your browser."
+        copiedSummary = "Review access on this Mac, then finish in your browser."
         expanded = false
       } else if !instructionsOnly {
         copyIssue = "Clipboard changed. Copy again."
@@ -138,17 +138,26 @@ struct CloudPairingAndGrantsCard: View {
         return
       }
       mcpVM.setupWatcher.cancel()
-      if let setup { mcpVM.setupWatcher.start(setup, model: mcpVM) }
+      if let setup {
+        if live { mcpVM.bindPairingDraft(selection, to: setup) }
+        mcpVM.setupWatcher.start(setup, model: mcpVM, draft: selection)
+      }
       link = setup
       copiedURL = urlOnly
       instructionsOnly = !live && setup == nil
       if setup != nil && live {
         _ = direct.finishCopy()
-        copiedSummary = "Review the request on this Mac, then choose what to share in your browser."
+        copiedSummary = "Approve access in Mac Relay. Then press Connect in your browser."
         expanded = false
       } else if !instructionsOnly {
-        copiedSummary =
-          live ? direct.finishCopy() : "Check this Mac to finish connecting. Nothing is shared yet."
+        if live {
+          let directSummary = direct.finishCopy()
+          copiedSummary =
+            "Review access on this Mac, then finish in your browser. "
+            + "For direct setup only · " + directSummary
+        } else {
+          copiedSummary = "Check this Mac to finish connecting. Nothing is shared yet."
+        }
         expanded = false
       }
     }
@@ -328,7 +337,7 @@ struct CloudPromptCard<History: View>: View {
     }
     switch availability {
     case .connected:
-      return "Paste the prompt into one assistant. It includes a one-time code to connect this Mac."
+      return "Paste the one-time prompt into your assistant. Review its access on this Mac."
     case .disconnected:
       return "Paste the prompt into your assistant. Reconnect Cloud Bridge only for remote access."
     case .inactive:

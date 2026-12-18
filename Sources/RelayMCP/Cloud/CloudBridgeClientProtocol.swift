@@ -241,42 +241,6 @@ public struct CloudRemoteStatus: Equatable, Sendable {
   }
 }
 
-public struct CloudPairingRequest: Equatable, Sendable {
-  public let requestId: String
-  public let pairCode: String
-  public let clientId: String
-  public let origin: String
-  public let requestedSources: Set<MCPSource>
-  public let requestsPhotoPreview: Bool
-  public let requestsAssistantSend: Bool
-  public let requestsAssistantReceive: Bool
-  public let oneTime: Bool
-  public let expiresAt: Date
-
-  public init(
-    requestId: String,
-    pairCode: String,
-    clientId: String,
-    origin: String,
-    requestedSources: Set<MCPSource>,
-    requestsPhotoPreview: Bool,
-    expiresAt: Date,
-    requestsAssistantSend: Bool = false, requestsAssistantReceive: Bool = false,
-    oneTime: Bool = false
-  ) {
-    self.requestId = requestId
-    self.pairCode = pairCode
-    self.clientId = clientId
-    self.origin = origin
-    self.requestedSources = requestedSources
-    self.requestsPhotoPreview = requestsPhotoPreview
-    self.requestsAssistantSend = requestsAssistantSend
-    self.requestsAssistantReceive = requestsAssistantReceive
-    self.oneTime = oneTime
-    self.expiresAt = expiresAt
-  }
-}
-
 public struct CloudActivationResult: Equatable, Sendable {
   public let licenseId: String
   public let deviceId: String
@@ -453,6 +417,8 @@ public protocol CloudBridgeClientProtocol: Sendable {
   func issuePairingCode(deviceId: String, directAccess: CloudDirectAccess, oneTime: Bool)
     async throws -> CloudPairingRequest
   func confirmPairing(deviceId: String, requestId: String, approved: Bool) async throws
+  func approvePairing(deviceId: String, requestId: String, access: CloudPairingAccess) async throws
+    -> String
   func listGrants(deviceId: String) async throws -> [CloudAuthorizedGrant]
   func updateGrant(
     deviceId: String, grantId: String, grantRevision: Int, catalogRevision: Int,

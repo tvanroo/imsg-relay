@@ -92,19 +92,22 @@ final class SetupWatcher {
   private var task: Task<Void, Never>?
   private var panel: NSPanel?
   private(set) var link: BrowserSetup?
+  private(set) var draft: DirectPairingDraft?
 
   func cancel() {
     task?.cancel()
     task = nil
     link = nil
+    draft = nil
     panel?.close()
     panel = nil
   }
 
-  func start(_ setup: BrowserSetup, model: RelayMCPViewModel) {
+  func start(_ setup: BrowserSetup, model: RelayMCPViewModel, draft: DirectPairingDraft) {
     cancel()
     guard setup.requiresActivation else { return }
     link = setup
+    self.draft = draft
     let origin = model.activeEndpointResolution.apiOrigin
     task = Task { [weak self, weak model] in
       var failures = 0
@@ -214,9 +217,16 @@ private struct SetupActivation: View {
     guard !continuing, model.setupWatcher.link == setup, setup.expires > Date() else { return }
     continuing = true
     defer { continuing = false }
-    guard let code = await model.issuePairingCode(), model.setupWatcher.link == setup,
-      model.activePairingRequest == code, (try? await setup.check(code)) == true
+    guard let draft = model.setupWatcher.draft,
+      let code = await model.issuePairingCode(), model.setupWatcher.link == setup,
+      model.activePairingRequest == code, setup.expires > Date()
     else {
+      issue = "Couldn’t finish setup. Copy a new URL and try again."
+      return
+    }
+    // Bind before the receipt exchange. The encrypted request can arrive before the HTTP reply.
+    model.bindPairingDraft(draft, to: setup)
+    guard (try? await setup.check(code)) == true else {
       issue = "Couldn’t finish setup. Copy a new URL and try again."
       return
     }

@@ -181,6 +181,9 @@ struct SettingsView: View {
                   query: $assistantSearch, scope: $assistantScope, position: $assistantPosition,
                   open: { path.append($0) }, connect: { connectingAssistant = true }
                 )
+                .onChange(of: mcpVM.incomingReview) { _, review in
+                  if review != nil { connectingAssistant = false }
+                }
                 .sheet(isPresented: $connectingAssistant) {
                   ConnectAssistantSheet(mcpVM: mcpVM, isPresented: $connectingAssistant) {
                     path.append($0)

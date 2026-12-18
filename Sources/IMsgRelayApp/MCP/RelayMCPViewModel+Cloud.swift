@@ -360,12 +360,7 @@ extension RelayMCPViewModel {
         snapshot.pairingAuditLog = Array(snapshot.pairingAuditLog.prefix(100))
       }
     }
-    if consumedPendingCode {
-      pairingCountdownTask?.cancel()
-      pairingCountdownTask = nil
-      activePairingRequest = nil
-      pairingSecondsRemaining = 0
-    }
+    if consumedPendingCode { clearPairingRequest() }
     cloudState = updated
     remoteStatus = status
     slots = status.devices
@@ -437,6 +432,7 @@ extension RelayMCPViewModel {
   }
 
   func clearPairingRequest() {
+    nextPairingDraft = nil
     pairingCountdownTask?.cancel()
     pairingCountdownTask = nil
     activePairingRequest = nil

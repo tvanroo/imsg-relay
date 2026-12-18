@@ -67,10 +67,15 @@ struct CloudAssistantSaveTests {
     var draft = AssistantDraft(grant: original, policy: initial)
     draft.set(.full, for: .mail)
     draft.selections[.mail]?.resourceIDs = ["inbox"]
-    guard case .saved = await model.saveRemote(draft, grant: original, original: initial) else {
-      Issue.record("Could not save the expanded connection")
-      return
+    // Deliver a pre-save snapshot after the write has already committed.
+    let appliedOldStatus = await model.refreshCloudStatus { _ in
+      guard case .saved = await model.saveRemote(draft, grant: original, original: initial) else {
+        Issue.record("Could not save the expanded connection")
+        return firstStatus
+      }
+      return firstStatus
     }
+    #expect(!appliedOldStatus)
     let updated = try #require(model.grants.first)
     #expect(updated.grantRevision == original.grantRevision + 1)
     #expect(model.cloudAccessSync == .idle)

@@ -75,10 +75,21 @@ struct CloudBridgeView: View {
         }
       }
 
+      if let issue = mcpVM.partialPairingMessage, mcpVM.browserStep?.partialMessage == nil {
+        CloudBanner(message: issue, tint: .orange, icon: "exclamationmark.triangle.fill") {
+          mcpVM.partialPairing = nil
+        }
+      }
+
       if let error = mcpVM.cloudErrorMessage {
         CloudBanner(message: error, tint: .red, icon: "exclamationmark.triangle.fill") {
           mcpVM.cloudErrorMessage = nil
         }
+      }
+
+      if let review = mcpVM.incomingReview {
+        CloudIncomingPairRequestCard(review: review, mcpVM: mcpVM)
+          .id(review.id)
       }
 
       CloudPairingAndGrantsCard(mcpVM: mcpVM)
@@ -102,11 +113,6 @@ struct CloudBridgeView: View {
 
         if !mcpVM.isCloudDeviceBound {
           CloudGetStartedCard(mcpVM: mcpVM)
-        }
-
-        if let review = mcpVM.incomingReview {
-          CloudIncomingPairRequestCard(review: review, mcpVM: mcpVM)
-            .id(review.id)
         }
 
         CloudActivationCard(mcpVM: mcpVM)
@@ -482,14 +488,10 @@ private struct CloudBanner: View {
 
   var body: some View {
     HStack(spacing: 8) {
-      Image(systemName: icon)
-        .foregroundStyle(tint)
-      Text(message)
-        .font(.caption)
+      Image(systemName: icon).foregroundStyle(tint)
+      Text(message).font(.caption)
       Spacer()
-      Button("Dismiss", action: onDismiss)
-        .buttonStyle(.borderless)
-        .font(.caption)
+      Button("Dismiss", action: onDismiss).buttonStyle(.borderless).font(.caption)
     }
     .padding(10)
     .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))

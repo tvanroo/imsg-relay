@@ -11,12 +11,12 @@ struct CloudAssistantStatusTests {
   private let now = Date()
   private func fixture(
     sources: Set<MCPSource> = [.messages], pending: Bool = false, expired: Bool = false,
-    revoked: Bool = false, device: String = "mac", revision: Int = 1
+    revoked: Bool = false, device: String = "mac", revision: Int = 1, expiry: Date? = nil
   ) -> CloudAuthorizedGrant {
     CloudAuthorizedGrant(
       grantId: "grant", clientId: "assistant", clientName: "Assistant", deviceId: device,
       sources: sources, allowsPhotoPreview: false,
-      expiresAt: now.addingTimeInterval(expired ? -30 : 300),
+      expiresAt: expiry ?? now.addingTimeInterval(expired ? -30 : 300),
       isRevoked: revoked, grantRevision: revision, catalogRevision: 2,
       requestedSources: pending ? sources.union([.mail]) : sources,
       pendingApproval: pending)
@@ -58,6 +58,23 @@ struct CloudAssistantStatusTests {
     -> CloudAssistantAccess
   {
     CloudAssistantAccess(grant: grant, policy: policy, deviceID: "mac", now: now)
+  }
+
+  @Test func durableGrantLabelRequiresActiveConnectionAndExactTimestamp() {
+    let durable = Date(timeIntervalSince1970: 253_402_300_799)
+    let policy = MCPPolicySnapshot(local: [.messages], remote: [.messages])
+    let active = access(fixture(expiry: durable), policy: policy)
+    #expect(active.dateLabel == "Until revoked")
+    #expect(active.summary.hasSuffix("Until revoked"))
+    #expect(
+      access(fixture(revoked: true, expiry: durable), policy: policy).dateLabel == "Unavailable")
+    #expect(
+      access(fixture(device: "other", expiry: durable), policy: policy).dateLabel == "Unavailable")
+    for date in [now.addingTimeInterval(5400), durable.addingTimeInterval(-1)] {
+      let timed = access(fixture(expiry: date), policy: policy)
+      #expect(timed.dateLabel == "Expires " + date.formatted(date: .abbreviated, time: .shortened))
+    }
+    #expect(access(fixture(expired: true), policy: policy).dateLabel.hasPrefix("Expired "))
   }
 
   @Test func partialRequestsKeepApprovedReadsAndIdentifyPendingSources() {

@@ -333,6 +333,8 @@ extension RelayMCPViewModel {
         result.catalogRevision == draft.catalog.rawValue, !result.pendingApproval,
         let index = grants.firstIndex(of: grant)
       else { return .changed }
+      // A status request started before this write can still return the old grant revision.
+      cloudStatusRequest = nil
       grants[index] = result
       policy = try policyStore.setSelections(
         draft.selections, for: grant.identity, grantRevision: result.grantRevision)

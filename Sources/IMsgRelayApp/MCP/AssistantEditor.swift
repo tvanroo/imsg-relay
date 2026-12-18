@@ -114,6 +114,26 @@ struct AssistantEditor: View {
     .padding(20)
     .frame(width: 570, height: 550)
     .interactiveDismissDisabled(saving)
+    .task(id: plan.loadingLocations) {
+      guard plan.loadingLocations, let grant = target.grant else { return }
+      let sources = saved.missingLocations(grant: grant, policy: original)
+      let catalog = await PairingSelection.load(sources, policy: original)
+      guard !Task.isCancelled, plan.loadingLocations, plan.preset == .fullAccess else { return }
+      plan.loadingLocations = false
+      guard stillApproved else { return }
+      draft = saved.fullAccess(grant: grant, policy: original, catalog: catalog)
+    }
+    .onChange(of: stillApproved, initial: true) { _, current in
+      guard !current, !saving, !stale, draft == saved, plan.preset == nil,
+        plan.original == plan.requested, let previous = target.grant,
+        let device = mcpVM.cloudState.deviceId,
+        let latest = mcpVM.grants.first(where: {
+          $0.identity == previous.identity && $0.clientId == previous.clientId
+            && $0.isActive(on: device, at: Date())
+        })
+      else { return }
+      adopt(latest)
+    }
     .alert("Separate local assistant access on this Mac?", isPresented: $confirmIndividual) {
       Button("Cancel", role: .cancel) {}
       Button("Separate and save") { if stillApproved { save() } }
@@ -155,14 +175,18 @@ struct AssistantEditor: View {
         return
       }
       mcpVM.policy = mcpVM.policyStore.reload()
-      original = mcpVM.policy
-      target = .remote(latest)
-      plan = AssistantPermissionPlan(target: .remote(latest), settings: mcpVM.mailSettings)
-      saved = AssistantDraft(grant: latest, policy: original)
-      draft = saved
-      stale = false
-      error = nil
+      adopt(latest)
     }
+  }
+
+  private func adopt(_ latest: CloudAuthorizedGrant) {
+    original = mcpVM.policy
+    target = .remote(latest)
+    plan = AssistantPermissionPlan(target: .remote(latest), settings: mcpVM.mailSettings)
+    saved = AssistantDraft(grant: latest, policy: original)
+    draft = saved
+    stale = false
+    error = nil
   }
 
   private func save() {

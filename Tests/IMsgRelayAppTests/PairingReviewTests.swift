@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import RelayCore
 import RelayMCP
@@ -299,6 +300,161 @@ struct PairingReviewTests {
           let image = try #require(bitmap.representation(using: .png, properties: [:]))
           try image.write(to: URL(fileURLWithPath: path).appendingPathComponent("pairing.png"))
         }
+      }
+    }
+  }
+}
+
+extension PairingReviewTests {
+  @Test(arguments: [true, false])
+  func oneApprovalBindsLocalResourcesOnlyToConfirmedGrant(matches: Bool) async throws {
+    try await withModel { model in
+      let grant = UUID().uuidString.lowercased()
+      let request = CloudPairingRequest(
+        requestId: "review", pairCode: "", clientId: "assistant",
+        origin: "https://assistant.invalid",
+        requestedSources: [.mail], requestsPhotoPreview: false,
+        expiresAt: Date().addingTimeInterval(90),
+        grantId: grant, requestedContentSources: [.mail])
+      model.policy = try model.policyStore.update {
+        $0.local = [.mail]
+        $0.remote = [.mail]
+        $0.localContentSources = [.mail]
+        $0.remoteContentSources = [.mail]
+      }
+      let review = PairingReview(
+        request: request, deviceID: "mac",
+        tunnelID: try #require(model.activeTunnelID),
+        endpoint: try #require(model.activeTunnelEndpointURL),
+        epoch: model.cloudState.serverEpoch, policyVersion: model.policy.policyVersion)
+      model.incomingReview = review
+      model.pairingSelection = PairingSelection(
+        preset: .fullAccess,
+        catalog: [
+          .mail: [MCPReaderResource(id: "synthetic", title: "Mailbox")]
+        ], available: [.mail])
+      await model.confirmAccess(review, approved: true) { _, _, access in
+        #expect(access.sources == [.mail])
+        #expect(access.contentSources == [.mail])
+        #expect(!access.preview && !access.assistantReceive && !access.assistantSend)
+        return matches ? grant : UUID().uuidString.lowercased()
+      }
+      let identity = MCPAssistantIdentity.remote(deviceID: "mac", grantID: grant)
+      let policy = model.policyStore.reload()
+      let connection = CloudAuthorizedGrant(
+        grantId: grant, clientId: "assistant", clientName: "Assistant", deviceId: "mac",
+        sources: [.mail], allowsPhotoPreview: false, expiresAt: .distantFuture,
+        grantRevision: 1, catalogRevision: 2)
+      let state = CloudAssistantAccess(
+        grant: connection, policy: policy, deviceID: "mac", now: Date())
+      #expect(state.needsReview == !matches)
+      #expect((state.state == .ready) == matches)
+      #expect((model.browserHandoff == review) == matches)
+      #expect(policy.grantRevision(for: identity) == (matches ? 1 : nil))
+      #expect(
+        policy.selections(for: identity)[.mail]?.resourceIDs == (matches ? ["synthetic"] : nil))
+    }
+  }
+}
+
+extension PairingReviewTests {
+  private func scopedRequest(_ reference: String? = nil) -> CloudPairingRequest {
+    CloudPairingRequest(
+      requestId: "setup", pairCode: "", clientId: "assistant", origin: "https://assistant.invalid",
+      requestedSources: [.mail, .photos], requestsPhotoPreview: true,
+      expiresAt: Date().addingTimeInterval(90), requestsAssistantSend: true,
+      requestsAssistantReceive: true, oneTime: true, grantId: UUID().uuidString.lowercased(),
+      requestedContentSources: [.mail], setupReference: reference)
+  }
+
+  private func scopedReview(_ model: RelayMCPViewModel, reference: String? = nil) throws
+    -> PairingReview
+  {
+    PairingReview(
+      request: scopedRequest(reference), deviceID: "mac",
+      tunnelID: try #require(model.activeTunnelID),
+      endpoint: try #require(model.activeTunnelEndpointURL),
+      epoch: model.cloudState.serverEpoch, policyVersion: model.policy.policyVersion)
+  }
+
+  @Test func onlyTheSignedReferenceCanRestoreAPresetAfterActivation() async throws {
+    try await withModel { model in
+      model.policy = MCPPolicySnapshot(local: [.photos], remote: [.photos])
+      let receipt = String(repeating: "a", count: 64)
+      let reference = SHA256.hash(data: Data(receipt.utf8)).map { String(format: "%02x", $0) }
+        .joined()
+      let link = try BrowserSetup(
+        endpoint: "https://mcp.mac-relay.com/mcp",
+        response: .init(
+          reference: reference, receipt: receipt,
+          expires: Date().addingTimeInterval(55).timeIntervalSince1970, requested: nil),
+        pending: true)
+      var draft = DirectPairingDraft()
+      draft.apply(.fullAccess, in: model.policy)
+      // No suspension before cancellation, so the watcher cannot send any requests.
+      model.setupWatcher.start(link, model: model, draft: draft)
+      model.clearPairingRequest()
+      model.activePairingRequest = scopedRequest()
+      let pending = model.setupWatcher.draft
+      model.setupWatcher.cancel()
+      model.bindPairingDraft(try #require(pending), to: link)
+      let correct = try scopedReview(model, reference: reference)
+      let seeded = model.initialPairingSelection(for: correct)
+      #expect(seeded.preset == .fullAccess)
+      #expect(seeded.available == [.photos])
+      for review in [
+        try scopedReview(model),
+        try scopedReview(model, reference: String(repeating: "b", count: 64)),
+      ] {
+        let blocked = model.initialPairingSelection(for: review)
+        #expect(blocked.preset == .readOnly)
+        #expect(blocked.excluded == [.photos])
+      }
+      #expect(model.initialPairingSelection(for: correct, at: link.expires).excluded == [.photos])
+      model.clearPairingRequest()
+      #expect(model.initialPairingSelection(for: correct).excluded == [.photos])
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func consumedApprovalNeverRetriesAndReconcilesOnlyItsOwnGrant(localFailure: Bool) async throws {
+    try await withModel { model in
+      model.policy = try model.policyStore.update {
+        $0.local = [.mail]
+        $0.remote = [.mail]
+      }
+      let review = try scopedReview(model)
+      let grant = try #require(review.request.grantId)
+      model.incomingReview = review
+      model.pairingSelection = PairingSelection(
+        catalog: [.mail: [MCPReaderResource(id: localFailure ? "*" : "mailbox", title: "Fixture")]],
+        available: [.mail])
+      await model.confirmAccess(review, approved: true) { _, _, _ in grant }
+      #expect(model.incomingReview == nil)
+      #expect(!model.pairingNeedsRetry)
+      #expect(model.browserHandoff == review)
+      #expect((model.browserStep?.partialMessage != nil) == localFailure)
+      await model.confirmAccess(review, approved: true) { _, _, _ in
+        Issue.record("Already consumed")
+        return grant
+      }
+      func connection(_ id: String) -> CloudAuthorizedGrant {
+        CloudAuthorizedGrant(
+          grantId: id, clientId: review.request.clientId, clientName: "Assistant",
+          deviceId: "mac", sources: [.mail], allowsPhotoPreview: false, expiresAt: .distantFuture)
+      }
+      model.grants = [connection(UUID().uuidString.lowercased())]
+      model.reconcileBrowserHandoff()
+      #expect(model.browserHandoff == review)
+      model.reconcileBrowserHandoff(at: review.request.expiresAt)
+      #expect(model.browserHandoff == nil)
+      #expect(model.partialPairingMessage?.contains(grant.suffix(8)) == true)
+      model.grants = [connection(grant)]
+      #expect((model.partialPairingMessage != nil) == localFailure)
+      if localFailure {
+        #expect(
+          model.policyStore.reload().grantRevision(for: .remote(deviceID: "mac", grantID: grant))
+            == nil)
       }
     }
   }

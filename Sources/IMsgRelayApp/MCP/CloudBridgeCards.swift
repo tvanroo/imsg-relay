@@ -147,8 +147,8 @@ struct CloudIncomingPairRequestCard: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      Text("Step 1 of 2 · Confirm this Mac")
-        .font(.headline)
+      Label("Step 1 of 2 · Confirm this Mac", systemImage: "person.badge.key.fill")
+        .font(.title3.bold()).foregroundStyle(Color.accentColor)
       Text(review.originCaption)
         .font(.callout).foregroundStyle(.secondary)
       PairingOrigin(address: request.origin)
@@ -157,27 +157,32 @@ struct CloudIncomingPairRequestCard: View {
           "Check that the address matches your browser. Confirm here, then finish in your browser."
         )
         .fixedSize(horizontal: false, vertical: true)
-        if !request.requestedSources.isEmpty {
-          Text(
-            "Requested: \(request.requestedSources.map(\.displayName).sorted().joined(separator: ", "))"
-          )
-          .fixedSize(horizontal: false, vertical: true)
-        }
-        if request.requestsAssistantSend || request.requestsAssistantReceive {
-          if request.requestsAssistantSend {
-            Label("Send to assistants", systemImage: "paperplane")
+        if request.grantId != nil {
+          PairingAccessPicker(request: request, model: mcpVM)
+        } else {
+          if !request.requestedSources.isEmpty {
+            Text(
+              "Requested: \(request.requestedSources.map(\.displayName).sorted().joined(separator: ", "))"
+            )
+            .fixedSize(horizontal: false, vertical: true)
           }
-          if request.requestsAssistantReceive {
-            Label("Receive from assistants", systemImage: "tray")
+          if request.requestsAssistantSend || request.requestsAssistantReceive {
+            if request.requestsAssistantSend {
+              Label("Send to assistants", systemImage: "paperplane")
+            }
+            if request.requestsAssistantReceive {
+              Label("Receive from assistants", systemImage: "tray")
+            }
+            Text("Messages can only travel along directions you enable in Flows.")
+              .font(.callout).foregroundStyle(.secondary)
           }
-          Text("Messages can only travel along directions you enable in Flows.")
-            .font(.callout).foregroundStyle(.secondary)
-        }
-        if request.requestsPhotoPreview {
-          Label(
-            "If you allow photo previews, they may include location data.", systemImage: "location"
-          )
-          .fixedSize(horizontal: false, vertical: true)
+          if request.requestsPhotoPreview {
+            Label(
+              "If you allow photo previews, they may include location data.",
+              systemImage: "location"
+            )
+            .fixedSize(horizontal: false, vertical: true)
+          }
         }
         Text("Didn’t start this request? Choose Deny.")
           .font(.callout)
@@ -210,9 +215,14 @@ struct PairingDecisionActions: View {
         Button("Deny") {
           Task { await mcpVM.confirmIncomingPairing(review, approved: false) }
         }
-        Button("Confirm Mac") {
+        Button(review.request.grantId == nil ? "Confirm Mac" : "Approve access") {
           Task { await mcpVM.confirmIncomingPairing(review, approved: true) }
         }
+        .disabled(
+          review.request.grantId != nil
+            && mcpVM.pairingSelection.decision(
+              for: review.request, policy: mcpVM.policy)?.canApprove != true
+        )
         .buttonStyle(.borderedProminent)
       }
       .disabled(mcpVM.isCloudBusy)

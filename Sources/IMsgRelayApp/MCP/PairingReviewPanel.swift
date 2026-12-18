@@ -13,6 +13,7 @@ final class PairingReviewPanel: NSObject, NSWindowDelegate {
     present: @escaping (NSPanel) -> Void = { panel in
       NSApp.activate(ignoringOtherApps: true)
       panel.makeKeyAndOrderFront(nil)
+      NSApp.requestUserAttention(.informationalRequest)
     }
   ) {
     self.present = present
@@ -22,8 +23,10 @@ final class PairingReviewPanel: NSObject, NSWindowDelegate {
     guard model.incomingReview == review, displayedID != review.id else { return }
     window?.close()
     let panel = NSPanel(
-      contentRect: NSRect(x: 0, y: 0, width: 480, height: 390),
+      contentRect: NSRect(
+        x: 0, y: 0, width: 570, height: review.request.grantId == nil ? 410 : 660),
       styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    panel.level = .floating
     panel.title = "Mac Relay — Connect an assistant"
     panel.isReleasedWhenClosed = false
     panel.isRestorable = false
@@ -81,8 +84,16 @@ struct BrowserPairingNotice: View {
     VStack(alignment: .leading, spacing: 8) {
       Label("Step 2 of 2 · Finish in your browser", systemImage: "safari")
         .font(.headline).foregroundStyle(Color.accentColor)
-      Text(
-        "Return to the Mac Relay tab, choose your sources, then select **\(step.connectAction)**.")
+      if let problem = step.partialMessage {
+        Text(problem).foregroundStyle(.orange)
+        Text("To continue with limited access, press **Connect** in your browser.")
+      } else if step.accessApproved {
+        Text("Access approved. Return to your browser and press **Connect** to finish.")
+      } else {
+        Text(
+          "Return to the Mac Relay tab, choose your sources, then select **\(step.connectAction)**."
+        )
+      }
       Text("Your assistant will appear in AI Assistants after you connect.")
         .foregroundStyle(.secondary)
       HStack(spacing: 4) {

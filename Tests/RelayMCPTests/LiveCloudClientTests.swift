@@ -256,7 +256,8 @@ struct LiveCloudClientTests {
         #expect(idem)
         return ok(200, #"{"policyVersion":3,"sessionEpoch":4}"#)
       case ("POST", "/v1/pair"): return ok(201, #"{"pairCode":"123456","expires":1770000120}"#)
-      case ("POST", "/v1/pair/confirm"): return ok(200, #"{"approved":true}"#)
+      case ("POST", "/v1/pair/confirm"):
+        return try pairingAccessResponse(req)
       case ("POST", "/v1/tunnel"):
         let k = Base64URLCodec.encode(gwKey.publicKey.rawRepresentation)
         return ok(
@@ -289,6 +290,7 @@ struct LiveCloudClientTests {
     #expect(try await client.issuePairingCode(deviceId: testDevId).pairCode == "123456")
     try await client.confirmPairing(
       deviceId: testDevId, requestId: "22222222-3333-4444-8555-666666666666", approved: true)
+    try await checkModernPairing(client, testDevId: testDevId)
     let ep = Curve25519.KeyAgreement.PrivateKey().publicKey
     let tun = try await client.negotiateTunnel(
       deviceId: testDevId, ephemeralPublicKey: ep, policyVersion: 3)

@@ -108,6 +108,7 @@ extension AssistantTarget {
 struct AssistantPermissionPlan {
   let identity: MCPAssistantIdentity
   var original: AssistantMailSettings
+  var loadingLocations = false
   var preset: AssistantPermissionPreset?
   var send: Bool
   var receive: Bool
@@ -144,6 +145,7 @@ struct AssistantPermissionPlan {
   var stopsFlows: Bool { narrowed.flows != original.flows }
 
   func valid(for draft: AssistantDraft, grant: CloudAuthorizedGrant?) -> Bool {
+    guard !loadingLocations else { return false }
     guard send || receive else { return true }
     guard let grant else { return draft.individualLocalAccess }
     return (!send || grant.allowsAssistantSend) && (!receive || grant.allowsAssistantReceive)
@@ -176,6 +178,7 @@ struct AssistantPermissionControls: View {
           get: { plan.preset },
           set: { choice in
             plan.choose(choice, grant: target.grant)
+            plan.loadingLocations = choice == .fullAccess && target.grant != nil
             if let choice {
               draft = choice.sources(saved: saved, policy: original, grant: target.grant)
             }
@@ -185,7 +188,9 @@ struct AssistantPermissionControls: View {
           + "Your assistant can still reply in chat."
       )
       .font(.callout).foregroundStyle(.secondary)
-      if let preset = plan.preset {
+      if plan.loadingLocations {
+        ProgressView("Checking available locations…")
+      } else if let preset = plan.preset {
         review(preset)
       } else {
         if target.grant == nil && !saved.individualLocalAccess {
@@ -240,7 +245,11 @@ struct AssistantPermissionControls: View {
         Text("Off · " + names(skipped))
           .foregroundStyle(.secondary)
       }
-      Text("Only saved locations and categories within current permissions are included.")
+      if preset == .fullAccess && target.grant != nil {
+        Text("New sources include all eligible locations. Choose Customize to narrow access.")
+      } else {
+        Text("Only saved locations and categories within current permissions are included.")
+      }
       if !previews.isEmpty {
         Text("Previews · " + names(Set(previews)) + ". Images can include location.")
       } else if !preset.allowsPreviews && target.grant?.allowsPhotoPreview == true {
