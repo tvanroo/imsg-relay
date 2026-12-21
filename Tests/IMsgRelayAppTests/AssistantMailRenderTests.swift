@@ -88,14 +88,16 @@ struct AssistantMailRenderTests {
     draft.select(.messages, enabled: true, in: policy)
     let empty = DirectPairingDraft()
     func card(
-      _ availability: CloudPromptAvailability, copied: Bool = false, expanded: Bool = false
+      _ availability: CloudPromptAvailability, copied: Bool = false, expanded: Bool = false,
+      destination: SetupDestination = .general
     ) -> some View {
       CloudPromptCard(
         availability: availability, policy: policy,
         direct: .constant(expanded ? draft : empty), expanded: .constant(expanded),
         preparing: false, busy: false, secondsRemaining: copied ? 418 : 0,
         copiedSummary: copied ? draft.summary : nil,
-        copyIssue: nil, copyDirect: availability.isConnected ? {} : nil, copyURL: {},
+        copyIssue: nil, destination: .constant(destination),
+        copyDirect: availability.isConnected ? {} : nil, copyURL: {},
         copyExistingURL: {}, generateAndCopyPrompt: {},
         startAnother: {}, history: { EmptyView() }
       )
@@ -103,11 +105,14 @@ struct AssistantMailRenderTests {
     for dark in [false, true] {
       let style = dark ? "dark" : "light"
       for target in [SetupDestination.gemini, .muse, .grok] {
-        try render(
-          GuidedAssistantSetup(destination: target, copied: dark, preparing: false, copy: {})
-            .frame(width: 390).padding(18),
-          dark: dark, size: NSSize(width: 430, height: 620),
-          to: directory.appendingPathComponent(target.rawValue + "-" + style + ".png"))
+        for copied in [false, true] {
+          let stage = copied ? "copied" : "start"
+          try render(
+            card(.connected(trialEndsAt: nil), copied: copied, destination: target)
+              .frame(width: 560).padding(16),
+            dark: dark, size: NSSize(width: 592, height: copied ? 710 : 610),
+            to: directory.appendingPathComponent("\(target.rawValue)-\(stage)-\(style).png"))
+        }
       }
       try render(
         DotSetupFields(copyServerURL: {}, preparing: false).frame(width: 390).padding(18),

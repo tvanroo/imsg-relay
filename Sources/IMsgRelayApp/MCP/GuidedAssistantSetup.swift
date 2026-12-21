@@ -66,15 +66,16 @@ struct GuidedAssistantSetup: View {
       switch destination {
       case .gemini:
         Text(
-          "In **Custom apps**, paste the address into the link field. Leave advanced settings blank and choose **Next**."
+          "Choose **+ Custom**. If prompted, choose **Cloud MCP**. Paste into **MCP Server URL** and choose **Next**."
         )
         Text(
-          "If you see **Customize**, choose **Connectors → + Custom → Cloud MCP**. Use a personal Google account on the web."
+          "Leave additional settings blank. No + Custom? Check your personal account on the web or look under **Custom apps**."
         )
         .foregroundStyle(.secondary)
       case .grok:
         Text(
-          "Choose **New Connector → Custom**. Paste the server address. Choose **OAuth** if asked.")
+          "Choose **Add a custom connector** or **New Connector → Custom**. Paste the address. Choose **OAuth** if asked."
+        )
         Text("On a team account, your administrator may need to enable this connector first.")
           .foregroundStyle(.secondary)
       case .muse:
