@@ -6,6 +6,28 @@ import Testing
 @testable import IMsgRelayApp
 
 struct AssistantSetupPromptTests {
+  @Test func guidedSetupUsesOneTemporaryAddress() throws {
+    let now = Date()
+    let link = try BrowserSetup(
+      endpoint: "https://staging-mcp.mac-relay.com/mcp",
+      response: .init(
+        reference: String(repeating: "a", count: 64), receipt: nil,
+        expires: now.timeIntervalSince1970 + 60, requested: nil), pending: false, now: now)
+    for target in [SetupDestination.gemini, .grok] {
+      #expect(target.payload(for: link) == link.address)
+      #expect(target.settings?.scheme == "https")
+      #expect(target.settings?.absoluteString.contains(link.reference) == false)
+    }
+    let message = try #require(SetupDestination.muse.payload(for: link))
+    #expect(message.components(separatedBy: link.address).count == 2)
+    #expect(message.contains("Custom Connector") && message.contains("OAuth"))
+    #expect(message.contains(SetupDestination.check))
+    #expect(SetupDestination.general.payload(for: link) == nil)
+    for target in SetupDestination.allCases {
+      #expect(target.payload(for: link, now: link.expires) == nil)
+    }
+  }
+
   private func make(_ code: String, _ lifetime: TimeInterval = 60, oneTime: Bool = true) -> String?
   {
     let request = CloudPairingRequest(

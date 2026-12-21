@@ -6,6 +6,7 @@ import SwiftUI
 struct CloudPairingAndGrantsCard: View {
   @ObservedObject var mcpVM: RelayMCPViewModel
   var showsHistory = true
+  @State private var destination = SetupDestination.general
   @State private var copiedSummary: String?
   @State private var direct = DirectPairingDraft()
   @State private var expanded = false
@@ -113,7 +114,9 @@ struct CloudPairingAndGrantsCard: View {
         return
       }
       let text: String?
-      if urlOnly {
+      if destination != .general, let setup {
+        text = destination.payload(for: setup)
+      } else if urlOnly {
         text = setup?.address
       } else if let request {
         text = AssistantSetupPrompt.make(
@@ -168,7 +171,8 @@ struct CloudPairingAndGrantsCard: View {
     let board = NSPasteboard.general
     guard
       PairingClipboard.copy(
-        link.address, into: board, expected: board.changeCount, expires: link.expires)
+        destination.payload(for: link) ?? link.address, into: board, expected: board.changeCount,
+        expires: link.expires)
     else {
       copyIssue = "Copy a fresh setup URL."
       return
@@ -215,7 +219,7 @@ struct CloudPairingAndGrantsCard: View {
       preparing: preparing, busy: mcpVM.isCloudBusy || mcpVM.cloudAccessSync.busy,
       secondsRemaining: seconds, copiedSummary: copiedSummary,
       copyIssue: copyIssue, copiedURL: copiedURL, instructionsOnly: instructionsOnly,
-      copyDirect: liveDirectCopy, copyURL: copyLink,
+      destination: $destination, copyDirect: liveDirectCopy, copyURL: copyLink,
       copyExistingURL: recopy,
       generateAndCopyPrompt: { copySetup(urlOnly: false) },
       startAnother: {
@@ -314,6 +318,7 @@ struct CloudPromptCard<History: View>: View {
   let copyIssue: String?
   var copiedURL = false
   var instructionsOnly = false
+  var destination: Binding<SetupDestination> = .constant(.general)
   var copyDirect: (() -> Void)?
   var copyURL: (() -> Void)?
   var copyExistingURL: (() -> Void)?
@@ -326,6 +331,16 @@ struct CloudPromptCard<History: View>: View {
   }
 
   private var subtitle: String {
+    if destination.wrappedValue != .general, copyURL != nil {
+      switch availability {
+      case .inactive:
+        return
+          "Remote access needs Cloud Bridge. You can start a test drive when prompted on this Mac."
+      case .disconnected: return "Reconnect Cloud Bridge on this Mac to finish setup."
+      default:
+        return "Keep Mac Relay open. Share the temporary setup details only with this assistant."
+      }
+    }
     if copiedSummary != nil && secondsRemaining > 0 {
       return copiedURL
         ? "Paste into your assistant’s Server URL field. Keep Mac Relay open."
@@ -354,106 +369,91 @@ struct CloudPromptCard<History: View>: View {
       tint: .orange
     ) {
       VStack(alignment: .leading, spacing: 12) {
-        if let copiedSummary, secondsRemaining > 0 {
-          let remaining = secondsRemaining
-          ClipboardNotice(
-            message: copiedURL
-              ? "MCP URL copied to the clipboard" : "AI prompt copied to the clipboard")
-          Text("Start setup within \(remaining / 60):\(String(format: "%02d", remaining % 60))")
-            .monospacedDigit().foregroundStyle(.secondary)
-          if let copyIssue { Text(copyIssue).foregroundStyle(.orange) }
-          Text(copiedSummary).font(.callout).foregroundStyle(.secondary)
-          HStack {
-            if let copyExistingURL { Button("Copy MCP URL", action: copyExistingURL) }
-            Button("Start over", action: startAnother)
-          }
-        } else {
-          HStack {
-            Button(action: generateAndCopyPrompt) {
-              Label(preparing ? "Preparing…" : "Copy AI Prompt", systemImage: "sparkles")
+        let active = copiedSummary != nil && secondsRemaining > 0
+        if let copyURL {
+          Picker("Assistant", selection: destination) {
+            ForEach(SetupDestination.allCases, id: \.self) { option in
+              Text(option.rawValue).tag(option)
             }
-            .buttonStyle(.borderedProminent)
-            if let copyURL { Button("Copy MCP URL", action: copyURL) }
           }
-          .disabled(preparing || busy)
-          if instructionsOnly {
-            ClipboardNotice(message: "Setup instructions copied to the clipboard without a code")
-          }
-          if let copyIssue {
-            Text(copyIssue).foregroundStyle(.secondary)
-          }
-          if copyURL != nil {
-            Text(
-              "Use Copy MCP URL if your assistant asks for a server URL. Choose OAuth."
+          .disabled(preparing || busy || active)
+          if destination.wrappedValue != .general {
+            GuidedAssistantSetup(
+              destination: destination.wrappedValue, copied: active && copyIssue == nil,
+              preparing: preparing || busy,
+              copy: active ? (copyExistingURL ?? copyURL) : copyURL
             )
-            .font(.callout).foregroundStyle(.secondary)
+            .id(destination.wrappedValue)
+            if let copyIssue { Text(copyIssue).foregroundStyle(.orange) }
+            if active {
+              Text(
+                "Start setup within \(secondsRemaining / 60):\(String(format: "%02d", secondsRemaining % 60))"
+              )
+              .monospacedDigit()
+              Button("Start over", action: startAnother)
+            }
           }
         }
-        if let copy = copiedSummary != nil && secondsRemaining > 0 ? copyExistingURL : copyURL {
-          DisclosureGroup("Set up Dot or ChatGPT") {
-            DotSetupFields(copyServerURL: copy, preparing: preparing || busy)
-              .padding(.top, 6)
-          }
-        }
-        if let copyDirect, copiedSummary == nil || secondsRemaining == 0 {
-          DisclosureGroup("Advanced · Private code exchange") {
-            Text(
-              "Only for clients with built-in private exchange. For OAuth, approve access on this Mac."
-            )
-            DirectPairingPicker(policy: policy, draft: $direct, expanded: $expanded)
-            Button("Copy private exchange prompt", action: copyDirect)
-              .disabled(needsPermission)
-          }.disabled(preparing || busy)
+        if destination.wrappedValue == .general || copyURL == nil {
+          generalActions
         }
         history()
       }
     }
   }
-}
 
-struct DotSetupFields: View {
-  let copyServerURL: () -> Void
-  let preparing: Bool
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      if let plugins = URL(string: "https://chatgpt.com/plugins") {
-        Link("Open ChatGPT Plugins ↗", destination: plugins)
+  @ViewBuilder private var generalActions: some View {
+    if let copiedSummary, secondsRemaining > 0 {
+      let remaining = secondsRemaining
+      ClipboardNotice(
+        message: copiedURL
+          ? "MCP URL copied to the clipboard" : "AI prompt copied to the clipboard")
+      Text("Start setup within \(remaining / 60):\(String(format: "%02d", remaining % 60))")
+        .monospacedDigit().foregroundStyle(.secondary)
+      if let copyIssue { Text(copyIssue).foregroundStyle(.orange) }
+      Text(copiedSummary).font(.callout).foregroundStyle(.secondary)
+      HStack {
+        if let copyExistingURL { Button("Copy MCP URL", action: copyExistingURL) }
+        Button("Start over", action: startAnother)
       }
-      Text("Choose **Add (+) → Add custom MCP server**. Paste the full URL into **Server URL**.")
-      Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 8) {
-        GridRow {
-          Text("Name").foregroundStyle(.secondary)
-          Text("Mac Relay").textSelection(.enabled)
+    } else {
+      HStack {
+        Button(action: generateAndCopyPrompt) {
+          Label(preparing ? "Preparing…" : "Copy AI Prompt", systemImage: "sparkles")
         }
-        GridRow {
-          Text("Server URL").foregroundStyle(.secondary)
-          Button(preparing ? "Preparing…" : "Copy Server URL", action: copyServerURL)
-            .disabled(preparing)
-            .help("Paste this one-time address into the Server URL field in ChatGPT.")
-        }
-        GridRow {
-          Text("Authentication").foregroundStyle(.secondary)
-          Text("OAuth")
-        }
+        .buttonStyle(.borderedProminent)
+        if let copyURL { Button("Copy MCP URL", action: copyURL) }
       }
-      Text(
-        "Leave Description and Advanced OAuth settings blank. Read the warning and check the box if you agree."
-      )
-      Text(
-        """
-        Choose **Create as a plugin** → **Continue to Mac Relay**. \
-        Approve access once on this Mac and choose **Connect** in the browser.
-        """
-      )
-      Text("Back in the original chat, try this message.")
-      Text("Use Mac Relay to call sources_list. Return only the count. Don’t open items.")
-        .textSelection(.enabled)
-        .padding(9)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
+      .disabled(preparing || busy)
+      if instructionsOnly {
+        ClipboardNotice(message: "Setup instructions copied to the clipboard without a code")
+      }
+      if let copyIssue {
+        Text(copyIssue).foregroundStyle(.secondary)
+      }
+      if copyURL != nil {
+        Text(
+          "Use Copy MCP URL if your assistant asks for a server URL. Choose OAuth."
+        )
+        .font(.callout).foregroundStyle(.secondary)
+      }
     }
-    .font(.callout)
-    .fixedSize(horizontal: false, vertical: true)
+    if let copy = copiedSummary != nil && secondsRemaining > 0 ? copyExistingURL : copyURL {
+      DisclosureGroup("Set up Dot or ChatGPT") {
+        DotSetupFields(copyServerURL: copy, preparing: preparing || busy)
+          .padding(.top, 6)
+      }
+    }
+    if let copyDirect, copiedSummary == nil || secondsRemaining == 0 {
+      DisclosureGroup("Advanced · Private code exchange") {
+        Text(
+          "Only for clients with built-in private exchange. For OAuth, approve access on this Mac."
+        )
+        DirectPairingPicker(policy: policy, draft: $direct, expanded: $expanded)
+        Button("Copy private exchange prompt", action: copyDirect)
+          .disabled(needsPermission)
+      }.disabled(preparing || busy)
+    }
   }
 }
 

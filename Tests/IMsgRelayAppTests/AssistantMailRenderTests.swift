@@ -102,6 +102,13 @@ struct AssistantMailRenderTests {
     }
     for dark in [false, true] {
       let style = dark ? "dark" : "light"
+      for target in [SetupDestination.gemini, .muse, .grok] {
+        try render(
+          GuidedAssistantSetup(destination: target, copied: dark, preparing: false, copy: {})
+            .frame(width: 390).padding(18),
+          dark: dark, size: NSSize(width: 430, height: 620),
+          to: directory.appendingPathComponent(target.rawValue + "-" + style + ".png"))
+      }
       try render(
         DotSetupFields(copyServerURL: {}, preparing: false).frame(width: 390).padding(18),
         dark: dark, size: NSSize(width: 430, height: 480),
