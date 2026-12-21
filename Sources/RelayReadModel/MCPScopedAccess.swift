@@ -4,7 +4,7 @@ import Foundation
 /// Persist the capability digest only. Include both server-issued IDs, since a client name
 /// can identify many independent grants across multiple devices.
 public struct MCPAssistantIdentity: Hashable, Codable, Sendable {
-  let digest: String
+  package let digest: String
   package let isRemote: Bool
 
   private init(_ key: String, isRemote: Bool) {

@@ -33,6 +33,9 @@ public struct PhoneGrant: Codable, Sendable, Identifiable, Equatable {
   public var intake: Set<String> = []
   public var shared: Set<String> = []
   public var previews = false
+  public var role: String?
+  public var retentionDays: [String: Int]?
+  public var readers: [String: Set<String>]?
 
   public var id: String {
     Data(SHA256.hash(data: Data(publicKey.utf8))).base64EncodedString()
@@ -72,6 +75,7 @@ public struct PhoneRegistry: Sendable {
       expired.receiving = false
       expired.intake = []
       expired.shared = []
+      expired.readers = nil
       expired.previews = false
       return expired
     }
@@ -121,6 +125,10 @@ public struct PhoneRegistry: Sendable {
       phone.parentPolicy = policy
     } else if current != nil || phone.parentPolicy != nil {
       throw CocoaError(.fileWriteNoPermission)
+    }
+    if phone.parentPolicy != nil { phone.readers = nil }
+    phone.readers = phone.readers?.mapValues { $0.intersection(phone.intake) }.filter {
+      !$0.value.isEmpty
     }
     if let i = grants.firstIndex(where: { $0.id == phone.id }) {
       grants[i] = phone

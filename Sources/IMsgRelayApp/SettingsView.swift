@@ -65,7 +65,7 @@ struct SettingsView: View {
   @ViewBuilder
   private func editor(_ target: EditorTarget) -> some View {
     switch target.section {
-    case .phones: AndroidStagingCard()
+    case .phones: AndroidStagingCard(mcpVM: mcpVM)
     case .source:
       if let id = target.id, let source = MCPSource(rawValue: id) {
         SourceSettings(source: source, vm: vm, mcpVM: mcpVM)

@@ -41,6 +41,7 @@ public actor MCPServer {
   let service: any ReadModelServiceProtocol
   let policyReloadHandler: (@Sendable () -> Void)?
   let callerProvider: @Sendable () -> MCPCallerKind
+  let phoneAccess: MCPPhoneAccess?
   let mail: MCPMailAccess?
   let localPairing: MCPLocalPairing?
   let configuration: MCPServerConfiguration
@@ -57,11 +58,13 @@ public actor MCPServer {
     caller: MCPCallerKind = .local,
     configuration: MCPServerConfiguration = MCPServerConfiguration(),
     assistantMail: AssistantMailStore? = nil,
+    phoneRegistry: PhoneRegistry = PhoneRegistry(),
     localPairing: MCPLocalPairing? = nil
   ) {
     self.localPairing = localPairing
     self.service = service
     let mail = MCPMailAccess(store: assistantMail, policy: policyStore)
+    self.phoneAccess = policyStore.map { MCPPhoneAccess(policy: $0, registry: phoneRegistry) }
     self.mail = mail
     self.accessMonitor = policyStore.flatMap {
       caller.isRemote
@@ -89,6 +92,7 @@ public actor MCPServer {
     self.policyReloadHandler = policyReloadHandler
     self.accessMonitor = nil
     self.localPairing = nil
+    self.phoneAccess = nil
     self.mail = nil
     self.callerProvider = callerProvider
     self.configuration = configuration
@@ -105,6 +109,7 @@ public actor MCPServer {
     self.configuration = tunnelParent.configuration
     self.accessMonitor = nil
     self.localPairing = nil
+    self.phoneAccess = nil  // Gateway has no phone scope yet.
     self.mail = tunnelParent.mail?.scoped(to: permissions, sessionIsCurrent: sessionIsCurrent)
   }
 
@@ -356,6 +361,9 @@ extension MCPServer {
     let caller = callerProvider()
     let catalog = MCPToolCatalog.toolsListJSONValue(revision: caller.catalogRevision)
     var additional = await mail?.descriptors(for: caller) ?? []
+    if (try? phoneAccess?.visible(caller).isEmpty) == false {
+      additional.append(MCPPhoneAccess.descriptor)
+    }
     if await localPairing?.available(for: caller) == true { additional.append(Self.setupTool) }
     guard callerProvider() == caller else { throw RPCDispatchError.invalidParams }
     var result: [String: MCPJSONValue] = [

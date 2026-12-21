@@ -2,6 +2,7 @@ import Foundation
 import RelayReadModel
 
 private enum DispatchArguments: Sendable {
+  case phone(MCPPhoneAccess, [String: MCPJSONValue])
   case source(MCPValidatedToolArguments)
   case mail(MCPMailAccess, MCPAssistantMailTool.Request)
 }
@@ -26,7 +27,11 @@ extension MCPServer {
     }
     let validatedArgs: DispatchArguments
     do {
-      if let tool = MCPAssistantMailTool(rawValue: rawName), let mail {
+      if rawName == "phone_history", let phoneAccess,
+        let args = (params["arguments"] ?? .object([:])).objectValue
+      {
+        validatedArgs = .phone(phoneAccess, args)
+      } else if let tool = MCPAssistantMailTool(rawValue: rawName), let mail {
         validatedArgs = .mail(mail, try tool.validate(params["arguments"]))
       } else {
         validatedArgs = .source(
@@ -45,6 +50,19 @@ extension MCPServer {
         let recheck = self.service.makeReturnCheck(caller: caller)
         let result: MCPJSONValue
         switch validatedArgs {
+        case .phone(let access, let args):
+          try await recheck()
+          let phones = try access.visible(caller)
+          let (data, jpeg) = try access.read(args, phones: phones)
+          if let jpeg {
+            result = try await self.makePhotoPreviewSuccessEnvelope(
+              id: id, structuredContent: data, base64Data: jpeg, protocolVersion: protocolVersion)
+          } else {
+            result = try await self.makeNonMediaSuccessEnvelope(
+              id: id, remote: false, structuredContent: data, protocolVersion: protocolVersion)
+          }
+          try await recheck()
+          guard try access.visible(caller) == phones else { throw MCPErrorPayload.consentChanged() }
         case .source(let arguments):
           result = try await self.runValidatedToolCall(
             id: id, args: arguments, caller: caller, protocolVersion: protocolVersion)

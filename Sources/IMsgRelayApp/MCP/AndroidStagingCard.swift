@@ -11,6 +11,7 @@
     @Published private(set) var phones: [PhoneGrant] = []
     @Published var error: String?
     @Published var state: [String: String] = [:]
+    private var lastSweep = Date.distantPast
     private var loop: Task<Void, Never>?
     private var client: AndroidBridge?
 
@@ -27,6 +28,21 @@
       loop = Task {
         while !Task.isCancelled {
           reload()
+          if Date.now.timeIntervalSince(lastSweep) > 60 {
+            lastSweep = Date()
+            let registry = registry
+            let saved = phones
+            do {
+              try await Task.detached(priority: .utility) {
+                for phone in saved {
+                  for category in PhoneCategory.allCases
+                  where (phone.retentionDays?[category.rawValue] ?? 0) > 0 {
+                    _ = try registry.history(phone, category: category, purge: true)
+                  }
+                }
+              }.value
+            } catch { self.error = "Could not finish expiring phone history." }
+          }
           var delivered = false
           for phone in phones where phone.receiving && !phone.intake.isEmpty {
             do {
@@ -75,6 +91,8 @@
 
   struct AndroidStagingCard: View {
     @ObservedObject var receiver = PhoneReceiver.shared
+    @ObservedObject var mcpVM: RelayMCPViewModel
+    @State private var viewing: PhoneGrant?
     @State private var pairing = false
     @State private var selected: String?
     private let sources = [
@@ -156,7 +174,7 @@
                       }
                     }
                     Text(
-                      "Phone deliveries stay on this Mac. Assistant access to phone data is unavailable in this preview. Pausing stops new deliveries."
+                      "Pausing stops intake and assistant reads. Removing a source also clears its assistant permissions. RCS requires manual sharing."
                     )
                     .font(.callout).foregroundStyle(.secondary).fixedSize(
                       horizontal: false, vertical: true)
@@ -166,12 +184,26 @@
                     "Permissions · \(phone.intake.count) received sources"
                   )
                 }
-                GoogleSetup(phoneID: phone.id)
+                HStack {
+                  Button("View history…") { viewing = phone }.buttonStyle(.borderedProminent)
+                  Spacer()
+                  Picker(
+                    "Role on Mac",
+                    selection: Binding(
+                      get: { phone.role ?? "Personal" },
+                      set: { role in receiver.change(phone.id) { $0.role = role } })
+                  ) {
+                    ForEach(["Personal", "Kid’s phone", "Work"], id: \.self) { Text($0) }
+                  }.fixedSize().disabled(phone.parentPolicy != nil)
+                }
+                PhoneFlows(receiver: receiver, vm: mcpVM, phone: phone, sources: sources)
+
               }.padding(12)
             }
           }
         }.padding(24).frame(maxWidth: 820, alignment: .leading)
       }.onAppear { receiver.start() }
+        .sheet(item: $viewing) { PhoneViewer(receiver: receiver, id: $0.id) }
         .sheet(isPresented: $pairing) { PairPhoneSheet(receiver: receiver) }
     }
 
@@ -187,40 +219,6 @@
             }
           }
         })
-    }
-  }
-
-  private struct GoogleSetup: View {
-    @AppStorage private var confirmed: Bool
-
-    init(phoneID: String) {
-      _confirmed = AppStorage(wrappedValue: false, "staging.googleSetup." + phoneID)
-    }
-
-    var body: some View {
-      DisclosureGroup(
-        confirmed ? "Google account · parent confirmed" : "Set up a child Google account"
-      ) {
-        VStack(alignment: .leading, spacing: 8) {
-          Link(
-            "Create a child account",
-            destination: URL(string: "https://support.google.com/families/answer/7103338")!)
-          Link(
-            "Supervise an existing account",
-            destination: URL(string: "https://support.google.com/families/answer/9055704")!)
-          Text(
-            "On the phone, use Android account settings or Kids Phone Agent in parent mode to add the child’s account. Complete Google’s consent screens."
-          )
-          Link(
-            "Review devices in Family Link",
-            destination: URL(string: "https://familylink.google.com/")!)
-          Toggle("I checked this phone in Family Link", isOn: $confirmed)
-          Text(
-            "Local checklist only. Relay cannot verify supervision. Google sign-in does not enable automatic RCS archival."
-          )
-          .font(.callout).foregroundStyle(.secondary)
-        }.padding(.top, 8).frame(maxWidth: .infinity, alignment: .leading)
-      }
     }
   }
 
