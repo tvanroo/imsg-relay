@@ -156,6 +156,16 @@ struct CloudIncomingPairRequestCard: View {
         .font(.callout).foregroundStyle(.secondary)
       PairingOrigin(address: request.origin)
       if let grantID = request.grantId {
+        LabeledContent("Assistant name") {
+          TextField("Required, e.g. Gemini Personal", text: $mcpVM.pairingNickname)
+            .labelsHidden().textFieldStyle(.roundedBorder)
+            .accessibilityLabel("Assistant name").disabled(mcpVM.isCloudBusy)
+        }
+        Text(
+          mcpVM.validatedPairingNickname == nil && !mcpVM.pairingNickname.isEmpty
+            ? "Enter a name on one line, up to 32 characters."
+            : "Required on this Mac. You can rename it later in AI Assistants."
+        ).font(.caption).foregroundStyle(.secondary)
         Text("Connection ID · \(grantID.suffix(8))")
           .font(.caption.monospaced()).foregroundStyle(.secondary)
       }
@@ -229,8 +239,9 @@ struct PairingDecisionActions: View {
         }
         .disabled(
           review.request.grantId != nil
-            && mcpVM.pairingSelection.decision(
-              for: review.request, policy: mcpVM.policy)?.canApprove != true
+            && (mcpVM.validatedPairingNickname == nil
+              || mcpVM.pairingSelection.decision(
+                for: review.request, policy: mcpVM.policy)?.canApprove != true)
         )
         .buttonStyle(.borderedProminent)
       }

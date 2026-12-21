@@ -42,6 +42,15 @@ final class PairingReviewPanel: NSObject, NSWindowDelegate {
     present(panel)
   }
 
+  func reopen(_ review: PairingReview, model: RelayMCPViewModel) {
+    guard model.pendingAssistantApproval == review else { return }
+    if displayedID == review.id, let window {
+      present(window)
+    } else {
+      show(review, model: model)
+    }
+  }
+
   func dismiss(_ review: PairingReview) {
     guard displayedID == review.id else { return }
     window?.close()

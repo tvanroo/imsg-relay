@@ -118,6 +118,7 @@ final class RelayMCPViewModel: ObservableObject {
   var pairingResourcesTask: Task<Void, Never>?
   var nextPairingDraft: BrowserPairingDraft?
   @Published var partialPairing: PartialPairing?
+  @Published var pairingNickname = ""
   @Published var incomingReview: PairingReview?
   @Published var browserHandoff: PairingReview?
   var browserHandoffTask: Task<Void, Never>?

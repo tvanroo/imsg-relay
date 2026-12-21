@@ -23,7 +23,7 @@ struct PairingReviewTests {
       identityStore: DeviceIdentityStore(
         stateFileURL: root.appendingPathComponent("identity.json")),
       cloudClient: MockCloudBridgeClient(), tccChecker: StaticTCCAuthorizationChecker(),
-      pairingPanel: panel)
+      userDefaults: UserDefaults(suiteName: UUID().uuidString)!, pairingPanel: panel)
     model.cloudState.deviceId = "mac"
     model.cloudState.selectedSlot = 1
     model.cloudState.cloudBridgeEnabled = true
@@ -71,6 +71,7 @@ struct PairingReviewTests {
       }
       #expect(sends == 1)
       #expect(model.incomingReview == nil)
+      #expect(model.pendingAssistantApproval == nil)
       #expect(model.grants.isEmpty)
       #expect(!model.isCloudBusy)
       #expect((model.browserHandoff == second) == approved)
@@ -210,6 +211,30 @@ struct PairingReviewTests {
     }
   }
 
+  @Test func overviewCanReopenOnlyTheLiveApproval() async throws {
+    _ = NSApplication.shared
+    var presentations = 0
+    let panel = PairingReviewPanel { _ in presentations += 1 }
+    try await withModel(panel: panel) { model in
+      #expect(model.pendingAssistantApproval == nil)
+      let first = try receive(model, "first")
+      panel.dismiss(first)
+      #expect(model.pendingAssistantApproval == first)
+      panel.reopen(first, model: model)
+      let reopened = try #require(panel.window)
+      panel.reopen(first, model: model)
+      #expect(panel.window === reopened && presentations == 3)
+      let second = try receive(model, "second")
+      panel.dismiss(second)
+      panel.reopen(first, model: model)
+      #expect(panel.window == nil && model.pendingAssistantApproval == second)
+      model.incomingPairSecondsRemaining = 0
+      panel.reopen(second, model: model)
+      #expect(panel.window == nil && model.pendingAssistantApproval == nil)
+      #expect(model.grants.isEmpty && model.browserHandoff == nil)
+    }
+  }
+
   @Test func reviewOpensOnceAndClosingDoesNotApprove() async throws {
     _ = NSApplication.shared
     var presentations = 0
@@ -333,6 +358,15 @@ extension PairingReviewTests {
         catalog: [
           .mail: [MCPReaderResource(id: "synthetic", title: "Mailbox")]
         ], available: [.mail])
+      for invalid in ["", "  ", "a\nb", String(repeating: "a", count: 33)] {
+        model.pairingNickname = invalid
+        #expect(model.validatedPairingNickname == nil)
+        await model.confirmAccess(review, approved: true) { _, _, _ in
+          Issue.record("Dispatched an unnamed approval")
+          return grant
+        }
+      }
+      model.pairingNickname = "  Gemini Personal  "
       await model.confirmAccess(review, approved: true) { _, _, access in
         #expect(access.sources == [.mail])
         #expect(access.contentSources == [.mail])
@@ -345,6 +379,8 @@ extension PairingReviewTests {
         grantId: grant, clientId: "assistant", clientName: "Assistant", deviceId: "mac",
         sources: [.mail], allowsPhotoPreview: false, expiresAt: .distantFuture,
         grantRevision: 1, catalogRevision: 2)
+      #expect(model.nickname(for: connection) == (matches ? "Gemini Personal" : ""))
+      #expect(model.pairingNickname.isEmpty)
       let state = CloudAssistantAccess(
         grant: connection, policy: policy, deviceID: "mac", now: Date())
       #expect(state.state == (matches ? .ready : .missingSelection))
@@ -430,6 +466,7 @@ extension PairingReviewTests {
       model.pairingSelection = PairingSelection(
         catalog: [.mail: [MCPReaderResource(id: localFailure ? "*" : "mailbox", title: "Fixture")]],
         available: [.mail])
+      model.pairingNickname = "Gemini Work"
       await model.confirmAccess(review, approved: true) { _, _, _ in grant }
       #expect(model.incomingReview == nil)
       #expect(!model.pairingNeedsRetry)

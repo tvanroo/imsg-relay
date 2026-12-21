@@ -9,7 +9,7 @@ enum SetupDestination: String, CaseIterable {
 
   var settings: URL? {
     switch self {
-    case .gemini: URL(string: "https://gemini.google.com/apps")
+    case .gemini: URL(string: "https://gemini.google.com/devmode")
     case .grok: URL(string: "https://grok.com/connectors")
     case .general, .muse: nil
     }
@@ -66,10 +66,10 @@ struct GuidedAssistantSetup: View {
       switch destination {
       case .gemini:
         Text(
-          "Choose **+ Custom**. If prompted, choose **Cloud MCP**. Paste into **MCP Server URL** and choose **Next**."
+          "In Gemini Developer Mode, choose **Create new**. Paste into **MCP Server URL** and choose **Next**."
         )
         Text(
-          "Leave additional settings blank. No + Custom? Check your personal account on the web or look under **Custom apps**."
+          "Leave additional settings blank. If you see **+ Custom** instead, choose **Cloud MCP**."
         )
         .foregroundStyle(.secondary)
       case .grok:
@@ -94,14 +94,20 @@ struct GuidedAssistantSetup: View {
         "Keep the browser open. Match the assistant address in both windows. Deny any unexpected request."
       )
       Text(
-        "Choose **Read only**, then **Disable all**. Select one source you’re comfortable sharing."
+        "Enter a name for this assistant. Choose **Read only**, then **Disable all**. Select one source you’re comfortable sharing."
       )
       Text(
         "Choose **Approve access** on your Mac. Check the source in the browser and choose **Connect**."
       )
       DisclosureGroup("Check your connection", isExpanded: $showCheck) {
         VStack(alignment: .leading, spacing: 8) {
-          Text("Select Mac Relay in \(destination.rawValue) and send this message.")
+          if destination == .gemini {
+            Text(
+              "Save the app as **Mac Relay** in Gemini. In a new chat, type **@**, select **Mac Relay** from the menu, then paste the test message."
+            )
+          } else {
+            Text("Select Mac Relay in \(destination.rawValue) and send this message.")
+          }
           Button("Copy test message") {
             let board = NSPasteboard.general
             let success = PairingClipboard.copy(

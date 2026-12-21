@@ -35,6 +35,21 @@ struct BrowserPairingStep: Equatable {
 }
 
 extension RelayMCPViewModel {
+  var validatedPairingNickname: String? {
+    let name = pairingNickname.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !name.isEmpty, name.count <= 32, name.utf8.count <= 160,
+      MessageConnection.label(name, suffix: "") == name
+    else { return nil }
+    return name
+  }
+
+  var pendingAssistantApproval: PairingReview? {
+    guard let review = incomingReview, incomingPairSecondsRemaining > 0,
+      review.request.expiresAt > Date(), isCurrentReview(review)
+    else { return nil }
+    return review
+  }
+
   var browserStep: BrowserPairingStep? {
     guard let review = browserHandoff else { return nil }
     return BrowserPairingStep(
@@ -137,6 +152,7 @@ extension RelayMCPViewModel {
     await confirmIncomingPairing(review, approved: approved) { device, request, decision in
       if decision, let grant = review.request.grantId {
         guard
+          let nickname = self.validatedPairingNickname,
           let selected = self.pairingSelection.decision(for: review.request, policy: self.policy),
           selected.canApprove, self.policyStore.reload() == self.policy,
           !self.grants.contains(where: { $0.grantId == grant })
@@ -162,6 +178,9 @@ extension RelayMCPViewModel {
           return
         }
         if self.nextPairingDraft?.matches(review) == true { self.clearPairingRequest() }
+        self.environmentStore.setNickname(
+          nickname, deviceID: device, clientID: review.request.clientId, grantID: grant,
+          in: self.cloudBridgeEnvironment)
         if !selected.selections.isEmpty {
           do {
             self.policy = try self.policyStore.setSelections(
@@ -244,6 +263,7 @@ extension RelayMCPViewModel {
     pairingResourcesTask?.cancel()
     pairingResourcesTask = nil
     pairingSelection = PairingSelection()
+    pairingNickname = ""
     incomingReview = nil
     incomingPairSecondsRemaining = 0
   }

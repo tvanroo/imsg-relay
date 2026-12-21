@@ -110,6 +110,7 @@ struct SettingsView: View {
           )
         ) { section in
           Label(section.rawValue, systemImage: section.icon)
+            .badge(section == .overview && mcpVM.pendingAssistantApproval != nil ? 1 : 0)
             .tag(section)
         }
 
@@ -158,6 +159,11 @@ struct SettingsView: View {
                   [.localMCP, .cloudBridge, .assistantMail].contains(editor)
                   ? .assistants : .connections
                 path = [EditorTarget(editor)]
+              }
+              .safeAreaInset(edge: .top, spacing: 0) {
+                if let review = mcpVM.pendingAssistantApproval {
+                  ApprovalReminder(review: review, model: mcpVM)
+                }
               }
             case .assistants:
               GeometryReader { size in
@@ -487,5 +493,29 @@ private struct ActivityAndReportsView: View {
         }
       }
     }
+  }
+}
+
+private struct ApprovalReminder: View {
+  let review: PairingReview
+  @ObservedObject var model: RelayMCPViewModel
+
+  var body: some View {
+    HStack(spacing: 12) {
+      Circle().fill(.orange).frame(width: 10, height: 10).accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 3) {
+        Text("Assistant approval needed").font(.headline)
+        Text("Expires in \(model.incomingPairSecondsRemaining)s")
+          .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+      }
+      Spacer()
+      Button("Review request") {
+        model.pairingPanel?.reopen(review, model: model)
+      }
+      .buttonStyle(.borderedProminent)
+    }
+    .padding(.horizontal, 20)
+    .padding(.vertical, 12)
+    .background(Color.orange.opacity(0.12))
   }
 }
