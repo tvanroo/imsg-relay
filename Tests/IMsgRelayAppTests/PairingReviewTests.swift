@@ -322,15 +322,7 @@ extension PairingReviewTests {
         if suffix.isEmpty, let path = ProcessInfo.processInfo.environment["MACRELAY_PAIRING_RENDER"]
         {
           model.pairingNickname = "Gemini Personal"
-          let window = try #require(panel.window)
-          let host = try #require(window.contentView)
-          window.appearance = NSAppearance(named: .darkAqua)
-          host.layoutSubtreeIfNeeded()
-          window.displayIfNeeded()
-          let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-          host.cacheDisplay(in: host.bounds, to: bitmap)
-          let image = try #require(bitmap.representation(using: .png, properties: [:]))
-          try image.write(to: URL(fileURLWithPath: path).appendingPathComponent("pairing.png"))
+          try renderApproval(panel, path: path)
         }
       }
     }

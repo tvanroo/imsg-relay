@@ -249,3 +249,17 @@ struct AssistantMailRenderTests {
     try image.write(to: url, options: .atomic)
   }
 }
+
+extension PairingReviewTests {
+  func renderApproval(_ panel: PairingReviewPanel, path: String) throws {
+    let window = try #require(panel.window)
+    let host = try #require(window.contentView)
+    window.appearance = NSAppearance(named: .darkAqua)
+    host.layoutSubtreeIfNeeded()
+    window.displayIfNeeded()
+    let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: bitmap)
+    let image = try #require(bitmap.representation(using: .png, properties: [:]))
+    try image.write(to: URL(fileURLWithPath: path).appendingPathComponent("pairing.png"))
+  }
+}
