@@ -92,12 +92,12 @@ public struct LaunchAgentManager: Sendable {
 
   #if os(macOS)
     @discardableResult
-    private func runLaunchctl(_ args: [String]) throws -> Int32 {
+    func runLaunchctl(_ args: [String]) throws -> Int32 {
       let process = Process()
       process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
       process.arguments = args
-      process.standardOutput = Pipe()
-      process.standardError = Pipe()
+      process.standardOutput = FileHandle.nullDevice
+      process.standardError = FileHandle.nullDevice
       try process.run()
       process.waitUntilExit()
       return process.terminationStatus
@@ -115,8 +115,12 @@ public struct LaunchAgentManager: Sendable {
       enabled: Bool, alreadyHandled: Bool, hasAgent: Bool, status: SMAppService.Status,
       bundleID: String?, bundleURL: URL, home: URL
     ) -> Bool {
-      guard enabled, !alreadyHandled, !hasAgent, status == .notRegistered,
-        bundleID == "com.mac-relay.app", bundleURL.pathExtension == "app"
+      enabled && !alreadyHandled && !hasAgent && status == .notRegistered
+        && isInstalledApp(bundleID: bundleID, bundleURL: bundleURL, home: home)
+    }
+
+    public static func isInstalledApp(bundleID: String?, bundleURL: URL, home: URL) -> Bool {
+      guard bundleID == RelayCorePaths.appBundleIdentifier, bundleURL.pathExtension == "app"
       else { return false }
       let parent = bundleURL.resolvingSymlinksInPath().deletingLastPathComponent().path
       return parent == "/Applications" || parent == home.appendingPathComponent("Applications").path

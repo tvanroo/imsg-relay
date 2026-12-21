@@ -58,6 +58,18 @@ extension RelayViewModel {
     let hasAgent = launchAgent.isInstalled()
     launchAgentInstalled = hasAgent || status == .enabled || status == .requiresApproval
     guard configReadable, multiConfigReadable else { return }
+    if hasAgent, config.launchAtLogin,
+      LaunchAgentManager.isInstalledApp(
+        bundleID: Bundle.main.bundleIdentifier, bundleURL: Bundle.main.bundleURL,
+        home: FileManager.default.homeDirectoryForCurrentUser)
+    {
+      do {
+        try launchAgent.migrateLegacyAppIfNeeded()
+        refreshLoginItem()
+      } catch {
+        lastError = "Couldn’t migrate the old iMsg Relay login item. " + error.localizedDescription
+      }
+    }
     // Never restore a login item removed later in System Settings.
     if launchAgentInstalled || !config.launchAtLogin {
       defaults.set(true, forKey: Self.loginDefaultHandled)

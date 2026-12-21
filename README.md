@@ -174,7 +174,7 @@ All upstream `openclaw/imsg` commands (`chats`, `history`, `watch`, `rpc`, etc.)
 
 Move Mac Relay to Applications and open it once. New installations start automatically when you sign in after a restart. If macOS asks for approval, open **System Settings → General → Login Items & Extensions** and allow Mac Relay.
 
-To change this, open **Overview → Mac permissions → Launch Mac Relay at login**. Existing saved preferences and older launch agents are preserved.
+To change this, open **Overview → Mac permissions → Launch Mac Relay at login**. Mac Relay replaces an enabled iMsg Relay app login item after macOS confirms registration. Disabled login items and custom or command-line jobs stay unchanged.
 
 ## Local Files & Security
 
