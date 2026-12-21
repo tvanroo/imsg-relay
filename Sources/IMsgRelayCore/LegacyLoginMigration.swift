@@ -31,7 +31,8 @@
       unload: () throws -> Void
     ) throws {
       guard oldStatus == .enabled, try ownsLegacyLauncher(legacy, home: home) else { return }
-      if status() == .notRegistered { try register() }
+      let initial = status()
+      if initial == .notRegistered || initial == .notFound { try register() }
       // Leave the original intact if registration failed or still needs user approval.
       guard status() == .enabled else { return }
       let files = FileManager.default

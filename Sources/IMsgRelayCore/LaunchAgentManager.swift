@@ -1,5 +1,6 @@
 import Foundation
 import RelayCore
+
 #if os(macOS)
   import ServiceManagement
 #endif
@@ -115,7 +116,8 @@ public struct LaunchAgentManager: Sendable {
       enabled: Bool, alreadyHandled: Bool, hasAgent: Bool, status: SMAppService.Status,
       bundleID: String?, bundleURL: URL, home: URL
     ) -> Bool {
-      enabled && !alreadyHandled && !hasAgent && status == .notRegistered
+      // A clean installation can report notFound until the first registration.
+      enabled && !alreadyHandled && !hasAgent && (status == .notRegistered || status == .notFound)
         && isInstalledApp(bundleID: bundleID, bundleURL: bundleURL, home: home)
     }
 

@@ -74,7 +74,7 @@
       #expect(!files.fileExists(atPath: old.path))
       try files.removeItem(at: backup)
       try write([path])
-      native = .notRegistered
+      native = .notFound
       try run()
       #expect(requests == 3)
       #expect(removals == 2)

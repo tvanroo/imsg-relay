@@ -8,6 +8,7 @@ import SwiftUI
 
 #if os(macOS)
   import AppKit
+  import OSLog
   import Photos
   import ServiceManagement
 #endif
@@ -56,6 +57,10 @@ extension RelayViewModel {
     let defaults = UserDefaults.standard
     let status = SMAppService.mainApp.status
     let hasAgent = launchAgent.isInstalled()
+    let log = Logger(subsystem: RelayCorePaths.appBundleIdentifier, category: "LoginItem")
+    log.notice(
+      "Login status \(status.rawValue) agent \(hasAgent) readable \(self.configReadable && self.multiConfigReadable)"
+    )
     launchAgentInstalled = hasAgent || status == .enabled || status == .requiresApproval
     guard configReadable, multiConfigReadable else { return }
     if hasAgent, config.launchAtLogin,
@@ -84,9 +89,15 @@ extension RelayViewModel {
     else { return }
     do {
       try SMAppService.mainApp.register()
-      defaults.set(true, forKey: Self.loginDefaultHandled)
       refreshLoginItem()
+      log.notice("Login registration status \(SMAppService.mainApp.status.rawValue)")
+      if launchAgentInstalled {
+        defaults.set(true, forKey: Self.loginDefaultHandled)
+      } else {
+        lastError = "Check Mac Relay in System Settings → Login Items."
+      }
     } catch {
+      log.error("Login registration failed with code \((error as NSError).code)")
       lastError = "Couldn’t start Mac Relay at login. " + error.localizedDescription
     }
   }
