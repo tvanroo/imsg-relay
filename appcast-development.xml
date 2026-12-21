@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/" version="2.0">
+  <channel>
+    <title>Mac Relay</title>
+    <link>https://raw.githubusercontent.com/tvanroo/imsg-relay/refs/heads/bark/development-feed/appcast-development.xml</link>
+    <description>Mac Relay release feed</description>
+    <language>en</language>
+    <item>
+      <title>Version 1.6.13-dev.1</title><sparkle:channel>development</sparkle:channel>
+      <pubDate>Mon, 21 Dec 2026 22:11:55 +0000</pubDate>
+      <sparkle:version>1042</sparkle:version>
+      <sparkle:shortVersionString>1.6.13-dev.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/tvanroo/imsg-relay/releases/download/mac-relay-v1.6.13-dev.1/Mac-Relay-1.6.13-dev.1-arm64.dmg" length="19973145" type="application/octet-stream" sparkle:edSignature="IzrQ3JWCArk0bZ/wARkomgOKmKzefp1DWOz9lyNQDovtTaJTgUI2Lvdd3Z+c3Xbsu1XaDwUe5t6zVgZpjZsgAA=="></enclosure>
+    </item>
+  </channel>
+</rss><!-- sparkle-signatures:
+edSignature: 9TXp9tKDtPWvJG1Cf+NSPTvbB0lqwy5Aq1t1mFm0ahtORT4ac9nSa6fGIcE/vrMSpgBgmItMl/550wCOZBhEAQ==
+length: 1364
+-->
