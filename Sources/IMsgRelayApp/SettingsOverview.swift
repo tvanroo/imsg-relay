@@ -93,6 +93,7 @@ struct OverviewDashboardView: View {
         }
 
         Divider().padding(.vertical, 2)
+        LaunchAtLoginControl(vm: vm)
 
         HStack(spacing: 10) {
           Button("Recheck access") {

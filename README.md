@@ -170,6 +170,12 @@ All upstream `openclaw/imsg` commands (`chats`, `history`, `watch`, `rpc`, etc.)
 
 ---
 
+## Start Mac Relay automatically
+
+Move Mac Relay to Applications and open it once. New installations start automatically when you sign in after a restart. If macOS asks for approval, open **System Settings → General → Login Items & Extensions** and allow Mac Relay.
+
+To change this, open **Overview → Mac permissions → Launch Mac Relay at login**. Existing saved preferences and older launch agents are preserved.
+
 ## Local Files & Security
 
 | Item | Location |
@@ -182,7 +188,7 @@ All upstream `openclaw/imsg` commands (`chats`, `history`, `watch`, `rpc`, etc.)
 | Staging Directory | `~/Library/Caches/mac-relay/staging/` |
 | Managed NFS/SMB Mounts | `~/Library/Caches/mac-relay/mounts/` |
 | Logs | `~/Library/Logs/mac-relay/` |
-| LaunchAgent | `~/Library/LaunchAgents/com.mac-relay.agent.plist` |
+| CLI or legacy LaunchAgent | `~/Library/LaunchAgents/com.mac-relay.agent.plist` |
 | OAuth Keychain | macOS Keychain (`com.imsg-relay.google-oauth`) |
 | Destination Secrets Keychain | macOS Keychain (`com.mac-relay.destinations`) |
 

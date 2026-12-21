@@ -111,6 +111,25 @@ public struct LaunchAgentManager: Sendable {
       case off, enabled, requiresApproval, unverified
     }
 
+    public static func shouldRegisterOnLaunch(
+      enabled: Bool, alreadyHandled: Bool, hasAgent: Bool, status: SMAppService.Status,
+      bundleID: String?, bundleURL: URL, home: URL
+    ) -> Bool {
+      guard enabled, !alreadyHandled, !hasAgent, status == .notRegistered,
+        bundleID == "com.mac-relay.app", bundleURL.pathExtension == "app"
+      else { return false }
+      let parent = bundleURL.resolvingSymlinksInPath().deletingLastPathComponent().path
+      return parent == "/Applications" || parent == home.appendingPathComponent("Applications").path
+    }
+
+    public func appRegistration() -> Registration {
+      switch SMAppService.mainApp.status {
+      case .enabled: return .enabled
+      case .requiresApproval: return .requiresApproval
+      default: return registration()
+      }
+    }
+
     /// Query the user's choice for our own launch agent without changing registration.
     public func registration() -> Registration {
       Self.registration(

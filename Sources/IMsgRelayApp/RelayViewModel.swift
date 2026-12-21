@@ -176,7 +176,7 @@ final class RelayViewModel: ObservableObject {
         "Could not read settings. Affected relays are off. Restore the settings file and reopen Mac Relay."
     }
     self.isPaused = UserDefaults.standard.bool(forKey: primaryPauseKey)
-    self.launchAgentInstalled = launchAgent.isInstalled()
+    configureLoginOnFirstLaunch()
 
     let sup = PipelineSupervisor { [weak self] event in
       Task { @MainActor in

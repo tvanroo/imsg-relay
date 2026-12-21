@@ -30,12 +30,14 @@ struct LaunchAtLoginControl: View {
         }
       }
     }
+    .onAppear { refresh() }
     .task(id: check) {
       guard let check else { return }
       let result = await Task.detached(priority: .utility) {
-        LaunchAgentManager().registration()
+        LaunchAgentManager().appRegistration()
       }.value
       guard !Task.isCancelled, self.check == check else { return }
+      vm.launchAgentInstalled = result != .off
       registration = result
     }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))

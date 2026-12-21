@@ -150,7 +150,7 @@ public struct RelayConfig: Codable, Sendable, Equatable {
     contactGroupLabel: String = "iMessage Relay",
     contactSyncIntervalMinutes: Int = 60,
     dryRun: Bool = false,
-    launchAtLogin: Bool = false,
+    launchAtLogin: Bool = true,
     defaultRegion: String = "US",
     messagesDBPath: String? = nil
   ) {

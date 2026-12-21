@@ -9,6 +9,7 @@ import SwiftUI
 #if os(macOS)
   import AppKit
   import Photos
+  import ServiceManagement
 #endif
 
 extension RelayViewModel {
@@ -49,20 +50,59 @@ extension RelayViewModel {
 
   // MARK: - LaunchAgent, URLs, Permissions
 
+  private static let loginDefaultHandled = "MacRelayLoginDefaultHandled"
+
+  func configureLoginOnFirstLaunch() {
+    let defaults = UserDefaults.standard
+    let status = SMAppService.mainApp.status
+    let hasAgent = launchAgent.isInstalled()
+    launchAgentInstalled = hasAgent || status == .enabled || status == .requiresApproval
+    guard configReadable, multiConfigReadable else { return }
+    // Never restore a login item removed later in System Settings.
+    if launchAgentInstalled || !config.launchAtLogin {
+      defaults.set(true, forKey: Self.loginDefaultHandled)
+      return
+    }
+    guard
+      LaunchAgentManager.shouldRegisterOnLaunch(
+        enabled: config.launchAtLogin,
+        alreadyHandled: defaults.bool(forKey: Self.loginDefaultHandled),
+        hasAgent: hasAgent, status: status, bundleID: Bundle.main.bundleIdentifier,
+        bundleURL: Bundle.main.bundleURL, home: FileManager.default.homeDirectoryForCurrentUser)
+    else { return }
+    do {
+      try SMAppService.mainApp.register()
+      defaults.set(true, forKey: Self.loginDefaultHandled)
+      refreshLoginItem()
+    } catch {
+      lastError = "Couldn’t start Mac Relay at login. " + error.localizedDescription
+    }
+  }
+
+  func refreshLoginItem() {
+    launchAgentInstalled = launchAgent.appRegistration() != .off
+  }
+
   func setLaunchAtLogin(_ enabled: Bool) {
     do {
+      let service = SMAppService.mainApp
       if enabled {
-        let appPath = Bundle.main.executablePath ?? CommandLine.arguments.first ?? ""
-        try launchAgent.install(programArguments: [appPath])
+        if !launchAgent.isInstalled(), service.status != .enabled {
+          try service.register()
+        }
       } else {
-        try launchAgent.uninstall()
+        if service.status == .enabled || service.status == .requiresApproval {
+          try service.unregister()
+        }
+        if launchAgent.isInstalled() { try launchAgent.uninstall() }
       }
-      launchAgentInstalled = launchAgent.isInstalled()
-      config.launchAtLogin = launchAgentInstalled
+      UserDefaults.standard.set(true, forKey: Self.loginDefaultHandled)
+      config.launchAtLogin = enabled
       saveConfig()
     } catch {
       lastError = error.localizedDescription
     }
+    refreshLoginItem()
   }
 
   func openLogsFolder() {
@@ -176,7 +216,7 @@ extension RelayViewModel {
   func refreshStatus() async {
     isSignedIn = await oauth.isSignedIn() && configReadable
     hasStoredClientSecret = await oauth.hasClientSecret()
-    launchAgentInstalled = launchAgent.isInstalled()
+    refreshLoginItem()
     let dbPath = config.messagesDBPath ?? MessageStore.defaultPath
     fullDiskAccessGranted = (try? MessageStore(path: dbPath)) != nil
     contactsAuthorized = AppleContactsDirectory.isAuthorized
