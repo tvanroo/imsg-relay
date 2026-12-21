@@ -100,6 +100,7 @@ extension RelayMCPViewModel {
       request: request, deviceID: deviceID, tunnelID: tunnelID, endpoint: endpoint,
       epoch: cloudState.serverEpoch, policyVersion: policy.policyVersion)
     if request.grantId != nil {
+      pairingNickname = suggestedName(for: request)
       pairingSelection = initialPairingSelection(for: review)
       let sources = pairingSelection.available
       pairingResourcesTask = Task { [weak self, policy] in

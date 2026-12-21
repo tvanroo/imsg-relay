@@ -164,7 +164,7 @@ struct CloudIncomingPairRequestCard: View {
         Text(
           mcpVM.validatedPairingNickname == nil && !mcpVM.pairingNickname.isEmpty
             ? "Enter a name on one line, up to 32 characters."
-            : "Required on this Mac. You can rename it later in AI Assistants."
+            : "Choose a name you recognize. Flows and assistant messages use it too."
         ).font(.caption).foregroundStyle(.secondary)
         Text("Connection ID · \(grantID.suffix(8))")
           .font(.caption.monospaced()).foregroundStyle(.secondary)

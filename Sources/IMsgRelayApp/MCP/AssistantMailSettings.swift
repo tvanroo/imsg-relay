@@ -168,6 +168,7 @@ extension RelayMCPViewModel {
     }
     let now = Date()
     for grant in grants where grant.isActive(on: device, at: now) {
+      let nickname = nickname(for: grant)
       let suffix = grant.grantId.suffix(8)
       let unique = grants.filter { $0.grantId.hasSuffix(suffix) }.count == 1
       let label = " · Cloud " + (unique ? String(suffix) : grant.grantId)
@@ -177,7 +178,8 @@ extension RelayMCPViewModel {
       items.append(
         MessageConnection(
           id: grant.identity, hubID: "cloud/" + grant.grantId,
-          name: MessageConnection.label(grant.clientName, suffix: label),
+          name: MessageConnection.label(
+            nickname.isEmpty ? grant.clientName : nickname, suffix: label),
           supportsSend: ready && grant.allowsAssistantSend,
           supportsReceive: ready && grant.allowsAssistantReceive))
     }

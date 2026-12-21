@@ -68,7 +68,7 @@ extension RelayMCPViewModel {
     }) {
       guard issue.localSaveFailed, grant.grantRevision == 1 else { return nil }
       return
-        "Connected to \(grant.connectionLabel). Some locations weren’t saved on this Mac. Review Edit access in AI Assistants."
+        "Connected to \(assistantAccess(for: grant).displayLabel). Some locations weren’t saved. Check Edit access."
     }
     if issue.localSaveFailed {
       return

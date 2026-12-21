@@ -97,7 +97,7 @@ extension LiveCloudClientTests {
     try await enqueue(
       good,
       replacing: [
-        "pairCode": .string("fixture-only"),
+        "pairCode": .string("fixture-only"), "clientName": .string("Gemini"),
         "setupReference": .string(String(repeating: "a", count: 64)),
         "grantId": .string(client), "sources": .array([.string("mail")]),
         "contentSources": .array([.string("mail")]),
@@ -114,7 +114,8 @@ extension LiveCloudClientTests {
           requestId: good, pairCode: "", clientId: client, origin: origin,
           requestedSources: [.mail], requestsPhotoPreview: false,
           expiresAt: Date(timeIntervalSince1970: Double(expiry)), grantId: client,
-          requestedContentSources: [.mail], setupReference: String(repeating: "a", count: 64)),
+          requestedContentSources: [.mail], setupReference: String(repeating: "a", count: 64),
+          clientName: "Gemini"),
       ])
   }
 }

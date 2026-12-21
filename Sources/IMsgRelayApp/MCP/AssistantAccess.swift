@@ -334,7 +334,7 @@ extension RelayMCPViewModel {
       grants[index] = result
       policy = try policyStore.setSelections(
         draft.selections, for: grant.identity, grantRevision: result.grantRevision)
-      cloudStatusMessage = "Saved access for \(result.connectionLabel)."
+      cloudStatusMessage = "Saved access for \(assistantAccess(for: result).displayLabel)."
       cloudErrorMessage = nil
       return .saved
     } catch CloudBridgeError.staleGrantRevision {

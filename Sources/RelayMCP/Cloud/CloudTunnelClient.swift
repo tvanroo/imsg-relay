@@ -348,7 +348,8 @@ extension CloudTunnelClient {
         origin: origin, requestedSources: sources, requestsPhotoPreview: scope.preview,
         expiresAt: Date(timeIntervalSince1970: Double(exp)),
         requestsAssistantSend: scope.send, requestsAssistantReceive: scope.receive, grantId: grant,
-        requestedContentSources: content, setupReference: root["setupReference"]?.stringValue))
+        requestedContentSources: content, setupReference: root["setupReference"]?.stringValue,
+        clientName: root["clientName"]?.stringValue))
   }
 
   // The gateway checks the native callback path. Only the exact loopback origin

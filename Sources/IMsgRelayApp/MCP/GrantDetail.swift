@@ -27,14 +27,15 @@ struct GrantDetail: View {
               nickname = mcpVM.nickname(for: grant)
               renaming = true
             }
-            .alert("Name on this Mac", isPresented: $renaming) {
+            .alert("Assistant name", isPresented: $renaming) {
               TextField("Optional name", text: $nickname)
               Button("Cancel", role: .cancel) {}
               Button("Save") { mcpVM.renameConnection(grant, to: nickname) }
                 .disabled(nickname.count > 32 || nickname.utf8.count > 160)
             } message: {
               Text(
-                "Use up to 32 characters, such as Dot. Leave blank to restore the original name.")
+                "Flows and assistant messages use this name. Leave blank to restore the original name."
+              )
             }
             Button("Revoke access…", role: .destructive) { confirming = true }
               .disabled(mcpVM.isCloudBusy)

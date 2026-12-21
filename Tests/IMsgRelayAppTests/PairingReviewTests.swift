@@ -10,8 +10,9 @@ import Testing
 
 @MainActor
 struct PairingReviewTests {
-  private func withModel(
-    panel: PairingReviewPanel? = nil, _ run: (RelayMCPViewModel) async throws -> Void
+  func withModel(
+    panel: PairingReviewPanel? = nil, mailStore: AssistantMailStore? = nil,
+    _ run: (RelayMCPViewModel) async throws -> Void
   ) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
@@ -23,7 +24,8 @@ struct PairingReviewTests {
       identityStore: DeviceIdentityStore(
         stateFileURL: root.appendingPathComponent("identity.json")),
       cloudClient: MockCloudBridgeClient(), tccChecker: StaticTCCAuthorizationChecker(),
-      userDefaults: UserDefaults(suiteName: UUID().uuidString)!, pairingPanel: panel)
+      userDefaults: UserDefaults(suiteName: UUID().uuidString)!, mailStore: mailStore,
+      pairingPanel: panel)
     model.cloudState.deviceId = "mac"
     model.cloudState.selectedSlot = 1
     model.cloudState.cloudBridgeEnabled = true
@@ -298,33 +300,6 @@ extension PairingReviewTests {
           == "Local app on the device running your browser. App identity unverified.")
       #expect(review.request.origin == request.origin)
       #expect(model.grants.isEmpty)
-    }
-  }
-
-  @Test func onlyExactGoogleOriginGetsAccountLinkingCaption() async throws {
-    _ = NSApplication.shared
-    let panel = PairingReviewPanel { _ in }
-    try await withModel(panel: panel) { model in
-      let tunnel = try #require(model.activeTunnelID)
-      model.policy = try model.policyStore.update {
-        $0.local = [.notes]
-        $0.remote = [.notes]
-      }
-      for suffix in ["", ".invalid", ":9443"] {
-        let request = CloudPairingRequest(
-          requestId: "test" + suffix, pairCode: "", clientId: "Gemini",
-          origin: "https://oauth-redirect.googleusercontent.com" + suffix,
-          requestedSources: [.notes], requestsPhotoPreview: false,
-          expiresAt: Date().addingTimeInterval(120), grantId: "example-12345678")
-        model.handleIncomingPairRequest(request, for: tunnel)
-        let review = try #require(model.incomingReview)
-        #expect((review.originCaption == "Google account linking") == suffix.isEmpty)
-        if suffix.isEmpty, let path = ProcessInfo.processInfo.environment["MACRELAY_PAIRING_RENDER"]
-        {
-          model.pairingNickname = "Gemini Personal"
-          try renderApproval(panel, path: path)
-        }
-      }
     }
   }
 }

@@ -21,7 +21,8 @@ struct CloudAssistantAccess {
   ) {
     self.grant = grant
     displayLabel =
-      nickname.isEmpty ? grant.connectionLabel : nickname + " · " + grant.connectionLabel
+      nickname.isEmpty || nickname == grant.clientName
+      ? grant.connectionLabel : nickname + " · " + grant.connectionLabel
     self.policy = policy
     guard let deviceID, !deviceID.isEmpty, grant.deviceId == deviceID,
       !grant.isRevoked, grant.revokedAt == nil
@@ -132,6 +133,38 @@ struct CloudAssistantAccess {
 }
 
 extension RelayMCPViewModel {
+  // Registration names are supplied by clients. Keep the independently displayed
+  // callback origin and the authenticated device/client/grant IDs separate.
+  func suggestedName(for request: CloudPairingRequest) -> String {
+    let base: String
+    switch request.origin {
+    case "https://oauth-redirect.googleusercontent.com": base = "Gemini"
+    case "https://chatgpt.com": base = "ChatGPT"
+    case "https://claude.ai": base = "Claude"
+    case "https://grok.com": base = "Grok"
+    default:
+      guard let hint = request.clientName?.trimmingCharacters(in: .whitespaces),
+        hint != "Unnamed client", hint.count <= 32, hint.utf8.count <= 140,
+        hint.range(of: #"\A[\p{L}\p{N}][\p{L}\p{M}\p{N} _-]*\z"#, options: .regularExpression)
+          != nil
+      else { return "" }
+      base = hint
+    }
+    let used = Set(
+      grants.filter { $0.deviceId == cloudState.deviceId }.map {
+        let name = nickname(for: $0)
+        return (name.isEmpty ? $0.clientName : name).lowercased()
+      })
+    var result = base
+    var index = 2
+    while used.contains(result.lowercased()) {
+      let suffix = " " + String(index)
+      result = String(base.prefix(32 - suffix.count)) + suffix
+      index += 1
+    }
+    return result
+  }
+
   func nickname(for grant: CloudAuthorizedGrant) -> String {
     environmentStore.nickname(for: grant, in: cloudBridgeEnvironment)
   }
@@ -144,6 +177,7 @@ extension RelayMCPViewModel {
     else { return }
     objectWillChange.send()
     environmentStore.setNickname(name, for: grant, in: cloudBridgeEnvironment)
+    reconcileAssistantMail()
   }
 
   func assistantAccess(for grant: CloudAuthorizedGrant, at now: Date = Date())

@@ -94,7 +94,7 @@ struct GuidedAssistantSetup: View {
         "Keep the browser open. Match the assistant address in both windows. Deny any unexpected request."
       )
       Text(
-        "Enter a name for this assistant. Choose **Read only**, then **Disable all**. Select one source you’re comfortable sharing."
+        "Check or enter a name. Choose **Read only**, then **Disable all**. Select one source you’re comfortable sharing."
       )
       Text(
         "Choose **Approve access** on your Mac. Check the source in the browser and choose **Connect**."

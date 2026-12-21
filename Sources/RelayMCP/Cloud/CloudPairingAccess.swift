@@ -38,6 +38,8 @@ extension CloudBridgeClientProtocol {
 
 public struct CloudPairingRequest: Equatable, Sendable {
   public let grantId: String?
+  /// OAuth display hint only. Never an identity, permission or routing key.
+  public let clientName: String?
   public let setupReference: String?
   public let requestedContentSources: Set<MCPSource>
   public let requestId: String
@@ -61,8 +63,9 @@ public struct CloudPairingRequest: Equatable, Sendable {
     expiresAt: Date,
     requestsAssistantSend: Bool = false, requestsAssistantReceive: Bool = false,
     oneTime: Bool = false, grantId: String? = nil, requestedContentSources: Set<MCPSource> = [],
-    setupReference: String? = nil
+    setupReference: String? = nil, clientName: String? = nil
   ) {
+    self.clientName = clientName
     self.grantId = grantId
     self.setupReference = setupReference
     self.requestedContentSources = requestedContentSources
