@@ -210,7 +210,9 @@ struct PairingReviewTests {
       #expect(model.cloudErrorMessage == "Different task")
     }
   }
+}
 
+extension PairingReviewTests {
   @Test func overviewCanReopenOnlyTheLiveApproval() async throws {
     _ = NSApplication.shared
     var presentations = 0
@@ -304,17 +306,22 @@ struct PairingReviewTests {
     let panel = PairingReviewPanel { _ in }
     try await withModel(panel: panel) { model in
       let tunnel = try #require(model.activeTunnelID)
+      model.policy = try model.policyStore.update {
+        $0.local = [.notes]
+        $0.remote = [.notes]
+      }
       for suffix in ["", ".invalid", ":9443"] {
         let request = CloudPairingRequest(
           requestId: "test" + suffix, pairCode: "", clientId: "Gemini",
           origin: "https://oauth-redirect.googleusercontent.com" + suffix,
-          requestedSources: [.messages], requestsPhotoPreview: false,
-          expiresAt: Date().addingTimeInterval(120))
+          requestedSources: [.notes], requestsPhotoPreview: false,
+          expiresAt: Date().addingTimeInterval(120), grantId: "example-12345678")
         model.handleIncomingPairRequest(request, for: tunnel)
         let review = try #require(model.incomingReview)
         #expect((review.originCaption == "Google account linking") == suffix.isEmpty)
         if suffix.isEmpty, let path = ProcessInfo.processInfo.environment["MACRELAY_PAIRING_RENDER"]
         {
+          model.pairingNickname = "Gemini Personal"
           let window = try #require(panel.window)
           let host = try #require(window.contentView)
           window.appearance = NSAppearance(named: .darkAqua)

@@ -103,7 +103,7 @@ struct GuidedAssistantSetup: View {
         VStack(alignment: .leading, spacing: 8) {
           if destination == .gemini {
             Text(
-              "Save the app as **Mac Relay** in Gemini. In a new chat, type **@**, select **Mac Relay** from the menu, then paste the test message."
+              "In a new Gemini chat, type **@**, select **Mac Relay** from the menu, then paste the test message."
             )
           } else {
             Text("Select Mac Relay in \(destination.rawValue) and send this message.")
