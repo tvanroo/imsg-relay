@@ -11,6 +11,7 @@ struct RouteEditorSelection: Identifiable, Hashable {
 
 enum HubScope: String, CaseIterable {
   case all = "All"
+  case phones = "Phones"
   case mac = "This Mac"
   case google = "Google"
   case archive = "Storage"

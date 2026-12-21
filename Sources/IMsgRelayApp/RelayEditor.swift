@@ -1,4 +1,5 @@
 enum RelayEditor: String, Hashable {
+  case phones = "Phones"
   case messagesGmail = "Google accounts"
   case photosArchive = "Apple Photos"
   case destinations = "Storage"

@@ -216,6 +216,7 @@ struct IMsgRelayApp: App {
     } label: {
       Image(systemName: menuBarIcon)
         .onAppear {
+          PhoneReceiver.shared.start()
           let open = openWindow
           presence.reopen = { open(id: "settings") }
         }

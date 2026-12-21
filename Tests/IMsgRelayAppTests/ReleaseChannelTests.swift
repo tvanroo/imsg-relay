@@ -19,7 +19,10 @@ struct ReleaseChannelTests {
     delegate.channel = .development
     let restarted = ChannelDelegate(defaults: defaults)
     #expect(restarted.allowed == ["development"])
-    #expect(restarted.feed == "https://mac-relay.com/appcast-development.xml")
+    #expect(
+      restarted.feed
+        == "https://raw.githubusercontent.com/tvanroo/imsg-relay/refs/heads/bark/development-feed/appcast-development.xml"
+    )
     restarted.channel = .stable
     #expect(delegate.allowed.isEmpty)
     defaults.set("unrecognized", forKey: "MacRelayUpdateChannel")

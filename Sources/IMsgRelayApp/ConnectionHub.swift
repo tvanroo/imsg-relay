@@ -19,7 +19,10 @@ struct ConnectionHub: View {
 
   private var scopePicker: some View {
     Picker("Show", selection: $scope) {
-      ForEach(HubScope.allCases.filter { flows ? $0 != .mac : $0 != .assistants }, id: \.self) {
+      ForEach(
+        HubScope.allCases.filter { flows ? $0 != .mac && $0 != .phones : $0 != .assistants },
+        id: \.self
+      ) {
         Text($0.rawValue).tag($0)
       }
     }
@@ -53,6 +56,7 @@ struct ConnectionHub: View {
           .help("Review the warning that accompanies source content")
         }
         Menu {
+          if !flows { Button("Phone…") { open(EditorTarget(.phones)) } }
           Button("Google account…") { open(EditorTarget(.messagesGmail)) }
           Button(flows ? "Archive to storage…" : "Add storage…") {
             open(
@@ -163,6 +167,11 @@ extension ConnectionHub {
   private func entries() -> [HubRow] {
     var rows: [HubRow] = []
     if !flows {
+      rows.append(
+        HubRow(
+          id: "phones", scope: .phones, icon: "iphone", tint: .teal,
+          title: "Android phones", detail: "Pair a phone and manage its permissions",
+          status: "Staging", target: EditorTarget(.phones)))
       for source in MCPSource.allCases where source != .immich {
         let endpoint = CopyEndpoint(source: source.rawValue)
         var roles = [String]()

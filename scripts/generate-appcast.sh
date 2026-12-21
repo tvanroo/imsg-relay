@@ -102,7 +102,7 @@ else
   EXPECTED_PUB_B64="$PROD_PUBKEY_B64"
   CHANNEL_LINK="https://mac-relay.com/appcast.xml"
   if [[ "$LANE" == development ]]; then
-    CHANNEL_LINK="https://mac-relay.com/appcast-development.xml"
+    CHANNEL_LINK="https://raw.githubusercontent.com/tvanroo/imsg-relay/refs/heads/bark/development-feed/appcast-development.xml"
   fi
   DEFAULT_URL="https://github.com/tvanroo/imsg-relay/releases/download/${TAG}/${DMG_BASENAME}"
 fi

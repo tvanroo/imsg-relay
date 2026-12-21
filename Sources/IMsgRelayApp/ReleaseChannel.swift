@@ -23,7 +23,9 @@ final class ChannelDelegate: NSObject, SPUUpdaterDelegate {
   }
 
   var feed: String? {
-    channel == .development ? "https://mac-relay.com/appcast-development.xml" : nil
+    channel == .development
+      ? "https://raw.githubusercontent.com/tvanroo/imsg-relay/refs/heads/bark/development-feed/appcast-development.xml"
+      : nil
   }
 
   func feedURLString(for updater: SPUUpdater) -> String? {
