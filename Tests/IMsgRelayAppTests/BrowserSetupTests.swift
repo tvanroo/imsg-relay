@@ -88,19 +88,22 @@ struct BrowserSetupTests {
 }
 
 extension BrowserSetupTests {
-  @Test func claudeRendezvousUsesOnlyCanonicalLinks() throws {
+  @Test func assistantRendezvousUsesOnlyCanonicalLinks() throws {
     let code = "012345abcdef"
+    let shared = "mac-relay://assistant/choose#"
+    #expect(AssistantDeviceCode.link(try #require(URL(string: shared + code))) == code)
     let link = "mac-relay://claude/choose#"
-    #expect(ClaudeDeviceCode.normalize("0123 45AB-CDEF") == code)
-    #expect(ClaudeDeviceCode.link(try #require(URL(string: link + code))) == code)
+    #expect(AssistantDeviceCode.normalize("0123 45AB-CDEF") == code)
+    #expect(AssistantDeviceCode.link(try #require(URL(string: link + code))) == code)
     for invalid in [
+      shared + code + "0", "mac-relay://assistant/choose?return=other#" + code,
       link + code + "0", link + "xyz", link + "0123-45ab-cdef",
       "mac-relay://claude/choose?next=other#" + code,
       "mac-relay://claude.example.com/choose#" + code,
       "https://claude/choose#" + code,
     ] {
       let url = try #require(URL(string: invalid))
-      #expect(ClaudeDeviceCode.link(url) == nil)
+      #expect(AssistantDeviceCode.link(url) == nil)
     }
   }
 }

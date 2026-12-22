@@ -236,7 +236,7 @@ private struct SetupActivation: View {
 
 /// A browser rendezvous only. The Mac still signs its own request and the
 /// existing source approval and browser confirmation remain mandatory.
-enum ClaudeDeviceCode {
+enum AssistantDeviceCode {
   static func normalize(_ text: String) -> String? {
     let code = text.replacingOccurrences(of: "-", with: "")
       .replacingOccurrences(of: " ", with: "").lowercased()
@@ -244,8 +244,10 @@ enum ClaudeDeviceCode {
   }
 
   static func link(_ url: URL) -> String? {
-    let prefix = "mac-relay://claude/choose#"
     let value = url.absoluteString
+    let prefix =
+      value.hasPrefix("mac-relay://claude/choose#")
+      ? "mac-relay://claude/choose#" : "mac-relay://assistant/choose#"
     guard value.hasPrefix(prefix), let code = normalize(String(value.dropFirst(prefix.count))),
       value == prefix + code
     else { return nil }
@@ -266,13 +268,13 @@ extension BrowserSetup {
 }
 
 extension RelayMCPViewModel {
-  func chooseForClaude(_ suggested: String?) {
-    guard !choosingClaude else { return }
-    choosingClaude = true
+  func chooseForAssistant(_ suggested: String?) {
+    guard !choosingAssistant else { return }
+    choosingAssistant = true
     func problem(_ text: String) {
-      choosingClaude = false
+      choosingAssistant = false
       let alert = NSAlert()
-      alert.messageText = "Couldn’t connect Claude"
+      alert.messageText = "Couldn’t connect the assistant"
       alert.informativeText = text
       alert.runModal()
     }
@@ -287,9 +289,9 @@ extension RelayMCPViewModel {
       host == "api.mac-relay.com"
       ? "https://mcp.mac-relay.com/mcp" : "https://staging-mcp.mac-relay.com/mcp"
     let alert = NSAlert()
-    alert.messageText = "Use this Mac with Claude?"
+    alert.messageText = "Use this Mac with your assistant?"
     alert.informativeText =
-      "Only continue if you started setup in Claude. Match the code on mcp.mac-relay.com. Never use a code someone sent you."
+      "Only continue if you started this connection. Match the code on mcp.mac-relay.com. Never use a code someone sent you."
     let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 30))
     field.placeholderString = "Code from the browser"
     field.font = .monospacedSystemFont(ofSize: 18, weight: .medium)
@@ -305,16 +307,16 @@ extension RelayMCPViewModel {
     alert.window.initialFirstResponder = field
     NSApp.activate(ignoringOtherApps: true)
     guard alert.runModal() == .alertFirstButtonReturn else {
-      choosingClaude = false
+      choosingAssistant = false
       return
     }
-    guard let code = ClaudeDeviceCode.normalize(field.stringValue) else {
+    guard let code = AssistantDeviceCode.normalize(field.stringValue) else {
       problem("Enter all 12 characters shown in your browser.")
       return
     }
     let device = cloudState.deviceId
     Task { @MainActor in
-      defer { choosingClaude = false }
+      defer { choosingAssistant = false }
       do {
         try await BrowserSetup.choose(endpoint: endpoint, code: code)
         guard !isTornDown, device == cloudState.deviceId,
@@ -333,7 +335,7 @@ extension RelayMCPViewModel {
         }
       } catch {
         problem(
-          "Check that the code matches and the browser is still open. If it expired, start again in Claude."
+          "Check that the code matches and the browser is still open. If it expired, choose Resume pairing in your browser."
         )
       }
     }

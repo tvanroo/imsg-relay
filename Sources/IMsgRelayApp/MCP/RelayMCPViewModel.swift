@@ -118,7 +118,7 @@ final class RelayMCPViewModel: ObservableObject {
   var nextPairingDraft: BrowserPairingDraft?
   @Published var partialPairing: PartialPairing?
   @Published var pairingNickname = ""
-  var choosingClaude = false
+  var choosingAssistant = false
   @Published var incomingReview: PairingReview?
   @Published var browserHandoff: PairingReview?
   var browserHandoffTask: Task<Void, Never>?

@@ -5,8 +5,8 @@ import RelayReadModel
 
 extension RelayMCPViewModel {
   func handleIncomingURL(_ url: URL) {
-    if let code = ClaudeDeviceCode.link(url) {
-      chooseForClaude(code)
+    if let code = AssistantDeviceCode.link(url) {
+      chooseForAssistant(code)
       return
     }
     switch CloudDeepLinkParser.parse(url) {

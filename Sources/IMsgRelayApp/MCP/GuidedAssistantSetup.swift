@@ -191,3 +191,18 @@ struct DotSetupFields: View {
     .fixedSize(horizontal: false, vertical: true)
   }
 }
+
+struct AssistantGuideLink: View {
+  let destination: SetupDestination
+
+  var body: some View {
+    let name = destination == .general ? "ChatGPT" : destination.rawValue
+    if let url = URL(string: "https://mcp.mac-relay.com/docs/setup/" + name.lowercased()) {
+      Link("Open the \(name) setup guide ↗", destination: url)
+      Text(
+        "Choose my Mac lets you pair without a private link. Use the options below for older connections."
+      )
+      .font(.callout).foregroundStyle(.secondary)
+    }
+  }
+}

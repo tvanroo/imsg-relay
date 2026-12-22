@@ -142,6 +142,7 @@ extension RelayMCPViewModel {
     case "https://chatgpt.com": base = "ChatGPT"
     case "https://claude.ai": base = "Claude"
     case "https://grok.com": base = "Grok"
+    case "https://agent.meta.ai": base = "Muse"
     default:
       guard let hint = request.clientName?.trimmingCharacters(in: .whitespaces),
         hint != "Unnamed client", hint.count <= 32, hint.utf8.count <= 140,

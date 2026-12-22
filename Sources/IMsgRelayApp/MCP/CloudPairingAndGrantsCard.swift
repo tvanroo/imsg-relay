@@ -232,7 +232,7 @@ struct CloudPairingAndGrantsCard: View {
   var body: some View {
     TimelineView(.periodic(from: .now, by: 1)) { context in
       if availability.isConnected && !needsPermission {
-        Button("Enter Claude code…") { mcpVM.chooseForClaude(nil) }
+        Button("Enter assistant code…") { mcpVM.chooseForAssistant(nil) }
           .disabled(preparing || mcpVM.isCloudBusy || mcpVM.incomingReview != nil)
       }
       card(at: context.date)
@@ -342,7 +342,7 @@ struct CloudPromptCard<History: View>: View {
           "Remote access needs Cloud Bridge. You can start a test drive when prompted on this Mac."
       case .disconnected: return "Reconnect Cloud Bridge on this Mac to finish setup."
       default:
-        return "Keep Mac Relay open. Share the temporary setup details only with this assistant."
+        return "Open the setup guide or use the one-time link below. Keep Mac Relay open."
       }
     }
     if copiedSummary != nil && secondsRemaining > 0 {
@@ -356,7 +356,7 @@ struct CloudPromptCard<History: View>: View {
     }
     switch availability {
     case .connected:
-      return "Paste the one-time prompt into your assistant. Review its access on this Mac."
+      return "Start with the guide or use a one-time prompt. Review access on this Mac."
     case .disconnected:
       return "Paste the prompt into your assistant. Reconnect Cloud Bridge only for remote access."
     case .inactive:
@@ -381,6 +381,9 @@ struct CloudPromptCard<History: View>: View {
             }
           }
           .disabled(preparing || busy || active)
+          if !active && !preparing {
+            AssistantGuideLink(destination: destination.wrappedValue)
+          }
           if destination.wrappedValue != .general {
             GuidedAssistantSetup(
               destination: destination.wrappedValue, copied: active && copyIssue == nil,
