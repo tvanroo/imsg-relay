@@ -16,6 +16,31 @@ struct PairingSelectionTests {
       grantId: UUID().uuidString.lowercased(), requestedContentSources: [.mail])
   }
 
+  @Test func firstGeminiApprovalIncludesEveryEnabledSource() throws {
+    let enabled = Set(MCPSource.allCases).subtracting([.whatsapp])
+    let policy = MCPPolicySnapshot(local: enabled, remote: enabled)
+    let incoming = CloudPairingRequest(
+      requestId: "first", pairCode: "", clientId: "google",
+      origin: "https://oauth-redirect.googleusercontent.com", requestedSources: enabled,
+      requestsPhotoPreview: false, expiresAt: .distantFuture, grantId: "first", clientName: "Gemini"
+    )
+    var draft = DirectPairingDraft()
+    draft.apply(.readOnly, in: policy)
+    var selection = PairingSelection.starting(
+      from: draft, policy: policy, sources: policy.supportedRemoteSources)
+    selection.catalog = Dictionary(
+      uniqueKeysWithValues: enabled.filter(\.isExpanded).map { source in
+        let resource = MCPReaderResource(
+          id: "sample", title: "Sample", requiredField: source == .safari ? "history" : nil)
+        return (source, [resource])
+      })
+    let result = try #require(selection.decision(for: incoming, policy: policy))
+    #expect(result.access.sources == enabled)
+    #expect(result.access.sources.count == 12)
+    #expect(result.access.contentSources.isEmpty)
+    #expect(result.unavailable.isEmpty)
+  }
+
   @Test(arguments: AssistantPermissionPreset.allCases)
   func scopedApproval(preset: AssistantPermissionPreset) throws {
     let policy = MCPPolicySnapshot(

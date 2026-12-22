@@ -66,10 +66,10 @@ struct GuidedAssistantSetup: View {
       switch destination {
       case .gemini:
         Text(
-          "In Gemini Developer Mode, choose **Create new**. Paste into **MCP Server URL** and choose **Next**."
+          "Check your Google account. In Gemini Developer Mode, choose **Create new**. Paste into **MCP Server URL** and choose **Next**."
         )
         Text(
-          "Leave additional settings blank. If you see **+ Custom** instead, choose **Cloud MCP**."
+          "Leave additional settings blank. If Gemini says **already connected**, cancel and use **Check your connection** below."
         )
         .foregroundStyle(.secondary)
       case .grok:
@@ -89,21 +89,28 @@ struct GuidedAssistantSetup: View {
           .foregroundStyle(.secondary)
       }
       Divider()
-      Text("Try one source first").font(.headline)
+      Text(destination == .gemini ? "Choose what Gemini can read" : "Try one source first").font(
+        .headline)
       Text(
         "Keep the browser open. Match the assistant address in both windows. Deny any unexpected request."
       )
+      if destination == .gemini {
+        Text(
+          "Check the suggested name. Choose **Read only** and **Enable all**, or select individual sources. Remember the number selected."
+        )
+      } else {
+        Text(
+          "Check or enter a name. Choose **Read only**, then **Disable all**. Select one source you’re comfortable sharing."
+        )
+      }
       Text(
-        "Check or enter a name. Choose **Read only**, then **Disable all**. Select one source you’re comfortable sharing."
-      )
-      Text(
-        "Choose **Approve access** on your Mac. Check the source in the browser and choose **Connect**."
+        "Choose **Approve access** on your Mac. Check your selection in the browser and choose **Connect**."
       )
       DisclosureGroup("Check your connection", isExpanded: $showCheck) {
         VStack(alignment: .leading, spacing: 8) {
           if destination == .gemini {
             Text(
-              "In a new Gemini chat, type **@**, select **Mac Relay** from the menu, then paste the test message."
+              "In a new Gemini chat, type **@**, select **Mac Relay** or the name you gave the connector, then paste the test message."
             )
           } else {
             Text("Select Mac Relay in \(destination.rawValue) and send this message.")
@@ -119,9 +126,15 @@ struct GuidedAssistantSetup: View {
           if let checkStatus { Text(checkStatus).foregroundStyle(.secondary) }
           Text(SetupDestination.check).textSelection(.enabled)
             .padding(8).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
-          Text(
-            "Expect **1** for one source. For an existing connection, count the enabled sources in **AI Assistants**."
-          )
+          if destination == .gemini {
+            Text(
+              "The count should match your selection. If you approved 12 of 12, expect **12**. Check **AI Assistants** if you’re unsure."
+            )
+          } else {
+            Text(
+              "Expect **1** for one source. For an existing connection, count the enabled sources in **AI Assistants**."
+            )
+          }
           Text(
             "Wrong count? Check access in Mac Relay. Missing tool? Select the existing connector in a new chat."
           )
