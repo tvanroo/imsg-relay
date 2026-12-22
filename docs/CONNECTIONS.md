@@ -58,6 +58,14 @@ Open **AI Assistants → Local access**, expand the source and choose **Check Se
 
 **For assistants that run elsewhere**, open **AI Assistants → Connect assistant**. Remote MCP uses Cloud Bridge. If your assistant asks for a **Server URL**, choose **Copy MCP URL**. Paste the whole line in that field before the countdown ends. Keep the browser open and check the request on your Mac. The link works without entering a separate code. If it expires, replace the entire link.
 
+**Gemini** · [Follow the screenshots](https://mac-relay.com/gemini-gmail#connect) or use these steps.
+
+1. Open [Gemini Developer Mode](https://gemini.google.com/devmode) in the Google account you want to use. If you already see Mac Relay, skip to step 5. If Gemini says the server is already connected, cancel setup and use that saved connection.
+2. Choose **Create new**. In Mac Relay, choose **AI Assistants → Connect assistant → Gemini → Copy server address**. Paste it into **MCP Server URL**, leave additional settings blank and choose **Next**. Read Google’s notice before continuing.
+3. Check the address on your Mac and in the browser. If the window is hidden, choose **Overview → Review request**. Check the suggested name or enter one you recognize. For a one-source test, choose **Read only → Disable all**, then select one source you’re comfortable sharing. Use **Enable all** only if you want to share every available source.
+4. Choose **Approve access** on your Mac and **Connect** in the browser. Save the app as **Mac Relay** in Gemini.
+5. In a new chat, type **@**, select **Mac Relay** or the name you saved in Gemini, and ask “Call sources_list and return only the count. Don’t open items.” Expect 1 for one source or 12 if you approved 12 of 12. If the count differs, check the connection in **AI Assistants** before changing permissions.
+
 **Dot and ChatGPT** use [ChatGPT Plugins](https://chatgpt.com/plugins). For a new connection, choose **Add (+) → Add custom MCP server** if available. In Mac Relay, expand **Set up Dot or ChatGPT**.
 
 | Field | Enter |
@@ -76,7 +84,7 @@ A code issued by an older version may still work for a previously paired direct 
 
 **End Test Drive** stops remote access on this Mac and clears the trial’s remote permissions, including photo previews. Local assistant permissions and saved copies stay in place. If Cloud Bridge can’t confirm the early stop, use **Try again** when you’re online. The original end time still applies. Copying a new prompt does not disconnect an assistant that already paired.
 
-**Finish pairing.** Match the address in the browser with the one shown on your Mac. Choose **Deny** if you didn’t start the request. Choose what to share and select **Approve access** on your Mac. Choose **Connect** in the browser. Both actions are required, in either order. Older Macs may ask you to select sources in the browser.
+**Finish pairing.** Match the address in the browser with the one shown on your Mac. Choose **Deny** if you didn’t start the request. Check the suggested name or enter one, choose what to share and select **Approve access** on your Mac. Choose **Connect** in the browser. Both actions are required, in either order. Older Macs may ask you to select sources in the browser.
 
 Return to the original chat and ask “Use Mac Relay to call sources_list. Return only the count. Don’t open items.” Zero is a valid result when no sources are shared. If the tool is missing, check the connector in that client before changing access.
 
@@ -91,7 +99,7 @@ Return to the original chat and ask “Use Mac Relay to call sources_list. Retur
 
 **Remote assistants.** Review each assistant under **Cloud Bridge**. A source must be allowed on this Mac, in Cloud permissions and for that assistant. Photo previews require separate permission.
 
-Dot and ChatGPT can both appear as ChatGPT. Match the connection ID shown on the Mac during pairing to the last eight characters of the row. Open the matching row and choose **Rename…** to add a name such as Dot on this Mac. The original name and ID stay visible. Permissions apply only to that connection. Sources you haven’t approved stay off. **Missing selection** means a saved location is unavailable. Use **Edit access** to choose another location or leave it off.
+Dot and ChatGPT can both appear as ChatGPT. Match the connection ID shown on the Mac during pairing to the last eight characters of the row. Open the matching row and choose **Rename…** to add a name such as Dot on this Mac. Flows and assistant messages use the new name. The connection ID, routes, permissions and name in the chat app stay the same. Permissions apply only to that connection. Sources you haven’t approved stay off. **Missing selection** means a saved location is unavailable. Use **Edit access** to choose another location or leave it off.
 
 **No access** means no sources are shared with that assistant. **Offline** means the connection cannot currently reach your Mac. If a connection expires while you are viewing it, choose **Connect again…** in Connected assistants or open its row in AI Assistants and choose **Copy AI Prompt**. If the entry has disappeared, use **Connect an assistant** in Cloud Bridge. Check which sources are listed before sharing the prompt.
 

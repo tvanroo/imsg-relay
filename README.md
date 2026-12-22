@@ -4,6 +4,8 @@
 
 **Connecting an AI assistant?** Choose by where its MCP connector runs. Claude Desktop can use free Local MCP directly on your Mac. Claude Web uses [Cloud Bridge](https://mac-relay.com/cloud), the cloud MCP server for assistants running outside your Mac, even when you open Claude Web on that same Mac. [Compare connections and permissions](docs/CONNECTIONS.md).
 
+**Setting up Gemini?** [Follow the screenshots](https://mac-relay.com/gemini-gmail#connect). Mac Relay suggests a name when it recognizes the request. Check it before approving. To rename a connection later, select it under **AI Assistants** and choose **Rename**. Flows and assistant messages use that name.
+
 `Mac Relay` (`com.mac-relay.app`) expands `iMsg Relay` (fork of [`openclaw/imsg`](https://github.com/openclaw/imsg)) into a fault-isolated multi-source / multi-destination local macOS archive & relay hub:
 
 1. **Messages → Gmail:** Watches `~/Library/Messages/chat.db` read-only, resolves contacts, batches same-sender bursts, rolls over long threads cleanly under Gmail's 100-message cap, and inserts read-only email threads under a fixed label (default: `iMessage`) so any AI assistant with Gmail access searches emails and texts in a single API call.
