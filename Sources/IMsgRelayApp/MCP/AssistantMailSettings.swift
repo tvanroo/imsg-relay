@@ -254,11 +254,18 @@ extension RelayMCPViewModel {
     guard !isTornDown, !isCloudBusy, cloudStatusRequest == nil, !activatingCloud,
       !isEndingTrial, isTunnelConnected, !cloudAccessSync.busy
     else { return 10 }
-    if !(await refreshCloudStatus()), !Task.isCancelled, mailCloudConfirmed {
+    await refreshMailConfirmation { await self.refreshCloudStatus() }
+    return 60
+  }
+
+  func refreshMailConfirmation(_ refresh: () async -> Bool) async {
+    // An overlapping foreground refresh can replace the poll and install a new
+    // expiry. A late failure belongs only to the confirmation it started with.
+    let expiry = mailGrantExpiry
+    if !(await refresh()), !Task.isCancelled, mailCloudConfirmed, expiry == mailGrantExpiry {
       mailCloudConfirmed = false
       reconcileAssistantMail()
     }
-    return 60
   }
 
   func reconcileAssistantMail() {

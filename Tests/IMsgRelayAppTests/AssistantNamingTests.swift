@@ -94,6 +94,22 @@ extension PairingReviewTests {
     }
   }
 
+  @Test func supersededPollKeepsNewerConfirmationButCurrentFailurePausesMail() async throws {
+    try await withModel { model in
+      model.mailCloudConfirmed = true
+      model.mailGrantExpiry = Task { try? await Task.sleep(for: .seconds(90)) }
+      defer { model.mailGrantExpiry?.cancel() }
+      await model.refreshMailConfirmation {
+        model.mailGrantExpiry?.cancel()
+        model.mailGrantExpiry = Task { try? await Task.sleep(for: .seconds(90)) }
+        return false
+      }
+      #expect(model.mailCloudConfirmed)
+      await model.refreshMailConfirmation { false }
+      #expect(!model.mailCloudConfirmed)
+    }
+  }
+
   @Test func invalidClientHintsLeaveTheNameEmpty() async throws {
     try await withModel { model in
       for hint in [
