@@ -231,6 +231,10 @@ struct CloudPairingAndGrantsCard: View {
 
   var body: some View {
     TimelineView(.periodic(from: .now, by: 1)) { context in
+      if availability.isConnected && !needsPermission {
+        Button("Enter Claude code…") { mcpVM.chooseForClaude(nil) }
+          .disabled(preparing || mcpVM.isCloudBusy || mcpVM.incomingReview != nil)
+      }
       card(at: context.date)
     }
     .onChange(of: mcpVM.policy) { old, policy in

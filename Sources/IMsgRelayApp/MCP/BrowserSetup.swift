@@ -233,3 +233,109 @@ private struct SetupActivation: View {
     if model.setupWatcher.link == setup { model.setupWatcher.cancel() }
   }
 }
+
+/// A browser rendezvous only. The Mac still signs its own request and the
+/// existing source approval and browser confirmation remain mandatory.
+enum ClaudeDeviceCode {
+  static func normalize(_ text: String) -> String? {
+    let code = text.replacingOccurrences(of: "-", with: "")
+      .replacingOccurrences(of: " ", with: "").lowercased()
+    return code.wholeMatch(of: /[a-f0-9]{12}/) != nil ? code : nil
+  }
+
+  static func link(_ url: URL) -> String? {
+    let prefix = "mac-relay://claude/choose#"
+    let value = url.absoluteString
+    guard value.hasPrefix(prefix), let code = normalize(String(value.dropFirst(prefix.count))),
+      value == prefix + code
+    else { return nil }
+    return code
+  }
+}
+
+extension BrowserSetup {
+  static func choose(endpoint: String, code: String, request: CloudPairingRequest? = nil)
+    async throws
+  {
+    var body = ["deviceCode": code]
+    body["pairCode"] = request?.pairCode
+    guard try await post(endpoint, body).requested == true else {
+      throw URLError(.badServerResponse)
+    }
+  }
+}
+
+extension RelayMCPViewModel {
+  func chooseForClaude(_ suggested: String?) {
+    guard !choosingClaude else { return }
+    choosingClaude = true
+    func problem(_ text: String) {
+      choosingClaude = false
+      let alert = NSAlert()
+      alert.messageText = "Couldn’t connect Claude"
+      alert.informativeText = text
+      alert.runModal()
+    }
+    let origin = activeEndpointResolution.apiOrigin
+    guard cloudPromptAvailability.isConnected, !policy.supportedRemoteSources.isEmpty,
+      let host = origin.host, ["api.mac-relay.com", "staging-api.mac-relay.com"].contains(host)
+    else {
+      problem("Connect Cloud Bridge and enable a source on this Mac first.")
+      return
+    }
+    let endpoint =
+      host == "api.mac-relay.com"
+      ? "https://mcp.mac-relay.com/mcp" : "https://staging-mcp.mac-relay.com/mcp"
+    let alert = NSAlert()
+    alert.messageText = "Use this Mac with Claude?"
+    alert.informativeText =
+      "Only continue if you started setup in Claude. Match the code on mcp.mac-relay.com. Never use a code someone sent you."
+    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 30))
+    field.placeholderString = "Code from the browser"
+    field.font = .monospacedSystemFont(ofSize: 18, weight: .medium)
+    if let suggested {
+      field.stringValue = [
+        suggested.prefix(4), suggested.dropFirst(4).prefix(4), suggested.suffix(4),
+      ].joined(separator: " ").uppercased()
+      field.isEditable = false
+    }
+    alert.accessoryView = field
+    alert.addButton(withTitle: "Use this Mac")
+    alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+    alert.window.initialFirstResponder = field
+    NSApp.activate(ignoringOtherApps: true)
+    guard alert.runModal() == .alertFirstButtonReturn else {
+      choosingClaude = false
+      return
+    }
+    guard let code = ClaudeDeviceCode.normalize(field.stringValue) else {
+      problem("Enter all 12 characters shown in your browser.")
+      return
+    }
+    let device = cloudState.deviceId
+    Task { @MainActor in
+      defer { choosingClaude = false }
+      do {
+        try await BrowserSetup.choose(endpoint: endpoint, code: code)
+        guard !isTornDown, device == cloudState.deviceId,
+          origin == activeEndpointResolution.apiOrigin,
+          incomingReview == nil, activePairingRequest == nil, setupWatcher.link == nil
+        else {
+          problem("Finish or cancel your current setup, then try again.")
+          return
+        }
+        guard let request = await issuePairingCode() else { throw URLError(.cannotConnectToHost) }
+        do {
+          try await BrowserSetup.choose(endpoint: endpoint, code: code, request: request)
+        } catch {
+          if activePairingRequest == request && incomingReview == nil { clearPairingRequest() }
+          throw error
+        }
+      } catch {
+        problem(
+          "Check that the code matches and the browser is still open. If it expired, start again in Claude."
+        )
+      }
+    }
+  }
+}
