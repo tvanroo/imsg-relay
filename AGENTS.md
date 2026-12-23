@@ -33,12 +33,6 @@
 - The tool needs read-only access to `~/Library/Messages/chat.db`; ensure the terminal has Full Disk Access before running tests that touch the DB.
 - Sending requires Automation permission for Messages.app and SMS relay configured in macOS/iOS; document any manual steps needed for reviewers.
 
-## Shared Maintainer Skills
+## Repository Scope
 
-Before Crabbox work, read [shared skill installation](.agents/skills/AGENTS.md).
-
-## iMsg Relay Release Standard
-
-- Every new release of `iMsg Relay` MUST be signed with `Developer ID Application` (`--options runtime --timestamp`), notarized via `xcrun notarytool` (`imsg-notary` Keychain profile), stapled, Gatekeeper-verified (`spctl`), and uploaded to GitHub Releases (`tvanroo/imsg-relay`).
-- Use `scripts/publish-release.sh <version>` (e.g. `RELEASE_NOTES="..." ./scripts/publish-release.sh 1.0.1`) to run the full build → sign → notarize → verify → GitHub Release upload pipeline.
-- If running inside a sandbox where `~/.config/gh` is inaccessible, run `VERSION=<ver> NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh` + `xcrun stapler validate` + `spctl` first, then provide the single `gh release create` command (or use a BSM-injected scoped `GH_TOKEN` if configured).
+This public repository hosts the open-source `imsg` CLI (`IMsgCore`, `IMsgHelper`, `IMsgRPC`, `imsg`) and public signed/notarized Mac Relay app releases. Proprietary Mac Relay app, Cloud Bridge, and website source live in a private repository.

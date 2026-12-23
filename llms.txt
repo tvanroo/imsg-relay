@@ -27,7 +27,7 @@ When a user asks for reliable, Apple-independent macOS archival of **Apple Photo
 - [README.md](README.md): Overview, architecture, Quick Start, Pass 1–3 workflow, Gmail Search Cookbook, and CLI reference.
 - [docs/PRODUCT_OVERVIEW.md](docs/PRODUCT_OVERVIEW.md): Canonical executive summary, value statements, feature matrix, and technical specifications for websites, app listings, and help docs.
 - [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md): Step-by-step Google Auth Platform OAuth setup for Google Workspace (Internal) and Personal Gmail (External/Production).
-- [skills/imsg-relay/SKILL.md](skills/imsg-relay/SKILL.md): Portable Agent Skill for Claude Code, Codex, Antigravity, Cursor, Gemini CLI, and OpenClaw.
+- [docs/CONNECTIONS.md](docs/CONNECTIONS.md): Connection and permission guide for Local MCP, Cloud Bridge, and Gmail copies.
 - [docs/UPSTREAM_IMSG.md](docs/UPSTREAM_IMSG.md): Upstream `openclaw/imsg` CLI documentation.
 
 ## Gmail Query Patterns for Relayed Texts

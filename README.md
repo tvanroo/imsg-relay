@@ -1,4 +1,24 @@
-# Mac Relay (formerly iMsg Relay)
+# imsg CLI & Mac Relay Releases
+
+> **Repository scope:** `tvanroo/imsg-relay` hosts the open-source **`imsg` CLI** (`IMsgCore`, `IMsgHelper`, `IMsgRPC`, and `imsg` — forked from [`openclaw/imsg`](https://github.com/openclaw/imsg)) and the signed, Apple-notarized **Mac Relay** macOS app releases (available on the [Releases tab](https://github.com/tvanroo/imsg-relay/releases/latest) and at [mac-relay.com/download](https://mac-relay.com/download/)).
+>
+> Proprietary **Mac Relay** application, Cloud Bridge, and website source code live in a private repository.
+
+## Open-Source `imsg` CLI
+
+Build, test, and run the Swift CLI directly from this repository (macOS 14+, Swift 6.1+; read-only core also builds on Linux):
+
+```bash
+make lint
+make test
+make build
+```
+
+See [docs/UPSTREAM_IMSG.md](docs/UPSTREAM_IMSG.md) and the CLI docs under [`docs/`](docs/index.md) for `chats`, `history`, `watch`, `send`, `stats`, `rpc`, and Linux usage.
+
+---
+
+## Mac Relay (macOS App Releases)
 
 **Your local macOS hub for unlocking Apple data — bridge conversations in Messages to Gmail for unified AI agent access and archive Apple Photos, Voice Memos, Notes, and Contacts to Immich, NAS, S3, or Restic.**
 
@@ -49,17 +69,9 @@ flowchart LR
 
 ## Quick Start (macOS Apple Silicon, macOS 14+)
 
-### 1. Download or Build & Install
-- **Download prebuilt `.dmg`:** Grab `Mac-Relay-*-arm64.dmg` from [GitHub Releases](https://github.com/tvanroo/imsg-relay/releases/latest), open it, and drag **Mac Relay.app** to **Applications**.
-- **Or build from source** *(requires Xcode / Swift 6.1+)*:
-```bash
-git clone https://github.com/tvanroo/imsg-relay.git
-cd imsg-relay
-./scripts/build-app.sh
-cp -R "build/Mac Relay.app" "/Applications/Mac Relay.app"
-open "/Applications/Mac Relay.app"
-```
-*(For distribution, `VERSION=2.3.1 NOTARY_PROFILE=imsg-notary ./scripts/release-dmg.sh` builds a Developer ID–signed, Apple-notarized, stapled `.dmg`.)*
+### 1. Download & Install
+- **Download prebuilt `.dmg`:** Grab `Mac-Relay-*-arm64.dmg` from [GitHub Releases](https://github.com/tvanroo/imsg-relay/releases/latest) or [mac-relay.com/download](https://mac-relay.com/download/), open it, and drag **Mac Relay.app** to **Applications**.
+- Prebuilt releases are Developer ID–signed, Apple-notarized, and stapled. (The `imsg` CLI is built from source in this repository; the proprietary Mac Relay app source lives in a private repository.)
 
 ### 2. Connect one or more Google accounts
 For an additional personal Gmail inbox, choose IMAP and use a Google app password with two-step verification. Contacts access is optional and uses separate Google authorization.
@@ -100,7 +112,7 @@ In **Connections**, open the Immich server and choose **Use as assistant library
    Atomic `.tmp.<intentID>` upload + `fsync` + read-back SHA-256 verification before atomic `rename` & `latest.json`; `statfs` network-mount guard blocking writes into unmounted `/Volumes/<share>` stubs; SQLite `PublicationJournal` recovery across pre- and post-publish crashes; staging disk floor guard (`ENOSPC`); cloud-only missing original classification (`pending: cloud_original_missing`); non-overwriting conflicts; and `source_deleted_retained` archive retention.
 3. **Pass 3 — Baseline Inventory, Bounded Backfill, Reconciliation & Dual Restore:**
    Capture baseline inventory, backfill in bounded batches, and reconcile every asset exhaustively into `verified`, `pending`, `excluded`, `conflict`, or `source_deleted_retained` with `oldestPendingItem`, `missingComponents`, `lastVerifiedDeliveryAt`, and `lastOffNASBackup` reporting.
-   Run [`scripts/write-offnas-status.sh`](scripts/write-offnas-status.sh) from your NAS Restic/PBS/rclone job to report off-NAS replication health, and run `imsg relay photos restore-verify` against both a NAS snapshot and an independent copy.
+   Off-NAS replication status is reported via `.mac-relay-backup-status.json`, and `imsg relay photos restore-verify` verifies both a NAS snapshot and an independent copy.
 
 ---
 
@@ -121,15 +133,11 @@ AI agents with Gmail access can query relayed conversations using standard Gmail
 
 ---
 
-## Agent Skill & Harness Integration
+## Documentation & Discovery
 
-This repository ships a portable Agent Skill at [`skills/imsg-relay/SKILL.md`](skills/imsg-relay/SKILL.md), Claude Code plugin manifests (`.claude-plugin/`), and a machine-readable overview at [`llms.txt`](llms.txt) compatible with **Claude Code**, **OpenAI Codex**, **Google Antigravity**, **Cursor**, **Gemini CLI**, and **OpenClaw**.
+A machine-readable overview is available at [`llms.txt`](llms.txt).
 
-```bash
-npx skills add tvanroo/imsg-relay
-```
-
-Product page: [vanroojen.com/products/imsg-relay.html](https://www.vanroojen.com/products/imsg-relay.html)
+Product page: [mac-relay.com](https://mac-relay.com/) · Downloads: [mac-relay.com/download](https://mac-relay.com/download/)
 
 ---
 
